@@ -108,7 +108,7 @@ events: N
 threads_opened: N
 threads_resolved: N
 clarifications_raised: N
-people_candidates_appended: N
+people_occurrences_appended: N
 concepts_upserted: N        # count of distinct concepts in concepts.upserts[]
 sensitive_entities: N       # count of entities with is_sensitive=true
 ---
@@ -129,7 +129,7 @@ sensitive_entities: N       # count of entities with is_sensitive=true
 7. `## Threads` → `### Opened` + `### Resolved`
 8. `## Hubs Updated`
 9. `## CLARIFICATIONS Raised`
-10. `## People Candidates Appended` (added 2026-04-24) — per entry: `{candidate_id} | {name_as_transcribed} | {note-id} | {role_hint or —}`. Count MUST equal `people_candidates_appended` in frontmatter. Use `(none)` if empty. Rationale: bare-name mentions routed to `_system/state/people-candidates.jsonl` instead of CLARIFICATIONS — see `/minder:mem:process` Step 3.8 + `/minder:mem:lint` Scan C.5.
+10. `## People Occurrences` — per occurrence appended: `{candidate_id} | {name_display} | {record_id} | {role_hint or —}`. Count MUST equal `people_occurrences_appended` in frontmatter. Use `(none)` if empty. A mention not recognised exactly becomes an occurrence in `_system/state/people-candidates.jsonl`, never a CLARIFICATION — see `/minder:mem:process` Step 3.8 and `_system/docs/SYSTEM_CONFIG.md → People Lifecycle`.
 11. `## Concepts Upserted` — per entry: `{name} | {type} | {subtype or —} | {related_concepts comma-list or —}`. Count MUST equal `concepts_upserted` in frontmatter. Use `(none)` if empty. Mirrors the JSON manifest's `concepts.upserts[]`. Names conform to `_system/registries/CONCEPT_NAMING.md` (snake_case ASCII, English-only, no type prefix in name).
 12. `## Sensitive Entities` — per entry: `{path or id} | {kind: record|note|hub|task|...} | audience_tags: {[...] or "[]"}`. Count MUST equal `sensitive_entities` in frontmatter. Use `(none)` if empty. Lists every entity emitted in this batch with `is_sensitive: true` so downstream sync can apply extra-friction handling without re-scanning frontmatter.
 
@@ -153,7 +153,7 @@ events: 1
 threads_opened: 1
 threads_resolved: 0
 clarifications_raised: 0
-people_candidates_appended: 0
+people_occurrences_appended: 0
 concepts_upserted: 2
 sensitive_entities: 0
 ---
@@ -180,7 +180,7 @@ sensitive_entities: 0
   - From: [[20260416-meeting-petya-strategy]]
 
 ## People Updates
-- petya-ivanov | new_context | mentions: 4→5 | tier: 2 (no change)
+- petya-ivanov | context | mentions: 4→5
 
 ## Threads
 
@@ -194,6 +194,9 @@ sensitive_entities: 0
 - [[hub-investment-strategy]]
 
 ## CLARIFICATIONS Raised
+(none)
+
+## People Occurrences
 (none)
 
 ## Concepts Upserted

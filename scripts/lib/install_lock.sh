@@ -1,26 +1,21 @@
 # shellcheck shell=bash
 # One installer or uninstaller at a time per Claude Code home.
 #
-# Sourced by integrations/claude-code/install.sh and uninstall.sh. Both rewrite
-# the managed block of CLAUDE.md and the links beside it, and the installer
-# swaps built/; two runs at once — a manual install while an update runs
-# migration 036, or two clones sharing one home — would interleave those writes.
+# mkdir reserves a directory; the lock belongs to whoever then creates its owner
+# file. mkdir alone does not name one winner: the uutils `mkdir` (Ubuntu 26.04)
+# looks first and reports success to several processes racing for one name. The
+# owner file is created by bash itself in noclobber mode, which the system grants
+# to exactly one process. During dead-owner recovery,
+# the takeover directory serializes comparison and removal of the primary
+# lock. The reclaimer alone removes its takeover directory.
 #
-# `mkdir` is atomic on every platform the engine supports, so the lock is a
-# directory. Its `owner` file holds the holder's pid and a token unique to that
-# run; a run releases the lock only while the token is still its own, so it can
-# never remove a lock another run has taken since.
-#
-# Two gaps no portable primitive closes, both failing closed — the run refuses
-# and says where the lock is: a run killed in the instant between creating the
-# lock and writing its owner leaves a lock with no owner, and a dead holder
-# whose pid the system has since reused looks alive. Either way, removing the
-# lock directory by hand is the recovery, once no install is running.
+# A dead primary owner is recovered automatically. An unpublished lock,
+# abandoned takeover, or reused PID needs manual recovery after confirming
+# no installer or uninstaller is running.
 
-minder_lock_pid() {
-  # minder_lock_pid <dir> — the pid recorded in <dir>/owner, or nothing
-  [ -f "$1/owner" ] || return 0
-  sed -n '1s/ .*//p' "$1/owner"
+minder_lock_owner() {
+  # A missing owner file can mean a writer is still publishing it.
+  sed -n '1p' "$1/owner" 2>/dev/null || :
 }
 
 minder_lock_alive() {
@@ -28,35 +23,55 @@ minder_lock_alive() {
   [ -n "$1" ] && kill -0 "$1" 2>/dev/null
 }
 
+minder_lock_claim() {
+  # minder_lock_claim <dir> — true when this process now owns that directory
+  mkdir "$1" 2>/dev/null || return 1
+  if ! ( set -C; : > "$1/owner" ) 2>/dev/null; then
+    # Lost to another process, or nothing can be written here at all.
+    [ -e "$1/owner" ] || rmdir "$1" 2>/dev/null || :
+    return 1
+  fi
+  printf '%s %s\n' "$$" "$MINDER_LOCK_TOKEN" > "$1/owner" && return 0
+  minder_lock_drop "$1"
+  return 1
+}
+
+minder_lock_drop() {
+  # The directory may already be another process's by the time it is removed:
+  # rmdir refuses then, and that is the right outcome.
+  rm -f "$1/owner" || return 1
+  rmdir "$1" 2>/dev/null || :
+}
+
 minder_lock_acquire() {
-  # minder_lock_acquire <lock-dir> — 0 when this run holds the lock, 1 when another run does
   MINDER_LOCK_DIR="$1"
   MINDER_LOCK_TOKEN="$$-$(date +%s)-${RANDOM:-0}"
-  local attempt holder takeover="$1.takeover"
+  local attempt holder reclaimer takeover="$1.takeover"
   for attempt in 1 2 3 4 5 6; do
-    if mkdir "$MINDER_LOCK_DIR" 2>/dev/null; then
-      printf '%s %s\n' "$$" "$MINDER_LOCK_TOKEN" > "$MINDER_LOCK_DIR/owner"
+    if minder_lock_claim "$MINDER_LOCK_DIR"; then
       return 0
     fi
-    holder="$(minder_lock_pid "$MINDER_LOCK_DIR")"
-    # No owner yet means a run that has just created the lock: it is live.
-    if [ -z "$holder" ] || minder_lock_alive "$holder"; then
+
+    holder="$(minder_lock_owner "$MINDER_LOCK_DIR")"
+    if [ -z "$holder" ] || minder_lock_alive "${holder%% *}"; then
       return 1
     fi
-    # The holder is gone. Taking its lock over is serialised by a second
-    # directory, so of several runs that all saw the same dead holder only one
-    # removes it — and that one re-reads the holder first, so a lock a faster
-    # run has already re-created is never removed.
-    if mkdir "$takeover" 2>/dev/null; then
-      printf '%s\n' "$$" > "$takeover/owner"
-      if [ "$(minder_lock_pid "$MINDER_LOCK_DIR")" = "$holder" ]; then
-        rm -rf "$MINDER_LOCK_DIR"
+
+    if minder_lock_claim "$takeover"; then
+      # Compare the full generation after acquiring the takeover directory.
+      # Another reclaimer may have completed while this run was waiting.
+      if [ "$(minder_lock_owner "$MINDER_LOCK_DIR")" = "$holder" ]; then
+        if ! minder_lock_drop "$MINDER_LOCK_DIR"; then
+          minder_lock_drop "$takeover"
+          return 1
+        fi
       fi
-      rm -rf "$takeover"
-    elif ! minder_lock_alive "$(minder_lock_pid "$takeover")"; then
-      # A takeover whose run died between its two steps.
-      rm -rf "$takeover"
+      minder_lock_drop "$takeover" || return 1
     else
+      # A missing owner can belong to a live reclaimer. Removing its
+      # directory here could let two reclaimers delete the same lock.
+      reclaimer="$(minder_lock_owner "$takeover")"
+      minder_lock_alive "${reclaimer%% *}" || return 1
       sleep 1
     fi
   done
@@ -64,9 +79,8 @@ minder_lock_acquire() {
 }
 
 minder_lock_release() {
-  # Removes the lock only while it is still this run's.
   [ -n "${MINDER_LOCK_DIR:-}" ] || return 0
-  if [ "$(sed -n '1p' "$MINDER_LOCK_DIR/owner" 2>/dev/null)" = "$$ ${MINDER_LOCK_TOKEN:-}" ]; then
-    rm -rf "$MINDER_LOCK_DIR"
+  if [ "$(minder_lock_owner "$MINDER_LOCK_DIR")" = "$$ ${MINDER_LOCK_TOKEN:-}" ]; then
+    minder_lock_drop "$MINDER_LOCK_DIR"
   fi
 }

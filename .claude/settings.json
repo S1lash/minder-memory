@@ -41,7 +41,6 @@
       "Bash(python3 scripts/release_engine.py * --dry-run)",
       "Bash(python3 scripts/release_engine.py --dry-run:*)",
       "Bash(python3 zettelkasten/_system/scripts/append_candidate.py:*)",
-      "Bash(python3 zettelkasten/_system/scripts/append_person_candidate.py:*)",
       "Bash(python3 zettelkasten/_system/scripts/archive_buffer.py:*)",
       "Bash(python3 zettelkasten/_system/scripts/compact_evidence_trail.py:*)",
       "Bash(python3 zettelkasten/_system/scripts/gen_constitution_core.py:*)",

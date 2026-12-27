@@ -53,14 +53,18 @@ absent — read the naming rules and move on), `DOMAINS.md` for
 
 ## People and projects resolve through their registries
 
-- `3_resources/people/PEOPLE.md` — display name → person id. A person with a
-  profile has one at `3_resources/people/{id}.md`.
+- `3_resources/people/PEOPLE.md` — display name → person id, with role,
+  organisation, `Mentions` and `Last`. Every person has a profile at
+  `3_resources/people/{id}.md`.
 - `1_projects/PROJECTS.md` — project name → project id.
 
 Resolve through the registry every time. Never infer an id from a name you read
 in a transcript: speech-to-text garbles names, and two spellings of one person
 are the norm. No matching row means the base does not know that person or
-project — say so; do not create one.
+project — say so; do not create one. A person enters the base only from a
+candidate, through the people core (`_system/docs/SYSTEM_CONFIG.md` →
+`## People Lifecycle`); a name in a note you leave in the inbox becomes such a
+candidate when `/minder:mem:process` reads it.
 
 ---
 

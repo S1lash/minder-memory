@@ -359,7 +359,7 @@ class SurfaceDetectionTests(unittest.TestCase):
             self.assertIn("hub", [x["surface"] for x in f])
 
     def test_every_declared_surface_is_reachable(self):
-        """Eight roles are declared and eight must be findable.
+        """Every role the project registry declares must be findable.
 
         A role the contract declares and the code never emits is a role that
         cannot fail — the registry row and the tag-registry row were exactly
@@ -382,7 +382,7 @@ class SurfaceDetectionTests(unittest.TestCase):
             _write_hub(root, "legacy-thing")
             _write_tag_registry(root, ["project/legacy-thing"])
             surfaces = {x["surface"] for x in _findings(root, "legacy-thing")}
-            self.assertEqual(surfaces, set(ia.SURFACES))
+            self.assertEqual(surfaces, set(ia.PROJECT_SPEC.surfaces))
 
 
 # -----------------------------------------------------------------------------
@@ -972,10 +972,8 @@ class CoverageTests(unittest.TestCase):
 class RecordBodyTests(unittest.TestCase):
     """The line the contract draws runs INSIDE a record file.
 
-    Frontmatter is engine-managed classification and migrates; the prose is
-    what was said. Running the link regex over the whole file makes the next
-    retirement of anything ever mentioned in a meeting demand that the meeting
-    be rewritten.
+    Frontmatter is engine-managed classification and migrates, and so does the
+    link markup in the body; the prose is what was said and is never matched.
     """
 
     def _base(self, tmp: str) -> Path:
@@ -984,12 +982,21 @@ class RecordBodyTests(unittest.TestCase):
         _write_projects_md(root, _REGISTRY)
         return root
 
-    def test_record_body_wikilink_is_never_reported(self):
+    def test_record_body_link_markup_is_live(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self._base(tmp)
             _write_note(
                 root, "_records/meetings/m1.md",
                 body="We spent an hour on [[legacy-thing]] and moved on.\n",
+            )
+            self.assertEqual([x["surface"] for x in _findings(root, "legacy-thing")], ["wikilink"])
+
+    def test_record_body_prose_is_never_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._base(tmp)
+            _write_note(
+                root, "_records/meetings/m1.md",
+                body="We spent an hour on legacy-thing and `[[legacy-thing]]` docs.\n",
             )
             self.assertEqual(_findings(root, "legacy-thing"), [])
 
@@ -1002,7 +1009,7 @@ class RecordBodyTests(unittest.TestCase):
                 body="prose mentioning [[legacy-thing]] again\n",
             )
             surfaces = sorted(x["surface"] for x in _findings(root, "legacy-thing"))
-            self.assertEqual(surfaces, ["field", "tag"])
+            self.assertEqual(surfaces, ["field", "tag", "wikilink"])
 
     def test_record_frontmatter_wikilink_is_live(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1018,8 +1025,7 @@ class RecordBodyTests(unittest.TestCase):
                 x for x in _findings(root, "legacy-thing")
                 if x["surface"] == "wikilink"
             ]
-            self.assertEqual(len(links), 1)
-            self.assertEqual(links[0]["line"], 3)
+            self.assertEqual(sorted(x["line"] for x in links), [3, 5])
 
     def test_knowledge_note_body_is_live(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -77,11 +77,9 @@ modified: REPLACE_WITH_DATE
 
 ## Context for Agents
 
-> Plain version: the assistant already answers you conclusion-first, no fluff,
-> by default (the shipped "communication baseline"), and already works FOR you
-> rather than refereeing between you and the world (the shipped "advisory
-> baseline"). This section is where YOU add anything specific to you. Leave it
-> empty and the sensible defaults apply.
+> The communication baseline sets the default for how results are presented.
+> The advisory baseline sets the default for how the assistant reasons on your
+> behalf. Use this section for your own preferences.
 
 ### How I like answers (optional)
 

@@ -41,18 +41,17 @@ def _scan(root: Path, engine_relpath: str) -> list[tuple[int, str, str]]:
 
 def _scan_like_main(root: Path, engine_relpath: str) -> list[tuple[int, str, str]]:
     """Same per-file pattern selection `main()` performs: general dynamic
-    patterns always apply; constitution-derived patterns are skipped for
-    files under `SANCTIONED_PRINCIPLE_HOMES`."""
-    general, constitution = M.build_dynamic_blacklist_tagged(root)
-    always_patterns = [re.compile(p) for p in general]
-    constitution_patterns = [re.compile(p) for p in constitution]
+    patterns always apply; single-token people patterns are skipped for
+    `SANCTIONED_NAME_DATA_HOMES`; constitution-derived patterns are skipped
+    for files under `SANCTIONED_PRINCIPLE_HOMES`."""
+    general, single_token, constitution = M.build_dynamic_blacklist_tagged(root)
     rel = Path(engine_relpath)
-    patterns = (
-        always_patterns
-        if M.is_sanctioned_principle_home(rel)
-        else always_patterns + constitution_patterns
-    )
-    return M.scan_file(root / engine_relpath, patterns)
+    raw = list(general)
+    if rel.as_posix() not in M.SANCTIONED_NAME_DATA_HOMES:
+        raw += single_token
+    if not M.is_sanctioned_principle_home(rel):
+        raw += constitution
+    return M.scan_file(root / engine_relpath, [re.compile(p) for p in raw])
 
 
 class TestPeopleDerivation(unittest.TestCase):
@@ -64,9 +63,9 @@ class TestPeopleDerivation(unittest.TestCase):
             _write(
                 root / "zettelkasten/3_resources/people/PEOPLE.md",
                 "# People Registry\n\n"
-                "| ID | Name | Role | Org | Profile | Tier | Mentions | Last |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| zzz-testperson | Тестова Персонова | Dev | acme | [[zzz-testperson]] | 1 | 3 | 2026-01-01 |\n",
+                "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| zzz-testperson | Тестова Персонова | Dev | acme | [[zzz-testperson]] | 3 | 2026-01-01 |\n",
             )
             _write(
                 root / "engine_file.md",
@@ -89,9 +88,9 @@ class TestPeopleDerivation(unittest.TestCase):
                 root / "zettelkasten/3_resources/people/PEOPLE.md",
                 "# People Registry\n\n"
                 "## People\n\n"
-                "| ID | Name | Role | Org | Profile | Tier | Mentions | Last |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| real-person | Real Person | Dev | acme | [[real-person]] | 1 | 3 | 2026-01-01 |\n"
+                "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| real-person | Real Person | Dev | acme | [[real-person]] | 3 | 2026-01-01 |\n"
                 "\n---\n\n"
                 "## Removed\n\n"
                 "| ID | Reason |\n"
@@ -101,6 +100,76 @@ class TestPeopleDerivation(unittest.TestCase):
             values = M._people_candidates(root)
             self.assertIn("real-person", values)
             self.assertNotIn("ghost-entry", values)
+
+
+class TestSingleTokenPeoplePatterns(unittest.TestCase):
+    """A person's one-word Name or ID is its own slice of the blacklist, so the
+    engine's name data — which legitimately lists first names — can ship
+    without matching it, while full names and ids with a hyphen still apply
+    everywhere (§17.4)."""
+
+    PEOPLE = ("# People Registry\n\n## People\n\n"
+              "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+              "|---|---|---|---|---|---|---|\n"
+              "| zzz-testperson | Тестова Персонова | Dev | acme | [[zzz-testperson]] | 3 | 2026-01-01 |\n"
+              "| zzzsolo | Персонова | Dev | acme | [[zzzsolo]] | 1 | 2026-01-01 |\n")
+    TEMPLATE = "zettelkasten/_system/scripts/name_variants.template.yaml"
+
+    def _root(self, t: str) -> Path:
+        root = Path(t)
+        _write(root / "zettelkasten/3_resources/people/PEOPLE.md", self.PEOPLE)
+        return root
+
+    def test_single_token_values_are_their_own_slice(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            general, single_token, _ = M.build_dynamic_blacklist_tagged(self._root(t))
+            self.assertTrue(any("zzz\\-testperson" in p for p in general), general)
+            self.assertTrue(any("Тестова" in p for p in general), general)
+            self.assertTrue(any("zzzsolo" in p for p in single_token), single_token)
+            self.assertTrue(any("Персонова" == p.strip("\\b") for p in single_token), single_token)
+            self.assertFalse(any("zzzsolo" in p for p in general), general)
+
+    def test_project_value_equal_to_a_single_token_still_applies_everywhere(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(root / "zettelkasten/1_projects/PROJECTS.md",
+                   "# Projects\n\n| ID | Name | Status |\n|---|---|---|\n| zzzsolo | Zzzsolo Platform | active |\n")
+            general, single_token, _ = M.build_dynamic_blacklist_tagged(root)
+            self.assertTrue(any("zzzsolo" in p for p in general), general)
+            self.assertTrue(any("zzzsolo" in p for p in single_token), single_token)
+
+    def test_single_token_name_is_not_flagged_in_the_name_data(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(root / self.TEMPLATE, "groups:\n  persona: [Персонова]\n")
+            self.assertEqual(_scan_like_main(root, self.TEMPLATE), [])
+
+    def test_full_name_is_still_flagged_in_the_name_data(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(root / self.TEMPLATE, "groups:\n  persona: [Тестова Персонова]\n")
+            self.assertEqual(len(_scan_like_main(root, self.TEMPLATE)), 1)
+
+    def test_single_token_name_is_flagged_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(root / "engine_file.md", "Worked example with Персонова.\n")
+            self.assertEqual(len(_scan_like_main(root, "engine_file.md")), 1)
+
+    def test_single_token_static_entry_is_not_applied_to_the_name_data(self) -> None:
+        static = [r"\bПерсонович\b", r"\bИван Персонович\b", r"\bzzz-solo\b", r"foo[0-9]+"]
+        name_data = M.patterns_for(Path(self.TEMPLATE), static=static, general=[], single_token=[],
+                                   constitution=[])
+        elsewhere = M.patterns_for(Path("engine_file.md"), static=static, general=[], single_token=[],
+                                   constitution=[])
+        self.assertEqual(name_data, [r"\bИван Персонович\b", r"\bzzz-solo\b", r"foo[0-9]+"])
+        self.assertEqual(elsewhere, static)
+
+    def test_name_data_homes(self) -> None:
+        self.assertEqual(M.SANCTIONED_NAME_DATA_HOMES, (
+            "zettelkasten/_system/scripts/name_variants.template.yaml",
+            "zettelkasten/_system/scripts/name_variants.yaml",
+        ))
 
 
 class TestProjectDerivation(unittest.TestCase):
@@ -168,9 +237,9 @@ class TestPlaceholderGuard(unittest.TestCase):
             _write(
                 root / "zettelkasten/3_resources/people/PEOPLE.md",
                 "# People Registry\n\n"
-                "| ID | Name | Role | Org | Profile | Tier | Mentions | Last |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| person-id | {Полное Имя} | Dev | acme | [[person-id]] | 1 | 1 | 2026-01-01 |\n",
+                "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| person-id | {Полное Имя} | Dev | acme | [[person-id]] | 1 | 2026-01-01 |\n",
             )
             values = M._people_candidates(root)
             self.assertEqual(values, [])
@@ -262,9 +331,9 @@ class TestSanctionedPrincipleHomes(unittest.TestCase):
         _write(
             root / "zettelkasten/3_resources/people/PEOPLE.md",
             "# People Registry\n\n"
-            "| ID | Name | Role | Org | Profile | Tier | Mentions | Last |\n"
-            "|---|---|---|---|---|---|---|---|\n"
-            "| zzz-testperson | Тестова Персонова | Dev | acme | [[zzz-testperson]] | 1 | 3 | 2026-01-01 |\n",
+            "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| zzz-testperson | Тестова Персонова | Dev | acme | [[zzz-testperson]] | 3 | 2026-01-01 |\n",
         )
         return root
 
@@ -341,8 +410,8 @@ class TestSanctionedPrincipleHomes(unittest.TestCase):
         sanctioned-homes exception see no behaviour change."""
         with tempfile.TemporaryDirectory() as t:
             root = self._root_with_axiom_and_person(t)
-            general, constitution = M.build_dynamic_blacklist_tagged(root)
-            self.assertEqual(M.build_dynamic_blacklist(root), general + constitution)
+            general, single_token, constitution = M.build_dynamic_blacklist_tagged(root)
+            self.assertEqual(M.build_dynamic_blacklist(root), general + single_token + constitution)
 
 
 class TestIdentityDerivation(unittest.TestCase):
@@ -391,14 +460,16 @@ class TestIdentityDerivation(unittest.TestCase):
 
 
 class TestTableParserRobustness(unittest.TestCase):
-    """A single stray blank line inside a table body (real PEOPLE.md
-    artifact from batch-appended rows) must not truncate the table."""
+    """The linter reads registry rows through the engine's single registry
+    reader, so a table the owner's data has torn apart — blank lines, a `---`,
+    prose between the pieces, a separator without a trailing pipe — yields
+    every row, exactly as the people core sees it."""
 
     def test_single_blank_line_inside_table_does_not_truncate(self) -> None:
         text = (
-            "| ID | Name | Role | Org | Profile | Tier | Mentions | Last |\n"
-            "|---|---|---|---|---|---|---|---|\n"
-            "| first-person | First Person | Dev | acme | [[first-person]] | 1 | 5 | 2026-01-01 |\n"
+            "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| first-person | First Person | Dev | acme | [[first-person]] | 5 | 2026-01-01 |\n"
             "\n"
             "| second-person | Second Person | Dev | acme | [[second-person]] | 1 | 2 | 2026-01-01 |\n"
         )
@@ -408,19 +479,42 @@ class TestTableParserRobustness(unittest.TestCase):
             [("first-person", "First Person"), ("second-person", "Second Person")],
         )
 
-    def test_two_blank_lines_end_the_table(self) -> None:
+    def test_torn_table_yields_every_row(self) -> None:
         text = (
-            "| ID | Name |\n"
-            "|---|---|\n"
-            "| a-b | A B |\n"
+            "# People Registry\n\n"
+            "## People\n\n"
+            "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+            "|---|---|---|---|---|---|---\n"
+            "| a-b | A B | Dev | acme | [[a-b]] | 1 | 2026-01-01 |\n"
             "\n\n"
-            "| c-d | C D |\n"
+            "| c-d | C D | Dev | acme | [[c-d]] | 1 | 2026-01-01 |\n"
+            "\n---\n\n"
+            "Rows appended by a later batch:\n\n"
+            "| e-f | E F | Dev | acme | [[e-f]] | 1 | 2026-01-01 |\n"
         )
         rows = M._id_name_rows_from_tables(text)
-        self.assertEqual(rows, [("a-b", "A B")])
+        self.assertEqual(rows, [("a-b", "A B"), ("c-d", "C D"), ("e-f", "E F")])
+
+    def test_torn_people_md_row_is_caught_in_an_engine_file(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            _write(
+                root / "zettelkasten/3_resources/people/PEOPLE.md",
+                "# People Registry\n\n"
+                "## People\n\n"
+                "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| zzz-first | Первый Тестовый | Dev | acme | [[zzz-first]] | 1 | 2026-01-01 |\n"
+                "\n---\n\n"
+                "| zzz-torn | Оторванный Строкович | Dev | acme | [[zzz-torn]] | 1 | 2026-01-01 |\n",
+            )
+            _write(root / "engine_file.md", "Example: Оторванный Строкович said so.\n")
+            hits = _scan(root, "engine_file.md")
+            self.assertEqual(len(hits), 1, hits)
 
     def test_heading_between_tables_never_merges_them(self) -> None:
         text = (
+            "## People\n\n"
             "| ID | Name |\n"
             "|---|---|\n"
             "| a-b | A B |\n"
@@ -428,12 +522,10 @@ class TestTableParserRobustness(unittest.TestCase):
             "## Next\n\n"
             "| Old ID | Status |\n"
             "|---|---|\n"
-            "| a-b | archived |\n"
+            "| c-d | archived |\n"
         )
-        tables = M.parse_markdown_tables(text)
-        self.assertEqual(len(tables), 2)
-        self.assertEqual(tables[0]["rows"], [["a-b", "A B"]])
-        self.assertEqual(tables[1]["header"], ["Old ID", "Status"])
+        rows = M._id_name_rows_from_tables(text)
+        self.assertEqual(rows, [("a-b", "A B")])
 
 
 class TestMissingRegistries(unittest.TestCase):
@@ -449,9 +541,9 @@ class TestMissingRegistries(unittest.TestCase):
             root = Path(t)
             _write(
                 root / "zettelkasten/3_resources/people/PEOPLE.md",
-                "| ID | Name | Role | Org | Profile | Tier | Mentions | Last |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| only-person | Only Person | Dev | acme | [[only-person]] | 1 | 1 | 2026-01-01 |\n",
+                "| ID | Name | Role | Org | Profile | Mentions | Last |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| only-person | Only Person | Dev | acme | [[only-person]] | 1 | 2026-01-01 |\n",
             )
             patterns = M.build_dynamic_blacklist(root)
             self.assertTrue(any("only" in p.lower() for p in patterns), patterns)

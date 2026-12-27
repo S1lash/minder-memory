@@ -164,10 +164,10 @@
 ## People who matter (optional, helpful)
 
 > If you list 5-15 people you talk about often, `/minder:mem:bootstrap`
-> seeds them as Tier-2/3 candidates in PEOPLE.md (subject to your
-> review). Skip this section if it feels weird — the raw transcript
-> scan finds them anyway, this just removes ambiguity for the
-> common cases.
+> records each of them as a candidate, and the first `/minder:mem:lint`
+> asks you to confirm who they are before anyone is added to PEOPLE.md.
+> Skip this section if it feels weird — your notes surface people
+> anyway, this just removes ambiguity for the common cases.
 >
 > The `Org` field is how the system distinguishes work-context
 > people from personal-context people: empty `Org` = personal

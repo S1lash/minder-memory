@@ -24,7 +24,7 @@ modified: '2026-08-15'
 3.  _system/SOUL.md                        ← Identity + Current Focus + Working Style
 4.  _system/views/CURRENT_CONTEXT.md       ← Live state — что актуально сейчас
 5.  _system/state/OPEN_THREADS.md          ← Незакрытые стратегические нити
-6.  3_resources/people/PEOPLE.md           ← Реестр людей (Tier/Mentions/Last)
+6.  3_resources/people/PEOPLE.md           ← Реестр людей (Role/Org/Mentions/Last); process читает его через индекс людей (Step 0.2)
 7.  1_projects/PROJECTS.md                 ← Реестр проектов
 8.  _system/registries/TAGS.md             ← Перепись тегов
 9.  _system/registries/CONCEPT_NAMING.md   ← Concept-name format spec (autonomous resolution)
@@ -40,7 +40,7 @@ modified: '2026-08-15'
 ### Pipeline (Steps 0-6):
 
 ```
-0. Pre-Scan — People Resolution Map + Hub Signal Matching
+0. Pre-Scan — People Index + Hub Signal Matching
 1. Load Context — system files (see above)
 2. Find New Files — scan _sources/inbox/, process all found files
 3. Process Each File (sequential):
@@ -51,7 +51,7 @@ modified: '2026-08-15'
    3.5 Create Outputs (records, knowledge notes, hubs, ideas as living docs)
    3.6 Structural Verification (concept format autofix, trio defaults)
    3.7 Self-Review (subagent-internal coverage check)
-   3.8 People Profile Enrichment
+   3.8 People — вхождения кандидатов, контекст узнанных людей, recount
    3.9 System Updates
    3.10 Verify Source Integrity
 4. Post-Processing — TASKS, CALENDAR, HUB_INDEX, content potential verification, concepts.upserts aggregation, sensitive_entities aggregation
@@ -78,7 +78,7 @@ modified: '2026-08-15'
 2. **Язык контента** = язык оригинала
 3. **Теги/ID** = English, lowercase-with-dashes
 4. **Проверять registry** перед созданием сущностей
-5. **Обновлять registry** при создании новых
+5. **Обновлять registry** при создании новых (кроме людей: строку `PEOPLE.md` пишет только `people_core.py create`)
 6. **Source section** — ссылка на `_sources/processed/`, НЕ дублирование транскрипта
 7. **Рабочие встречи** → `_records/meetings/` (kind: meeting); **соло Plaud** → `_records/observations/` (kind: observation). НЕ `2_areas/work/meetings/`
 8. **Self-review** (3.7) — обязателен для КАЖДОГО транскрипта; целостность источника проверяется отдельно в 3.10
@@ -94,7 +94,7 @@ modified: '2026-08-15'
 - **Files**: `YYYYMMDD-short-semantic-name.md`
 - **Tags**: `category/specific-tag` (kebab-case OK; **distinct axis** from `concepts:`)
 - **Concepts**: `snake_case_ascii` (English-only; per CONCEPT_NAMING.md). Translation, never transliteration; engine drops on impossibility
-- **People**: `firstname-lastname` (transliterated, lowercase, dash). Голое имя без фамилии — НЕ CLARIFICATION: уходит в `_system/state/people-candidates.jsonl`, `/minder:mem:lint` C.5 еженедельно поднимает только повторяющиеся
+- **People**: `firstname-lastname` (transliterated, lowercase, dash). Точно узнанный человек (имя с фамилией или выученный псевдоним → ровно один в реестре) — id в `people:`. Всё остальное — кандидат: метка `<!--cand:ID-->` в тексте, номер в `people_pending:`, вхождение в `_system/state/people-candidates.jsonl`. Человека из кандидата создаёт `/minder:mem:lint` по правилу или владелец (`/minder:mem:resolve-clarifications`, `/minder:mem:person:add`) — `SYSTEM_CONFIG.md → ## People Lifecycle`
 - **Projects**: `short-descriptive-name`
 
 ---
@@ -132,6 +132,7 @@ modified: '2026-08-15'
 | `/minder:mem:role:edit` | Открыть роль, поменять что/когда/куда, провалидировать перед записью. Пауза и возобновление — тот же путь |
 | `/minder:mem:role:list` | Что есть, за чем следит, когда последний раз отработала. Read-only |
 | `/minder:mem:role:ask` | Спросить роль; отвечает из своих state-файлов и лога, роль не запускает |
+| `/minder:mem:person:add` | Владелец добавляет человека из того, что база о нём уже слышала: показывает фрагменты-кандидаты, черновик профиля только из их цитат, создаёт человека через ядро людей. Без фрагментов человека нет |
 
 ---
 

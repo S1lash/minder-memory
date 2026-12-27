@@ -5,9 +5,7 @@ description: >
   `_system/state/batches/` + `_system/state/BATCH_LOG.md`, integrates them into live state:
   thread detection & strategic-grain opening, back-reference writes into
   records/notes frontmatter, hub linkage for new threads, thread closure
-  suggestions (suggest-only — never auto-closes), tier promote suggestions
-  (suggest-only — never auto-applies), mention consistency sanity check,
-  CURRENT_CONTEXT full regen, log_maintenance.md append. Multi-batch iteration,
+  suggestions (suggest-only — never auto-closes), CURRENT_CONTEXT full regen, log_maintenance.md append. Multi-batch iteration,
   per-batch idempotency, concurrency lock, best-effort malformed batch handling.
 disable-model-invocation: false
 ---
@@ -19,12 +17,13 @@ each unprocessed batch into live state.
 
 **Philosophy:**
 - Maintain = integrate, not extract. Never creates knowledge notes, records,
-  tasks, events, or increments mention counts. These are `/minder:mem:process` territory.
+  tasks, or events — `/minder:mem:process` territory. Never writes the people
+  registry (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`).
 - Maintain only modifies: `OPEN_THREADS.md`, hubs, `CURRENT_CONTEXT.md`,
   `CLARIFICATIONS.md`, `log_maintenance.md`, and frontmatter back-refs in
   existing records/notes (`threads:` field). Body of existing notes — never.
-- **Suggest, don't apply** for user-facing state changes (thread closure, tier
-  promote). Maintain raises CLARIFICATIONS; owner applies manually via edit.
+- **Suggest, don't apply** for user-facing state changes (thread closure).
+  Maintain raises CLARIFICATIONS; owner applies manually via edit.
 - Best-effort over hard fail. Malformed batch → workaround + CLARIFICATION.
 - LLM-first reasoning with rule-based floor.
 
@@ -40,8 +39,8 @@ inclusion-bias-on-capture / curation-on-promotion, idempotency,
 owner-LLM contract), `_system/docs/batch-format.md`,
 `_system/docs/SYSTEM_CONFIG.md` (Data & Processing Rules),
 `5_meta/PROCESSING_PRINCIPLES.md` (8 principles — calibrate hub
-linkage and tier-promote judgements against principle 3 Connection
-Awareness, principle 4 Cross-Domain Permeability, principle 7 People).
+linkage judgements against principle 3 Connection Awareness and
+principle 4 Cross-Domain Permeability).
 
 **Working directory:** the zettelkasten base. Every path and every `python3`
 command in this file is written relative to it.
@@ -203,7 +202,7 @@ after Step 7 completes.
 2. Parse YAML frontmatter. Required keys: `batch_id`, `timestamp`, `processor`,
    `format_version`, `sources`, `records`, `notes`, `tasks`, `events`,
    `threads_opened`, `threads_resolved`, `clarifications_raised`,
-   `people_candidates_appended` (optional — a batch without this key is read
+   `people_occurrences_appended` (optional — a batch without this key is read
    as 0: no warning, no `batch-version-unknown` escalation).
 3. Parse body sections by `## Heading` markers (per `_system/docs/batch-format.md` §Sections).
 
@@ -220,7 +219,6 @@ reason code below, continue processing.
 | Header count ≠ actual list length | Use actual list count; flag header | `batch-counts-inconsistent` |
 | Count negative / non-numeric | Use list-based count | `batch-counts-anomaly` |
 | `[[note-id]]` reference to non-existent file | Skip linkage for that ref | `batch-dangling-reference` |
-| People Update references unknown person id (not in PEOPLE.md) | Skip tier check for that person | `batch-unknown-person` |
 
 CLARIFICATIONS written in Step 8 (aggregated with run-level items).
 
@@ -654,66 +652,6 @@ CLARIFICATION content — parsable fields + rich free-form:
 
 ---
 
-## Step 6: Tier Promote & Mention Consistency
-
-### Input
-
-Batch `## People Updates` section — one row per person:
-`- {person-id} | {change-type} | mentions: {X}→{Y} | tier: {T} ({note})`
-
-### 6.1 Mention consistency check
-
-For each row:
-1. Read `3_resources/people/PEOPLE.md` row for `{person-id}`.
-2. Compare PEOPLE.md `Mentions` column with batch-reported `Y`.
-3. If not equal → CLARIFICATION `mention-count-drift` with:
-   - person-id, batch-expected Y, PEOPLE.md actual Z, diff
-   - Note: may indicate lost write or concurrent edit in `/minder:mem:process`
-
-**Maintain does NOT edit PEOPLE.md counts.** Only logs anomaly.
-
-### 6.2 Tier promote check
-
-For each row (assuming PEOPLE.md has person — if not, raise `batch-unknown-person`):
-
-1. Compute **expected tier** per SYSTEM_CONFIG rules:
-   - Profile exists in `3_resources/people/{id}.md` OR mentions ≥ 8 → **Tier 1**
-   - mentions 3–7 (no profile) → **Tier 2**
-   - mentions 1–2 (no profile) → **Tier 3**
-2. Read **current tier** from PEOPLE.md `Tier` column.
-3. Compare:
-   - current == expected → no action
-   - expected > current (promote: 3→2 or 2→1) → CLARIFICATION
-     `tier-promote-suggested` (see format below)
-   - expected < current (demote direction) → skip. Demote is `/minder:mem:lint`
-     territory — never maintain.
-
-CLARIFICATION format:
-
-```markdown
-### {YYYY-MM-DD} — tier-promote-suggested: {person-id}
-
-**Type:** tier-promote-suggested
-**Subject:** {person-id}
-**Source:** batch-{batch_id}
-**Suggested action:** promote-tier | keep-thread-open (keep current)
-**Confidence tier:** surfaced (HARD RULE — PEOPLE.md Tier column never auto-applied)
-**Mentions:** {old}→{new}
-**Current tier:** {T_current}
-**Expected tier:** {T_expected} (per SYSTEM_CONFIG thresholds)
-**Recent contexts:** {3–5 most recent record/note titles referencing this person}
-
-**Context:** {2–4 sentence paragraph: кто этот person (role, org from PEOPLE.md), recent activity pattern (last N records/topics), relationship density signal (coordinator / implementer / external stakeholder), candidate action rationale.}
-
-**To resolve:** Edit `3_resources/people/PEOPLE.md` — change `Tier` column for {person-id} to {T_expected}. Profile generation for Tier 1 without existing profile — handled by `/minder:mem:lint` weekly.
-
-**Uncertainty:** {if LLM sees signals suggesting relationship density doesn't match raw count, note here}
-```
-
-**Maintain does NOT edit PEOPLE.md Tier column.** Owner applies manually.
-
----
-
 ## Step 6.5: Write log_maintenance.md entry for this batch (IN-LOOP)
 
 Append ONE entry to `_system/state/log_maintenance.md` for the current batch,
@@ -728,8 +666,6 @@ Format:
 - Threads: +{N_opened_this_batch} opened, {N_merged_this_batch} existing threads received new batch-records (via Source+back-ref merge), 0 closed (closure is manual — see Suggestions)
 - Back-references: +{N_backrefs_this_batch} records/notes enriched with `threads:` frontmatter ({N_backrefs_new} for new threads + {N_backrefs_merged} for merged into existing)
 - Hubs: +{N_hubs_linked_this_batch} threads linked
-- Mention consistency: {N_checked_this_batch} checked, {M_drifts_this_batch} drifts flagged
-- Tier: 0 applied (suggest-only, see Suggestions for pending promotes)
 - CURRENT_CONTEXT.md: pending (regenerated post-loop; see last-batch entry for confirmation)
 - INDEX.md: pending (regenerated post-loop; see last-batch entry for confirmation)
 
@@ -757,12 +693,11 @@ manifest of this maintain batch's state changes. Schema:
 `manifest-schema/README.md`) with `processor: "minder:mem:maintain"`. Top-level: `batch_id` (matches the
 upstream /minder:mem:process batch_id this maintain run integrated),
 `timestamp` (this maintain iteration's UTC start),
-`format_version: "2.1"`, `processor: "minder:mem:maintain"`, plus the
+`format_version: "2.5"`, `processor: "minder:mem:maintain"`, plus the
 per-skill sections relevant to maintain output:
 `hubs.updated[]` (with `member_concepts[]` derived via
 `_common.py::normalize_concept_list`, plus the post-recompute
-privacy trio from `recompute_hub_trio`), `tier1_objects.people`
-on tier promotions, `threads_opened[]` / `threads_resolved[]`
+privacy trio from `recompute_hub_trio`), `threads_opened[]` / `threads_resolved[]`
 (unique to maintain — empty in /minder:mem:process manifests), `stats{}`.
 
 Assemble in memory, then invoke:
@@ -1575,13 +1510,13 @@ batch) for cleaner grouping.
 ### Item format (parsable fields + free-form body)
 
 All items use the structured body from the step that raised them
-(see Step 2.4, 4.2, 5, 6). Common fields:
+(see Step 2.4, 4.2, 5). Common fields:
 
 - `**Type:**` — one of reason codes below
 - `**Subject:**` — the primary entity id
 - `**Source:**` — `batch-{id}` always (maintain never cites raw `_sources/*`)
-- `**Suggested action:**` — parsable verb from the Resolution-action canonical vocabulary (close-thread / keep-thread-open / promote-tier / pursue-or-close / fix-process / dismiss / etc. — see `_system/docs/SYSTEM_CONFIG.md`)
-- `**Confidence tier:**` — surfaced (maintain never auto-applies thread closure / tier promote; HARD RULE)
+- `**Suggested action:**` — parsable verb from the Resolution-action canonical vocabulary (close-thread / keep-thread-open / pursue-or-close / fix-process / dismiss / etc. — see `_system/docs/SYSTEM_CONFIG.md`)
+- `**Confidence tier:**` — surfaced (maintain never auto-applies thread closure; HARD RULE)
 - `**To resolve:**` — imperative instruction for the owner
 - `**Quote:**` — verbatim fragment when applicable (closure fuzzy match,
   transcript quotes for person-ambiguity items)
@@ -1597,11 +1532,9 @@ All items use the structured body from the step that raised them
 - `thread-closure-suggested` — ≥2/4 closure signals, manual apply needed
 - `thread-hub-ambiguous` — 2+ hub candidates for linkage
 - `thread-dangling-task-ref` — thread.Related Tasks references missing task
-- `tier-promote-suggested` — mentions crossed threshold, manual apply needed
-- `mention-count-drift` — PEOPLE.md count vs batch report mismatch
 - `batch-malformed-frontmatter`, `batch-version-unknown`,
   `batch-missing-section`, `batch-counts-inconsistent`, `batch-counts-anomaly`,
-  `batch-dangling-reference`, `batch-unknown-person` — batch anomalies
+  `batch-dangling-reference` — batch anomalies
 
 Parsable fields are stable across codes to enable automated reader (`/minder:mem:resolve-clarifications`).
 Do not reorder or rename — append-only evolution.
@@ -1624,8 +1557,6 @@ Write to user (stdout) at end of run:
 - Back-references written: N (across M records/notes)
 - Hubs linked: N (across K unique hubs)
 - Closure suggestions raised: N
-- Tier promote suggestions raised: N
-- Mention drifts flagged: N
 - Batch anomalies flagged: N
 
 ### CLARIFICATIONS Raised: N
@@ -1644,15 +1575,13 @@ Write to user (stdout) at end of run:
 - [x] INDEX regenerated
 - [x] log_maintenance.md entries written (one per batch)
 - [x] No silent closures — maintain never moves threads to Resolved, suggest-only
-- [x] No silent tier changes — maintain never edits PEOPLE.md Tier column
 - [x] Back-refs only modified frontmatter of records/notes (body untouched)
-- [x] No writes to TASKS.md / CALENDAR.md / _records/ body / PARA body / PEOPLE.md counts or tier
+- [x] No writes to TASKS.md / CALENDAR.md / _records/ body / PARA body / PEOPLE.md
 
 ### Next Actions for Owner
 {if any CLARIFICATIONS were raised:}
 Run `/minder:mem:resolve-clarifications` to review the queue interactively. Specifically pending:
 - {N} thread closures suggested — skill renders signals + hypothesis, applies move to OPEN_THREADS.md `## Resolved` on confirm
-- {N} tier promotes suggested — skill proposes PEOPLE.md Tier edit with diff
 - {N} batch anomalies — surfaced for review; root cause may need `/minder:mem:process` re-run
 ```
 
@@ -1675,8 +1604,7 @@ These are structural invariants maintain guarantees:
 
 1. **Zero writes** to: `_records/meetings/*` + `_records/observations/*` body, PARA notes body, `_system/TASKS.md`,
    `_system/CALENDAR.md`, `_system/state/BATCH_LOG.md`, `_system/state/batches/*`,
-   `_system/state/PROCESSED.md`, `_system/SOUL.md`, `3_resources/people/PEOPLE.md`
-   (mention counts AND tier column).
+   `_system/state/PROCESSED.md`, `_system/SOUL.md`, `3_resources/people/PEOPLE.md`.
 2. **Only frontmatter writes** allowed on records/notes — specifically the
    `threads:` back-reference field. No body modifications, no other frontmatter
    fields touched.
@@ -1687,8 +1615,7 @@ These are structural invariants maintain guarantees:
    - Back-ref writes are append-if-missing (check before append).
    - Header counter updates are parsed + incremented from live state, not
      cumulative across runs.
-4. **No silent apply** — thread closures and tier promotions never executed
-   by maintain. Only CLARIFICATIONS raised.
+4. **No silent apply** — thread closures never executed by maintain. Only CLARIFICATIONS raised.
 5. **Lock always released** — finally semantics mandatory.
 6. **CURRENT_CONTEXT + INDEX regenerated when batches were processed** —
    if at least one batch reached Step 6.5, Step 7 (CURRENT_CONTEXT) and
@@ -1715,7 +1642,6 @@ These are structural invariants maintain guarantees:
 
 Maintain consumes artifacts produced by `/minder:mem:process`:
 - `_system/docs/batch-format.md` frontmatter schema
-- Inline Mentions increment in PEOPLE.md (1-per-file rule)
 - Structured batch sections per `_system/docs/batch-format.md`
 
 If a batch is malformed or written by an unknown processor version — treat

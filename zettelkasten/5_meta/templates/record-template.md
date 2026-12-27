@@ -17,6 +17,10 @@ kind: meeting              # optional — отсутствие = meeting (backwa
 people:
   - person-id-1
   - person-id-2
+# Ids of the names nobody has matched to a person yet; each has its
+# marker in the text. Omit the field when there are none.
+people_pending:
+  - candidate-id
 projects:
   - project-id
 # Concepts mentioned in the meeting (snake_case per CONCEPT_NAMING.md;

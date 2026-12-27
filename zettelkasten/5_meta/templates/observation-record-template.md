@@ -17,7 +17,11 @@ layer: record
 kind: observation
 speaker: {person-id владельца базы из SOUL.md Identity; "unknown" если неизвестно}
 people:
-  - {любой упомянутый по имени}
+  - {узнанный точно по реестру}
+# Ids of the names nobody has matched to a person yet; each has its
+# marker in the text. Omit the field when there are none.
+people_pending:
+  - candidate-id
 projects:
   - {проекты, если затронуты}
 # Concepts touched in the observation (snake_case per CONCEPT_NAMING.md;

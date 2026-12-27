@@ -2,6 +2,86 @@
 
 User-readable release notes. For the engineering log, see git history.
 
+## 1.7.0 — A person enters your base once, and you are asked once
+
+People used to appear in your base from several places at once: processing made
+a new person as soon as it heard a name, other runs added rows of their own, and
+every bare first name became its own question. Two different people with the
+same first name could end up as one, the same person could be asked about again
+and again, and a mistaken person was hard to take back.
+
+Now a person is born one way. Processing links a name to someone only when it
+recognises them exactly — first name and surname, or a spelling you already
+confirmed. Everything else is kept as a candidate: the note stays as written,
+with a small invisible marker where the name is. The nightly lint gathers the
+candidates that are probably one person and makes that person on its own only
+when the evidence is strong — first name and surname in a real quote, a role, an
+organisation, and nobody in your registry it could be confused with. Everything
+else becomes one question per probable person, updated in place as new mentions
+arrive. Whatever you answer is remembered: a spelling you confirm is recognised
+from then on, a full name you mark as not a person is not asked about again, and
+any decision — yours or the engine's — can be undone exactly.
+
+Two people with one first name in the same note stay two. An answer about one
+«Alex» leaves alone the places where the next word is the surname of another Alex
+you know, and when a single place did go to the wrong person, say so: that place
+is taken out or given to the right one, and the rest of the answer stands. A link
+you take out of a note by hand is not put back at night.
+
+To add someone yourself, say so: `/minder:mem:person:add` finds where your base
+already heard about them, shows you those fragments and makes the person from
+the ones you confirm.
+
+**Questions arrive in portions.** After the history is converted, the people it
+holds do not become hundreds of questions in one night. The nightly run keeps at
+most fifty unanswered person questions in the queue and adds more only as you
+answer, most-mentioned people first; the rest wait and the run says how many.
+When you sit down to answer, you are asked by name, twenty questions at a time:
+every mention of a name is laid out at once, split into the people it probably
+is, and one answer closes a whole group. After every forty answers the rest is
+looked at again, because the people you have just named settle part of it. Mentions the text
+ties to nobody come last, as one closing question per name.
+
+Two settings in `_system/state/insights-config.yaml` are yours: whether to be
+asked about everyone the history holds or only about people mentioned more than
+once (a person mentioned once stays findable — `/minder:mem:person:add` adds them
+whenever you want, and a second mention brings the question back), and how long
+the queue may get. The history conversion asks you once and remembers the answer.
+
+The registry loses its tier column, and the mention count and last-seen date are
+recalculated rather than written by hand. Your existing people, notes and open
+questions are converted by `/minder:mem:lint --people-backfill`, which
+`/minder:mem:update` starts after the engine files are committed; if you update
+another way, one item in the queue reminds you to run it. New names follow the new
+order from the update on, converted or not. `docs/upstream-sync.md` shows how to
+see the size of the conversion first.
+
+**On an existing base:** the new `people:` section — whether lint creates people
+on its own, and whether a candidate recognised from context is linked
+automatically — appears only in the template `insights-config.yaml.template`.
+You can add it to your own `_system/state/insights-config.yaml` by hand; without
+it the defaults apply: lint creates people under the rule above, and a
+context-based match is proposed to you rather than applied.
+
+**Also:** two installers started at the same moment no longer run together on
+Ubuntu 26.04, where the system's new `mkdir` can report success to both.
+
+## 1.6.4 — Safer installer recovery and SOUL reset
+
+- Concurrent Claude Code installs and uninstalls preserve the recovery lock
+  held by another run.
+- The upstream guide shows how to preview the published SOUL seed and
+  back up your working copy before restoring it.
+
+## 1.6.3 — Direct answers, stories that unfold, smaller revision reports
+
+- Direct questions still get the answer up front. A story or walkthrough
+  introduces the situation first when following the sequence is part of what
+  you asked for.
+- Revision reports focus on the changes that matter and give you the context
+  you need to understand them. A one-line correction can get a one-line
+  report.
+
 ## 1.6.2 — Your values show up in SOUL, and the docs say what really happens
 
 - **The values section of your `SOUL.md` fills in.** The starter `SOUL.md`

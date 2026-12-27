@@ -139,7 +139,8 @@ Skills calibrate their judgement against this list.
    BOTH a `[ ]` task AND a knowledge insight. Never one or the other.
 7. **People — Capture Every Deliberate Mention** — participants AND
    discussed-about. Three levels (participant / discussed / new
-   context). Drives PEOPLE.md tier and profile growth.
+   context). A name not recognised exactly becomes a candidate with a
+   marker; a candidate becomes a person only through the people core.
 8. **Preserve Texture and Narrative** — quotes, emotion, metaphor,
    narrative arcs are *signal*. Knowledge notes preserve them; records
    keep them only when load-bearing. Filler and stutter are removed.
@@ -201,13 +202,13 @@ Per-layer rule sets: `_system/registries/CONCEPT_NAMING.md`,
 
 ### 3.1.5 Archive Contract — every archival event captures a reason
 
-Every archival event in the engine — knowledge-note moved to `4_archive/`, principle deprecated, registry row moved to a Stale / Deprecated / Archived sub-table, lens auto-paused, person tier dropped to `stale`, candidate dismissed via CLARIFICATION — MUST capture a reason **with the entity**. The reason lives in the file or registry row itself; there is no parallel archival log. Spec: `SYSTEM_CONFIG.md → Archive Contract` (Form A inline `## Archive Note`, Form B `Reason` column / italic suffix, Form C existing structured field). Forward-only: pre-contract archives are not backfilled. Enforcement: `/minder:mem:lint` Scan G surfaces missing reasons as `archive-note-missing` / `archive-reason-missing` CLARIFICATIONs.
+Every archival event in the engine — knowledge-note moved to `4_archive/`, principle deprecated, registry row moved to a Stale / Deprecated / Archived sub-table (a person row moved to `## Stale People` among them), lens auto-paused, candidate dismissed via CLARIFICATION — MUST capture a reason **with the entity**. The reason lives in the file or registry row itself; there is no parallel archival log. Spec: `SYSTEM_CONFIG.md → Archive Contract` (Form A inline `## Archive Note`, Form B `Reason` column / italic suffix, Form C existing structured field). Forward-only: pre-contract archives are not backfilled. Enforcement: `/minder:mem:lint` Scan G surfaces missing reasons as `archive-note-missing` / `archive-reason-missing` CLARIFICATIONs.
 
 ### 3.2 Inclusion bias on capture, curation on promotion
 
 Capture (records, raw scan, candidates buffer) is high-recall: better
 to include and dismiss later than miss. Promotion (knowledge → hub,
-candidate → constitution principle, tier shifts) is high-precision:
+candidate → constitution principle, candidate → person) is high-precision:
 gated by thresholds, owner review, weekly lint.
 
 ### 3.3 Idempotency
@@ -254,6 +255,7 @@ indistinguishable from no lock at all.
 | `_system/state/check-decision-runs.jsonl` | `/minder:mem:check-decision` (run + optional followup lines per invocation) | yes |
 | `_system/state/tick-telemetry.jsonl` | `scripts/scheduler/record_tick_telemetry.py` (the closing step of every scheduler tick) | yes |
 | `_system/state/identity-gate.jsonl` | `identity_gate.py`, from `/minder:mem:resolve-clarifications` Class I.5 (one line per per-identity residue scan) | yes |
+| `_system/state/people-resolutions.jsonl` | `people_core.py`, called by `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add` and the people backfill (one line per decision about a person candidate, carrying its edits) | yes |
 | `_system/roles/{id}/log.jsonl` | `/minder:mem:roles` (one line per **executed** run — a role whose cadence has not elapsed writes nothing) | yes |
 | Knowledge note `## Evidence Trail` | every skill that touches the note | yes |
 
@@ -262,8 +264,12 @@ its own operation; never edited retroactively.
 
 ### 3.6 The owner-LLM contract — what skills NEVER do silently
 
-- Never auto-create a knowledge profile in `3_resources/people/{id}.md`
-  without surfacing the threshold-crossing → CLARIFICATION first.
+- A person is born only from a candidate, only through `people_core.py
+  create`. `/minder:mem:lint` creates a person on its own when the rule in
+  `SYSTEM_CONFIG.md → People Lifecycle` holds, records the decision first
+  and keeps it exactly reversible; linking a candidate by context is
+  automatic only under the owner's `attach_context: auto`. Merge, rename,
+  split and forget stay the owner's.
 - Never auto-promote a principle candidate from
   `principle-candidates.jsonl` to `0_constitution/`. Promotion is L2
   merge in `/minder:mem:lint` F.5 — and only `origin: personal` candidates
@@ -276,9 +282,10 @@ its own operation; never edited retroactively.
   action hint append to the high-recall buffer autonomously; the F.5
   gate above is what keeps promotion owner-sovereign.
 - Never overwrite owner edits to SOUL.md / PEOPLE.md / PROJECTS.md /
-  hub files. Re-runs add or surface, never rewrite.
-- Never demote tier silently — tier downgrades go through
-  CLARIFICATIONS only.
+  hub files. Re-runs add or surface, never rewrite. The `Mentions` and
+  `Last` columns of `PEOPLE.md`, the order of its `## People` rows, a
+  `Profile` cell that denies a profile the person has, and rows written by
+  `people_core.py` are engine-owned.
 - Never close an open thread silently — closure requires explicit
   signal in subsequent records or owner action.
 - Never delete files from `_sources/`. The only `_sources/` mutation
@@ -355,8 +362,8 @@ The spirit of «no silent magic» is preserved: the owner sees every
 auto-apply on next interactive resolve session, can rev the
 `insights-config.yaml::classes` overrides per-class, and can revert
 any apply with a single git op. The other §3.6 prohibitions
-(profiles, principle promotion, SOUL/PEOPLE/PROJECTS overwrites,
-tier demotion, thread closure, source deletion) remain absolute and
+(people born outside the core, principle promotion, SOUL/PEOPLE/PROJECTS
+overwrites, thread closure, source deletion) remain absolute and
 unchanged by this interpretation.
 
 ### 3.7 Documentation conventions
@@ -513,10 +520,6 @@ the engine cannot see and did not build.
 
 ### 3.11 Build the reference result; report the difference
 
-Two rules that read as opposites and are not, because they govern different
-halves of the same delivery. Getting them backwards is the common case, and it
-degrades the engine from both ends at once.
-
 **What is built is the reference result for here and now, not a patch on the
 last one.** When a mechanism is reworked, the target is what it should be given
 everything now known — not the smallest edit that closes the immediate
@@ -528,17 +531,9 @@ all: they exist precisely so a component CAN be replaced rather than patched
 forever, and a change that avoids them to stay small is avoiding the mechanism
 built for it.
 
-**What is reported is the difference from what the reader already holds.** The
-reader has read the previous version; its shape is in their head. Handing them
-a fresh full text and letting them re-derive what moved charges them twice for
-one change, and the second charge buys nothing. So the report leads with what
-was kept, what was refined, what was rejected and on what grounds, and what is
-newly proposed — each against the state they already know. The presentation
-contract for this is in `communication-baseline`.
-
-The two never trade against each other. «The diff would be large» is not a
-reason to build less; «the result is new» is not a reason to report it as if
-nothing preceded it.
+**Report the material difference.** Give the reader the context they need to
+understand what changed. The presentation contract is
+[Revising something that already exists](communication-baseline.md#revising-something-that-already-exists).
 
 ---
 

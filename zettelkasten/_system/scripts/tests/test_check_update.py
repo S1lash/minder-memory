@@ -32,7 +32,7 @@ SKILL_NAMES = (
     "bootstrap", "process", "maintain", "lint", "agent-lens", "agent-lens-add",
     "capture-candidate", "content", "check-decision", "regen-constitution",
     "resolve-clarifications", "save", "sync-data", "source-add", "update",
-    "roles", "role-add", "role-edit", "role-list", "role-ask",
+    "roles", "role-add", "role-edit", "role-list", "role-ask", "person-add",
 )
 
 _GIT_IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",

@@ -166,7 +166,7 @@ fi
 mkdir -p "$CLAUDE_HOME"
 if ! minder_lock_acquire "$CLAUDE_HOME/.minder-memory-install.lock"; then
   log "error: another install or uninstall is running (lock $CLAUDE_HOME/.minder-memory-install.lock) — try again when it finishes" >&2
-  log "  If none is running, remove that directory and re-run." >&2
+  log "  If none is running, remove the install lock and any .takeover directory beside it, then re-run." >&2
   exit 1
 fi
 # Staging carries this run's lock token, not just its pid: a pid can be reused,

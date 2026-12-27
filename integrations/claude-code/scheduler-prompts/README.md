@@ -172,7 +172,7 @@ agent that produced lens bodies would also vote on its own proposals
 — maximum confirmation bias. So agent-lens is its own tick.
 
 Lint and resolve, by contrast, do ortogonal reasoning: lint pattern-
-matches invariant violations (people-bare-name, archive-note-missing,
+matches invariant violations (person-consistency, archive-note-missing,
 manifest-schema), resolve judges «would the experienced owner
 approve this NOW». Chaining them in one tick accumulates context
 but the bleed is small. The operational simplicity of one tick (lint

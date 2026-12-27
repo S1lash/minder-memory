@@ -146,7 +146,7 @@ hindsight, when scattered notes are read as one corpus).
    Project hubs (e.g. `hub-acme-payments`) already cover this — the
    binding has a name and a home.
 2. **Person-name co-occurrence.** 3 notes mention the same person —
-   that's a person-tier signal (handled in PEOPLE.md), not an
+   that's a person-level signal (handled in PEOPLE.md), not an
    emerging theme. Reject unless the candidate is a *role pattern*
    the person plays (e.g. «X как noise-amplifier in any deliberation»
    — that's a structural claim about a role, not about X).

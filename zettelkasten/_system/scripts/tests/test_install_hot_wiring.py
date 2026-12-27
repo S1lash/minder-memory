@@ -415,6 +415,42 @@ class InstallHotWiringTests(unittest.TestCase):
         self._ok()
         self.assertFalse(lock.exists())
 
+    def test_contender_preserves_a_takeover_before_its_owner_is_published(self):
+        lock = self.home / ".minder-memory-install.lock"
+        lock.mkdir()
+        prior_owner = "999999 dead-run-token\n"
+        (lock / "owner").write_text(prior_owner, encoding="utf-8")
+        takeover = lock.with_name(lock.name + ".takeover")
+        takeover.mkdir()
+
+        result = self._run()
+
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("another install", output)
+        self.assertTrue(takeover.is_dir())
+        self.assertEqual((lock / "owner").read_text(encoding="utf-8"), prior_owner)
+        self.assertFalse((self.home / "minder-memory").exists())
+
+    def test_a_mkdir_that_reports_success_to_everyone_does_not_give_the_lock_away(self):
+        """The uutils `mkdir` answers so under a race; here it always does."""
+        shim = Path(self._tmp.name) / "shim"
+        real = shutil.which("mkdir")
+        _write(shim, "mkdir", f'#!/bin/sh\nexec "{real}" -p "$@"\n').chmod(0o755)
+        env = {**self._env(), "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+        lock = self.home / ".minder-memory-install.lock"
+        lock.mkdir()
+        for owner in (f"{os.getpid()} live-run-token\n", ""):
+            with self.subTest(owner=owner):
+                (lock / "owner").write_text(owner, encoding="utf-8")
+                result = subprocess.run(["bash", str(self.repo / "integrations/claude-code/install.sh")],  # portability-ok: invoked through bash, never by the executable bit
+                                        cwd=str(self.repo), capture_output=True, text=True,
+                                        encoding="utf-8", env=env)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("another install", result.stdout + result.stderr)
+                self.assertEqual((lock / "owner").read_text(encoding="utf-8"), owner)
+                self.assertFalse((self.home / "minder-memory").exists())
+
     def test_many_runs_racing_for_a_dead_runs_lock_leave_a_whole_installation(self):
         """Every contender sees the same dead holder; only one may take the lock over."""
         lock = self.home / ".minder-memory-install.lock"

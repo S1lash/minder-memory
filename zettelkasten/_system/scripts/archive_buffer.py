@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Archive + verify + clear a weekly-aggregation candidate buffer.
+"""Archive + verify + clear the principle candidate buffer.
 
-Mechanical part of `/minder:mem:lint` weekly sub-scans:
-- Scan F.3 — `principle-candidates.jsonl`
-- Scan C.5 — `people-candidates.jsonl`
+Mechanical part of `/minder:mem:lint` Scan F.3 — `principle-candidates.jsonl`.
 
 Splits the «archive before clear» contract into a standalone, deterministic
 script. Per-buffer archive naming uses the buffer filename stem as prefix:

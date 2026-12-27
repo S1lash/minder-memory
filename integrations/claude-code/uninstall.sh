@@ -28,6 +28,7 @@ if [ ! -d "$CLAUDE_HOME" ]; then
 fi
 if ! minder_lock_acquire "$CLAUDE_HOME/.minder-memory-install.lock"; then
   echo "[uninstall] error: another install or uninstall is running (lock $CLAUDE_HOME/.minder-memory-install.lock) — try again when it finishes" >&2
+  echo "[uninstall] If none is running, remove the install lock and any .takeover directory beside it, then re-run." >&2
   exit 1
 fi
 trap 'minder_lock_release' EXIT

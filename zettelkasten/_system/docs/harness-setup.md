@@ -79,7 +79,16 @@ it. Skills that bind on the doctrine also read it in their own Step 1.
 
 Install and uninstall take one lock per Claude Code home
 (`scripts/lib/install_lock.sh`), so a manual run and an update's migration —
-or two clones sharing one home — never interleave their writes.
+or two clones sharing one home — serialize their writes. Keep the engine
+current in every clone sharing that home. Run installs and uninstalls in
+sequence while those clones use different lock implementations, including
+updates that reinstall the integration.
+
+A lock with a recorded dead owner is reclaimed automatically. If interrupted
+recovery leaves the lock without an owner or leaves an abandoned takeover,
+confirm that every install and uninstall has stopped. Then remove
+`.minder-memory-install.lock` and any
+`.minder-memory-install.lock.takeover` left in the Claude Code home and retry.
 
 `built/` is gitignored. The installer renders **rules and commands**
 from `integrations/claude-code/{rules,commands}/` into `built/` by

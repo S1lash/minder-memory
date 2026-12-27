@@ -102,7 +102,7 @@ Using GBrain would mean replacing Minder Memory's git model, not augmenting it.
 - SOUL.md (identity & state) → see Section 3
 - Compiled Truth + Timeline dual model → see Section 3
 - OPEN_THREADS.md (unresolved items) → see Section 3
-- Tiered entity enrichment → see Section 3
+- Entity enrichment (the people registry) → see Section 3
 - BATCH_LOG for processing audit → see Section 3
 
 ### Why Not Khoj
@@ -149,23 +149,32 @@ Markdown structures the engine maintains. Детальные форматы и s
 ### 3.3 Модификации существующих файлов
 
 - **`SYSTEM_CONFIG.md`** — source type registry, canonical Resolution-action vocabulary, CLARIFICATIONS format contract, cross-skill exclusion rules
-- **`PEOPLE.md`** — колонки `Tier`, `Mentions`, `Last`, `Profile`; bootstrap расставляет tiers с нуля, process инкрементирует mentions (1-per-file), maintain suggests promote, lint auto-generates Tier 1 profile skeletons
+- **`PEOPLE.md`** — колонки `ID`, `Name`, `Role`, `Org`, `Profile`, `Mentions`, `Last`; человек появляется только из кандидата, `Mentions` и `Last` пишет только `people_core.py recount` (§3.4)
 - **Knowledge notes** — mandatory append-only секция `## Evidence Trail` (timeline источников эволюции знания). Не mutable, только append
 
-### 3.4 Tiered Entity Enrichment
+### 3.4 People Registry
 
-PEOPLE.md registry с mention counting и tier'ами:
-- **Tier 3 (stub):** 1-2 mentions → одна строка в PEOPLE.md с контекстом первого упоминания
-- **Tier 2 (basic):** 3-7 mentions → расширенная строка с ролью и проектами
-- **Tier 1 (full):** 8+ mentions → отдельный профиль в `3_resources/people/{id}.md`
+`3_resources/people/PEOPLE.md` — реестр людей; схема секций:
 
-Profile в `3_resources/people/{id}.md` = Tier 1 автоматически независимо от mention count.
+| Секция | Колонки |
+|---|---|
+| `## Owner` | `ID`, `Name`, `Role`, `Profile` — владелец базы, пишет `/minder:mem:bootstrap` |
+| `## People` | `ID`, `Name`, `Role`, `Org`, `Profile`, `Mentions`, `Last` |
+| `## Stale People` | те же колонки плюс `Reason` — архивный перенос владельцем (Archive Contract Form B) |
+| `## Removed` | `Old ID`, `Kind` (`merge`, `rename`, `split`, `void`, `forget`), `Successor`, `Date`, `Reason` — идентификаторы, вышедшие из обращения (Identity Contract) |
 
-**Кто что делает:**
-- `/minder:mem:bootstrap` — первичная расстановка tiers, count mentions с нуля
-- `/minder:mem:process` — incremental mentions (1-per-file rule), tier только при insert нового person
-- `/minder:mem:maintain` — suggests Tier promote through CLARIFICATIONS, никогда не auto-apply
-- `/minder:mem:lint` — auto Tier 2→1 profile skeleton generation при достижении threshold (reviewed tier — validate requested)
+- **Рождение только через кандидата.** Упоминание, не узнанное точно, становится
+  вхождением в `_system/state/people-candidates.jsonl`; решение по нему —
+  строкой в `_system/state/people-resolutions.jsonl`. Строка `## People` и профиль
+  `3_resources/people/{id}.md` (из `5_meta/templates/person-template.md`)
+  появляются только через `people_core.py create`: автоматически в
+  `/minder:mem:lint` по правилу, или решением владельца в
+  `/minder:mem:resolve-clarifications` и `/minder:mem:person:add`.
+- **Счётчики выводятся, не пишутся руками.** `Mentions` (1-per-file) и `Last`
+  пишет только `people_core.py recount`; он же упорядочивает `## People` и
+  исправляет ячейку `Profile`, которая отрицает существующий профиль.
+
+Полный контракт — [SYSTEM_CONFIG.md → People Lifecycle](./SYSTEM_CONFIG.md).
 
 ---
 

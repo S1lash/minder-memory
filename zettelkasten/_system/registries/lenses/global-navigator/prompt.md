@@ -251,7 +251,7 @@ Reorder note: read the constraints above before the tone example below. The exam
 > **CLARIFICATIONS:**
 > - New this week: 5
 > - Open total: 34
-> - Types: people-bare-name × 18, thread-stale-warn × 7, soul-focus-drift × 4, other × 5
+> - Types: person-cluster × 18, thread-stale-warn × 7, soul-focus-drift × 4, other × 5
 >
 > **OPEN_THREADS:**
 > - Active: 12 (delta this week: +1 opened, -0 resolved)

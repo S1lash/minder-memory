@@ -2,7 +2,7 @@
 name: minder:mem:bootstrap
 description: >
   One-shot populator for Minder Memory system files on an existing Zettelkasten base.
-  Scans all records and knowledge notes, counts person mentions, assigns PEOPLE.md tiers,
+  Scans all records and knowledge notes, registers the owner in PEOPLE.md `## Owner`,
   extracts active and resolved threads from the last 4-8 weeks, drafts SOUL.md from
   ~/.claude/CLAUDE.md + recent focus signals, generates CURRENT_CONTEXT snapshot.
   Disposable — after first run incremental updates are handled by /minder:mem:maintain and
@@ -37,13 +37,13 @@ and `/minder:mem:lint` (nightly). Keep this skill for:
 
 `$ARGUMENTS` supports:
 - `--dry-run` — report what would be done, write nothing
-- `--skip-people` — keep existing PEOPLE.md tier/mentions untouched
+- `--skip-people` — skip Step 3 (owner registry row, owner profile, occurrences from the «People who matter» table)
 - `--skip-threads` — skip OPEN_THREADS detection
 - `--skip-soul` — do not regenerate SOUL.md draft (assume user filled it)
-- `--skip-raw-scan` — skip raw transcript scan of `_sources/inbox/` + `_sources/processed/` (see Step 1.5). Disables ALL four signal classes.
-- `--skip-projects` — skip Step 3.5 PROJECTS.md seeding (people / hubs / principle candidates still run)
+- `--skip-raw-scan` — skip raw transcript scan of `_sources/inbox/` + `_sources/processed/` (see Step 1.5). Disables ALL three signal classes.
+- `--skip-projects` — skip Step 3.5 PROJECTS.md seeding (hubs / principle candidates still run)
 - `--skip-hub-candidates` — skip Step 4.5 hub-candidate clustering
-- `--skip-principles` — skip Step 1.5 signal 4 (do not append to principle-candidates.jsonl)
+- `--skip-principles` — skip Step 1.5 signal 3 (do not append to principle-candidates.jsonl)
 - `--raw-scan-only` — force a raw-only scan even when structured signal exists (friend onboarding, disaster recovery)
 - `--threads-window <N>` — weeks to scan for active threads (default: 6)
 - `--with-starter-axioms` — opt-in: copy generic starter axioms from
@@ -61,14 +61,14 @@ unless user forces via `--raw-scan-only` or `--skip-raw-scan`.
 
 | Mode | Trigger | Primary signal | Raw scan role |
 |---|---|---|---|
-| **Established** | `_records/` + PARA have files with rich `people:` frontmatter | Structured frontmatter (authoritative counts) | Catch-up: flag new names in inbox/processed not yet in registry (CLARIFICATIONS) |
+| **Established** | `_records/` + PARA have files with rich frontmatter | Structured frontmatter (authoritative) | Catch-up: flag projects, hub clusters and principles in inbox/processed not yet in their registries (CLARIFICATIONS / jsonl) |
 | **Fresh onboarding** | No records, no knowledge notes, only transcripts in `_sources/inbox/` | Raw transcript text (LLM extraction) | Primary — everything comes from raw scan + user's profile file if any |
-| **Mixed** | Both structured notes AND pending inbox transcripts | Structured (primary) + raw (secondary) | Incremental: add new people from inbox to CLARIFICATIONS before first `/minder:mem:process` |
+| **Mixed** | Both structured notes AND pending inbox transcripts | Structured (primary) + raw (secondary) | Incremental: surface raw-scan signals from inbox before first `/minder:mem:process` |
 
 **Fresh-clone onboarding use case (explicit):** new user clones the
 skeleton, optionally drops transcripts into `_sources/inbox/`, then runs
 `/minder:mem:bootstrap` BEFORE any `/minder:mem:process`. Skill conducts the SOUL
-interview (Step 2 primary path), seeds PEOPLE/OPEN_THREADS drafts from
+interview (Step 2 primary path), seeds OPEN_THREADS drafts from
 raw content (if any). User reviews CLARIFICATIONS, then runs
 `/minder:mem:process` for first real batch.
 
@@ -111,7 +111,7 @@ Glob `_sources/inbox/**/*.md` and `_sources/processed/**/*.md`. If
 total transcript count < 5 AND mode is `fresh-onboarding`:
 
 > **Found {N} transcripts in your sources.** Bootstrap's signal
-> extraction (people, projects, hubs, principles) needs raw material —
+> extraction (projects, hubs, principles) needs raw material —
 > below ~10 transcripts the registries will be near-empty. Choose:
 >
 > 1. **Pause now.** Drop your backlog (voice-recorder transcripts,
@@ -253,7 +253,7 @@ every judgement made later in the pipeline.
 - `zettelkasten/_system/docs/CONVENTIONS.md` — documentation
   style (binding on every edit this skill makes to engine docs / SKILLs).
 - `zettelkasten/0_constitution/CONSTITUTION.md` — constitution
-  protocol (used by Step 1.5 signal 4 + Step 2.5 starter axioms +
+  protocol (used by Step 1.5 signal 3 + Step 2.5 starter axioms +
   principle-candidates schema).
 
 **Owner state:**
@@ -266,8 +266,7 @@ every judgement made later in the pipeline.
   empty or template-only on fresh onboarding)
 - `_system/TASKS.md`, `_system/CALENDAR.md` — current active
   tasks/events (optional)
-- `3_resources/people/*.md` — existing profiles (auto-Tier-1
-  regardless of mentions)
+- `3_resources/people/*.md` — existing profiles
 
 Glob for structured signal:
 - `_records/meetings/*.md` + `_records/observations/*.md` — record files (both kinds)
@@ -301,7 +300,11 @@ Record mode in log_maintenance.md entry for auditability.
 
 Skip if `--skip-raw-scan`. Force-only if `--raw-scan-only` (then skip structured glob above).
 
-The raw scan extracts FOUR signal classes from the corpus, not just people.
+The raw scan extracts THREE signal classes from the corpus. People are not
+one of them: bootstrap does not create people; people are born from candidates
+(`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`), and the only
+occurrences bootstrap writes come from the owner's own «People who matter»
+table (Step 3).
 On a fresh skeleton clone with 50–500 dropped transcripts this is the
 high-leverage step — every signal seeded here saves friction during the
 first `/minder:mem:process` batch.
@@ -321,11 +324,9 @@ context-window size. Partition the raw corpus before dispatching:
   oversize → solo chunk.
 - **Dispatch.** One subagent per chunk via parallel `Task` blocks,
   **max 3 concurrent** (matches `/minder:mem:process` Step 3.0.2). Queue the
-  rest FIFO. Each subagent extracts all 4 signal classes from its
+  rest FIFO. Each subagent extracts all 3 signal classes from its
   chunk and returns a structured signal report.
 - **Aggregation (orchestrator).** After all subagents return:
-  - **People** — union by candidate id; sum mention counts; merge
-    ambiguity flags (any subagent flagging ambiguity wins).
   - **Projects** — union by candidate id; sum mention counts; collect
     supporting transcript paths.
   - **Hub candidates** — global topic-cluster pass over all returned
@@ -351,20 +352,7 @@ abort early. Bootstrap surface a progress line per dispatched wave.
 
 For each transcript in the raw globs above:
 
-1. **People (signal 1).**
-   - Extract mentioned names — scan body text for proper nouns (any
-     language; expect mixed Cyrillic / Latin / etc.), patterns like
-     «Вася», «Петя сказал», «встретились с @imya». Use LLM for
-     disambiguation — regex alone won't catch conjugated forms.
-   - Normalize to candidate IDs per `registries/PEOPLE.md` ID Generation
-     Rules (`firstname-lastname`, lowercase, dash, transliteration). If
-     only first name found — candidate is ambiguous.
-   - Match against existing registry: exact match → increment raw-scan
-     mention count; ambiguous → CLARIFICATION; no match → CLARIFICATION
-     ("Found name '{form}' in {file}. Add to PEOPLE.md as new person?").
-   - Track raw dates — transcript timestamp feeds `last_mention`.
-
-2. **Project candidates (signal 2).**
+1. **Project candidates (signal 1).**
    - Extract recurring named initiatives / codenames / product names
      across transcripts: capitalised noun phrases, project codenames
      repeated across ≥ 2 distinct transcripts, explicit phrases like
@@ -377,7 +365,7 @@ For each transcript in the raw globs above:
    - Output: list of `(candidate-id, name-form, mention-count, first-seen, last-seen)`
      for Step 3.5.
 
-3. **Hub candidates (signal 3).**
+2. **Hub candidates (signal 2).**
    - Cluster transcripts by topic using LLM topic extraction. A topic
      becomes a hub-candidate when it appears in **≥ 3 distinct transcripts**
      across **≥ 14 days** (matching the `/minder:mem:process` Step 3.5 hub
@@ -387,7 +375,7 @@ For each transcript in the raw globs above:
      1-line-rationale)` for Step 4.5.
    - **Cap at top-15 by support** to keep the review queue manageable.
 
-4. **Principle candidates (signal 4).**
+3. **Principle candidates (signal 3).**
    - Detect explicit principle moments per
      `_system/docs/constitution-capture.md` triggers (a–d): explicit
      behavioural principle stated with reason; conscious trade-off; non-obvious
@@ -418,7 +406,7 @@ Minder Memory handles the work / personal axis as a first-class universal
 property of every owner — see `ENGINE_DOCTRINE.md` «The work /
 personal axis — first-class». Every
 extracted signal gets a **scope hint** during raw scan, so downstream
-seeding (PEOPLE.md Org column, PROJECTS.md Scope column, principle
+seeding (PROJECTS.md Scope column, principle
 domain tagging) honours the split without owner having to retag
 afterwards.
 
@@ -443,11 +431,6 @@ in Step 2).
 
 Apply the bias to each extracted signal:
 
-- **Person** — if scope-bias is `work` AND person resolves to a
-  candidate with hints of organisational role → suggest `Org` value
-  for PEOPLE.md row. If scope-bias is `personal` AND no org clue →
-  leave `Org` empty (personal-context relation per PEOPLE.md
-  Org-as-scope convention).
 - **Project candidate** — emit a `scope_hint` field ∈ {`work`,
   `personal`, `side`, `mixed`} based on transcript bias + content.
   Step 3.5 writes this to PROJECTS.md `Scope` column.
@@ -472,15 +455,14 @@ Principle 4 (Cross-Domain Permeability) at the bootstrap level.
 
 **Dual-source reconciliation for established/mixed modes:**
 
-- Authoritative count = structured frontmatter (Step 3 below)
-- Raw count is advisory — used only to surface gaps (person in transcripts but not in registry)
+- Authoritative source = structured frontmatter
+- Raw count is advisory — used only to surface gaps (a project, hub cluster or principle in transcripts but not in its registry)
 - Raw count never overrides structured; instead it triggers CLARIFICATIONS
 
 **Fresh-onboarding mode:**
 
-- Raw count becomes the primary mention count for all four signal classes
-- All discovered names go through CLARIFICATIONS first (never auto-added to PEOPLE.md)
-- Skill produces a "seed PEOPLE.md" draft with candidates flagged for user review
+- Raw count becomes the primary mention count for all three signal classes
+- Bootstrap does not create people; the only occurrences it writes come from the owner's «People who matter» table (Step 3)
 - Project candidates seed PROJECTS.md as `status: candidate` rows with `Scope` filled from `scope_hint` (Step 3.5)
 - Hub and principle candidates surface as CLARIFICATIONS / jsonl appends only — no file creation
 
@@ -521,11 +503,9 @@ SOUL.md is the canonical owner-profile source; the user's global
    *unfilled*).
 
    **Auxiliary tables in profile** feed downstream steps:
-   - `### People who matter` table → Step 3 PEOPLE.md (rows with
-     placeholder ids like `{ivan-petrov}` are dropped, not seeded)
    - `### Projects you care about` table → Step 3.5 PROJECTS.md
      (same placeholder-row drop)
-   - `### Principles you live by` bullets → Step 1.5 signal 4
+   - `### Principles you live by` bullets → Step 1.5 signal 3
      (each bullet becomes a `principle-candidates.jsonl` entry with
      `origin: bootstrap-profile` and `session_id: bootstrap-{date}`)
 
@@ -605,51 +585,14 @@ When the flag is on:
 The flag does nothing on second/third runs (idempotent — destinations
 already exist after first run, all are skipped).
 
-### Step 3: PEOPLE.md tier + mention counting
+### Step 3: People registry
 
-Process depends on mode:
-
-**Established / Mixed modes (primary = structured frontmatter):**
-
-For every person already in `PEOPLE.md`:
-
-1. **Count structured mentions** across:
-   - `_records/meetings/*.md` + `_records/observations/*.md` frontmatter `people:` (and `speaker:` for observations) arrays
-   - PARA knowledge notes frontmatter `people:` arrays
-   - Dedup rule: ONE mention per file (person appearing 6 times in one transcript = 1, not 6).
-     Canonical rule per `_system/docs/SYSTEM_CONFIG.md` Data & Processing Rules — mention counting is 1-per-file
-2. **Capture `last_mention`** — latest `created` date across files referencing the person
-3. **Cross-check with raw scan (Step 1.5 output):**
-   - If person appears in raw transcripts but 0 structured mentions → CLARIFICATION
-     ("mentioned in N transcripts, not yet in any record/note — expected?")
-   - If raw scan found new name not in registry → CLARIFICATION
-     ("found '{Russian form}' in {file}. Add to PEOPLE.md as `{candidate-id}`?")
-4. **Assign tier:**
-   - **Tier 1** — profile in `3_resources/people/{id}.md` (auto) OR mentions ≥ 8
-   - **Tier 2** — mentions 3-7
-   - **Tier 3** — mentions 1-2
-5. **Update PEOPLE.md schema:** add columns `Tier`, `Mentions`, `Last`. Idempotent — recompute on each run
-
-**Fresh onboarding mode (primary = raw scan):**
-
-1. PEOPLE.md starts empty or template-only
-2. Raw scan from Step 1.5 found candidate names with `(russian form → candidate id → transcript count)`
-3. **Do NOT auto-populate PEOPLE.md.** Instead write ALL candidates to CLARIFICATIONS under
-   `### Suggested people from raw scan` with structure:
-   ```
-   - "Иван Петров" → candidate id `ivan-petrov` — mentioned in 3 transcripts, org: unknown, role: unknown
-   ```
-4. User reviews CLARIFICATIONS, approves/edits/rejects each. Re-run bootstrap or `/minder:mem:process`
-   will then register approved entries
-
-**CLARIFICATIONS triggers (all modes):**
-
-- Same-name collision: bare first name matches multiple registered (`Даша` → `daria-kudryavtseva` vs `daria-panfilova`) → CLARIFICATION per occurrence
-- Person with 0 mentions but has profile (stale?) → CLARIFICATION: "Still relevant? Archive?"
-- Person with 8+ mentions but NO profile → CLARIFICATION: "Generate profile?" (actual creation is `/minder:mem:lint`)
-- Raw scan finds name not resolved to any registered ID → CLARIFICATION (see above)
-
-### Step 3.4: Owner identity — registry row + profile
+Bootstrap writes three people artefacts: the `## Owner` row of
+`3_resources/people/PEOPLE.md`, the owner's profile, and one occurrence per row
+of the «People who matter» table in the owner's describe-me profile. It does not
+create people and does not count mentions — a person is born only from a
+candidate, and `Mentions` / `Last` are written by `people_core.py recount` on
+the first `/minder:mem:lint` (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`).
 
 The owner is a first-class identity: identity checks treat their identifier as
 registered by definition, and every record they took part in resolves through
@@ -664,8 +607,8 @@ user, the git config, or a transcript.
 
 **2. Registry row.** Write the row into the `## Owner` section of
 `3_resources/people/PEOPLE.md` — `ID | Name | Role | Profile`, `Role` from
-SOUL `## Identity`. Never into the general `## People` table: tier mechanics
-do not apply. A row already present with the *same* id is left as it stands;
+SOUL `## Identity`. Never into the `## People` table: a row there is born only
+from a candidate. A row already present with the *same* id is left as it stands;
 a row present with a *different* id surfaces CLARIFICATION
 `owner-identity-mismatch` (SOUL and the registry disagree — owner decides) and
 nothing is rewritten.
@@ -682,14 +625,12 @@ Each part comes from a named source, in this order:
 | `name`, `role`, `**Role:**` line | `_system/SOUL.md → ## Identity` |
 | `origin: personal`, `audience_tags: []`, `is_sensitive: false`, `tags: [person/{id}]` | fixed by the privacy trio defaults in the person template |
 | `## Контекст` — who they are, how they work, what they are on now | `_system/SOUL.md` → `## Identity` (role, location), `## Working Style`, `## Context for Agents`, `## Current Focus` |
-| `## Контекст`, closing line — the circle around them | `3_resources/people/PEOPLE.md` → Tier 1 rows, as `[[id]]` wikilinks with role / org |
-| `## Ключевые темы` — the values and principles they operate by | the active constitution tree `0_constitution/` (`status: active`) — one bullet per axiom / tier-1 principle: its title plus a wikilink to its file |
+| `## Контекст`, closing line — the people around them | `3_resources/people/PEOPLE.md` → `## People` rows by `Mentions`, descending, as `[[id]]` wikilinks with role / org |
 | any of the above, where the owner wrote it themselves | `_sources/inbox/describe-me/` (and `_sources/processed/describe-me/` after Step 2 moved the consumed files) — the owner's own words win over a derived sentence |
 | `## Упоминания` | left as the template placeholder — the ordinary backlink machinery fills it; the owner appears in nearly every note, so a list here would carry no signal |
 
 **Assembly is deterministic from the sources named above, never invented.**
-What the sources do not say, the profile does not claim: an empty
-constitution yields no `## Ключевые темы` bullets, a SOUL with no
+What the sources do not say, the profile does not claim: a SOUL with no
 `## Working Style` yields no sentence about working style. No plausible text
 fills a gap — a gap worth closing is a CLARIFICATION, not a paragraph.
 
@@ -702,19 +643,55 @@ count and carry no signal. Their absence from a record is what is significant.
 owner touched: an existing frontmatter field keeps its value, an existing
 section with a non-placeholder body is left alone, and a section that is
 missing or still the template placeholder is (re)assembled from the sources
-above. A friend whose constitution was empty on the first run gets
-`## Ключевые темы` on the run after their first principles land.
+above.
+
+**5. People who matter.** The rows of the `## People who matter` table in the
+consumed describe-me profile (`_sources/processed/describe-me/` after Step 2)
+become occurrences; the core assembles them, so nothing here is written by hand.
+
+1. **Locks.** Read all seven lock files in `_sources/` — `.processing.lock`,
+   `.maintain.lock`, `.lint.lock`, `.agent-lens.lock`, `.content.lock`,
+   `.roles.lock`, `.resolve.lock`. Any one present → stop this step and report
+   which; nothing is written. None present → create `_sources/.processing.lock`.
+2. **Assemble and append**, inside a `try`:
+
+   ```bash
+   python3 _system/scripts/people_core.py profile-occurrences \
+     --profile {consumed profile path} --date {today}
+   ```
+
+   It returns `{"occurrences": [...]}` — one per filled row, skipping rows still
+   carrying the template's `{…}` placeholders and rows an earlier bootstrap
+   already captured, so a re-run adds nothing. Each is the occurrence of
+   `SYSTEM_CONFIG.md → ## People Lifecycle` with `captured_by: bootstrap`,
+   `record_id: null`, `files: []`, `source: describe-me`, the row verbatim as a
+   `note` quote, `Role` and `Relationship` in `role_hint`, `Org` in `org_hint`
+   (and `domain: work` when it is filled, `personal` when not). The canonical id
+   column is not carried: a person's id is decided when they are created.
+   Write each object to a temporary file outside the base and run
+
+   ```bash
+   python3 _system/scripts/people_core.py append-occurrence --lock process --json-file {tmp}.json
+   ```
+
+3. **Release** `_sources/.processing.lock` in the `finally`, whether the step
+   succeeded or not.
+
+The automatic rule never creates a person from these occurrences (R1 counts
+`process` occurrences only), so each becomes a `person-cluster` item on the first
+`/minder:mem:lint`, with `person-create` offered — the owner confirms who they
+are, or attaches them to a person the base already knows.
 
 ### Step 3.5: PROJECTS.md seeding (raw scan only)
 
 Skip if `--skip-raw-scan` or no project candidates found in Step 1.5
-signal 2. Skipped silently in `established` mode unless the raw scan
+signal 1. Skipped silently in `established` mode unless the raw scan
 discovered a project not yet in PROJECTS.md (then surface as
 CLARIFICATION, do not auto-add).
 
 **Fresh-onboarding mode (PROJECTS.md is template-default):**
 
-1. Take project candidates from Step 1.5 signal 2 (deduped against the
+1. Take project candidates from Step 1.5 signal 1 (deduped against the
    `### Projects you care about` profile table if present — when
    profile pre-declared a project with explicit `Scope`, use that;
    otherwise use raw-scan `scope_hint`).
@@ -765,7 +742,7 @@ Idempotency: re-running matches by thread-id. Existing Active threads stay unles
 
 ### Step 4.5: Hub candidates from raw scan
 
-Skip if `--skip-raw-scan` or no hub candidates from Step 1.5 signal 3.
+Skip if `--skip-raw-scan` or no hub candidates from Step 1.5 signal 2.
 
 Bootstrap does **NOT** create hub files. Hub files require ≥ 3 atomic
 knowledge notes per `/minder:mem:process` Step 3.5 — those notes don't exist
@@ -792,7 +769,7 @@ floor.
 
 ### Step 4.7: Principle-candidate harvest
 
-Already executed inline as part of Step 1.5 signal 4. Step 4.7 only
+Already executed inline as part of Step 1.5 signal 3. Step 4.7 only
 counts and reports for log_maintenance.md (number appended to jsonl,
 breakdown by `suggested_type`, breakdown by `suggested_domain`).
 
@@ -871,8 +848,7 @@ Append to `_system/state/log_maintenance.md` (newest first, below the `<!-- Entr
 
 ### Updates
 - SOUL.md drafted (Identity + Values high confidence, Focus medium, Working Style + Context for Agents — TODO markers)
-- PEOPLE.md: {N} entries updated (tiers assigned, mentions recomputed, last_mention added)
-  - Tier 1: {N} | Tier 2: {N} | Tier 3: {N}
+- PEOPLE.md: owner {registered as `{owner-id}` | unchanged | unresolved → CLARIFICATION}
 - OPEN_THREADS.md: {N} active, {M} resolved
 - CURRENT_CONTEXT.md: generated
 - CONCEPTS.md: generated (total_concepts: {T}, total_mentions: {U})
@@ -894,11 +870,8 @@ Append to `_system/state/log_maintenance.md` (newest first, below the `<!-- Entr
 `## bootstrap YYYY-MM-DD`. Один файл, унифицированный подход для всех скиллов.
 
 Внутри секции группировка по типу для читаемости:
-- `### Tier / mention rules`
 - `### Thread closures`
 - `### Focus / SOUL ambiguities`
-- `### People identity / same-name collisions`
-- `### Suggested people from raw scan` (fresh/mixed — candidate IDs для утверждения)
 - `### Suggested projects from raw scan` (fresh/mixed — candidate project rows added to PROJECTS.md)
 - `### Suggested hubs from raw scan` (fresh — topic clusters; no hub files created until first /minder:mem:process meets 3-note threshold)
 - `### Profile gaps` (sections in describe-me/PROFILE.md still on placeholder defaults)
@@ -921,8 +894,6 @@ Raw scan:       {N} transcripts in inbox + {M} in processed
 Structured:     {R} records + {K} knowledge notes scanned
 
 SOUL.md           drafted — review Working Style + Context for Agents sections
-PEOPLE.md         {N} persons (structured) + {N_raw} raw-scan candidates → CLARIFICATIONS
-  Tier 1: {N}  | Tier 2: {N}  | Tier 3: {N}
 Owner             {registered as `{owner-id}`, profile {created | gaps filled | unchanged} | unresolved → CLARIFICATION}
 PROJECTS.md       {N_proj} candidate rows added → CLARIFICATIONS
 Hub candidates    {N_hub} clusters surfaced → CLARIFICATIONS (no files created)
@@ -934,7 +905,7 @@ log_maintenance.md bootstrap entry appended
 Next steps (in order — do not skip):
 
 1. **Run `/minder:mem:resolve-clarifications`** — {K} questions accumulated,
-   grouped by subsection (people / projects / hubs / threads / focus
+   grouped by subsection (projects / hubs / threads / focus
    / profile gaps). The skill walks them by theme one round at a time
    with full context inline, applies confirmed resolutions, and
    archives closed items. 5–30 minutes depending on corpus size.
@@ -1001,42 +972,23 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 
 **Mandatory fields (applied к all bootstrap items):**
 - `**Type:**` — reason code. Canonical list:
-  - `tier-promote-suggested` / `tier-demote-candidate`
   - `thread-closure-suggested`
   - `focus-ambiguous`
-  - `people-bare-name`
-  - `people-candidate-suggested` (raw scan found unregistered name)
   - `project-candidate-suggested` (raw scan / profile suggested project row)
   - `hub-candidate-suggested` (topic cluster crossed support threshold; no file created)
   - `profile-gap` (profile section still on placeholder default — expected fill)
   - `profile-merge-conflict` (multiple profile files disagree on a section)
   - `process-compatibility` (schema mismatch noticed during raw scan)
-
-> **Note on bare-name items:** per `_system/docs/SYSTEM_CONFIG.md` «People inclusion in `people:` frontmatter», a routine bare-name mention is appended to `_system/state/people-candidates.jsonl` via `python3 _system/scripts/append_person_candidate.py` rather than raised as a CLARIFICATION — unless the high-importance escape hatch fires (external/client meeting, full surname present, role+context fully specified). Bootstrap runs once on a fresh base and can produce many bare-name mentions; buffer-routing keeps the CLARIFICATIONS queue manageable. `/minder:mem:lint` Scan C.5 aggregates weekly.
 - `**Subject:**` — primary entity id
 - `**Source:**` — `bootstrap-{YYYY-MM-DD}` or specific file path
 - `**Suggested action:**` — canonical verb from the Resolution-action vocabulary (see `_system/docs/SYSTEM_CONFIG.md`) or descriptive (reminder items)
 - `**Confidence tier:**` — surfaced (bootstrap always surfaces — never auto-applies)
-- `**Quote:**` — verbatim fragment when source = транскрипт (для person-bare-name items)
+- `**Quote:**` — verbatim fragment when source = транскрипт
 - `**Context:**` — 2-4 sentence paragraph (self-contained для LLM review session)
 - `**To resolve:**` — imperative unblock instruction
 
 ```markdown
 ## bootstrap 2026-04-17
-
-### 2026-04-17 — tier-ambiguity: petya-ivanov
-
-**Type:** tier-promote-suggested
-**Subject:** petya-ivanov
-**Source:** bootstrap-2026-04-17
-**Confidence tier:** surfaced
-**Suggested action:** promote-tier OR fix-process (dedup rule)
-
-**Context:** Person `petya-ivanov` упомянут 6 раз structurally, но 4 из 6 — в одной 90-минутной встрече. Применён canonical rule 1-per-file (per `_system/docs/SYSTEM_CONFIG.md` Data & Processing Rules) → mentions = 3 → Tier 2. Подтверди или переклассифицируй если контекст meeting был существенно фрагментирован.
-
-**To resolve:** Подтверди dedup rule (1-per-file принят в SYSTEM_CONFIG Data & Processing Rules) или измени → обновить PEOPLE.md Mentions для petya-ivanov соответственно.
-
----
 
 ### 2026-04-17 — thread-closure-suggested: thread-20260310-strategy-proposal
 
@@ -1063,36 +1015,6 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 **Context:** Current Focus split across 4 streams с density: Project Alpha (8 records), Project Beta (6), Tooling (5), Reliability (4). Bootstrap применил conservative default (Primary = Project Alpha, Secondary = Project Beta, Tertiary = Tooling). Corresponds к a recent focus shift. Reliability — operational, возможно не Focus-level.
 
 **To resolve:** Подтверди или edit SOUL.md Focus section. Если Tertiary должен быть Reliability вместо Tooling — манual edit.
-
----
-
-### 2026-04-17 — people-bare-name: Alex в record 20260403
-
-**Type:** people-bare-name
-**Subject:** bare-name «Alex»
-**Source:** _sources/processed/plaud/2026-04-03T.../transcript.md
-**Confidence tier:** surfaced
-**Suggested action:** resolve-bare-name
-
-**Quote:** > «Alex said he'd sort out the weekend hiking route, just needs to confirm the trailhead.»
-
-**Context:** Bare «Alex» в record `20260403-meeting-*` без people: entry в frontmatter. В PEOPLE.md registry 3 кандидата: alex-doe, alex-smith, alex-jones. По контексту (hiking route, trailhead) — leans alex-doe (regular hiking partner), но требуется подтверждение.
-
-**To resolve:** Подтверди person-id или edit frontmatter `people:` list в source record.
-
----
-
-### 2026-04-17 — tier-demote-candidate: oleg-volkov
-
-**Type:** tier-demote-candidate
-**Subject:** oleg-volkov
-**Source:** bootstrap-2026-04-17
-**Confidence tier:** surfaced
-**Suggested action:** pursue-or-close
-
-**Context:** Person `oleg-volkov` — last mention 2025-11, 0 recent activity в records с Dec 2025. Либо архивировать (status: archived), либо реально остаётся активной связью (offline cadence). HARD RULE: bootstrap никогда не downgrade'ит tier автоматически.
-
-**To resolve:** Либо dismiss (keep active), либо `fix-process` manual edit PEOPLE.md status.
 ```
 
 ---
@@ -1104,9 +1026,10 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 - Не создаёт hub-файлы — даже когда raw scan находит сильные кластеры. Hubs требуют ≥ 3
   knowledge notes per `/minder:mem:process` Step 3.5; bootstrap surfaces только candidates → CLARIFICATIONS
 - Не трогает `_records/` (они уже корректны)
-- Не создаёт новые профили в `3_resources/people/` (Tier 2→1 auto-generation — ответственность `/minder:mem:lint`).
-  **Исключение — профиль владельца** (Step 3.4): он не проходит через tier-механику вообще,
-  поэтому его некому создать по порогу упоминаний
+- Не создаёт людей и профили в `3_resources/people/` — человек рождается только из
+  кандидата (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`).
+  **Исключение — строка `## Owner` и профиль владельца** (Step 3). Вхождения пишет только
+  по строкам таблицы «People who matter» (Step 3, п. 5)
 - Не запускает `/minder:mem:process`
 - **Не перемещает транскрипты из inbox в processed** — это ответственность `/minder:mem:process`.
   Raw scan читает транскрипты read-only.
@@ -1115,7 +1038,7 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
   чтобы `/minder:mem:process` (для которого `describe-me` — обычный source) не заинжестил
   профиль повторно. Сам каталог и `PROFILE.template.md` остаются на месте
 - **Не парсит транскрипт на structured records/notes** — bootstrap извлекает signal classes
-  (people, projects, hub-candidates, principle-candidates, threads, focus), а не полный content.
+  (projects, hub-candidates, principle-candidates, threads, focus), а не полный content.
   Для onboarding друга: он запускает bootstrap для seed registries → потом `/minder:mem:process` для
   полной обработки inbox
 
@@ -1126,7 +1049,6 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 Повторный запуск:
 
 - **Threads** — match by `thread-id`. Existing Active stay unless closure detected. Resolved never re-open
-- **PEOPLE.md** — mentions recomputed from scratch. Tier upgrades only (downgrade требует explicit `/minder:mem:lint` suggestion через CLARIFICATIONS)
 - **CLARIFICATIONS** — previous answers preserved. New questions под новой `## bootstrap YYYY-MM-DD` header; не перезаписывают предыдущие
 - **SOUL.md** — если `--skip-soul` или пользователь вручную редактировал → не перезаписывается. Иначе перезапись с сохранением Working Style + Context for Agents секций при наличии текста
 - **Owner row + profile** — row added once into PEOPLE.md `## Owner`; a row with a different id surfaces a CLARIFICATION instead of being rewritten. Profile assembled per section: owner-written bodies stay, missing or still-placeholder sections are re-assembled from SOUL / constitution / registry, so a constitution that filled up after the first run reaches the profile on the next one
@@ -1148,7 +1070,7 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 | `_system/state/log_maintenance.md` | append | One bootstrap entry |
 | `_system/state/CLARIFICATIONS.md` | append | Under `## bootstrap YYYY-MM-DD` header, grouped by subsection |
 | `_system/state/principle-candidates.jsonl` | append | One record per harvested principle; `origin: bootstrap-raw-scan` |
-| `3_resources/people/PEOPLE.md` | rewrite | New columns: Tier, Mentions, Last; owner row in `## Owner` (Step 3.4) |
-| `3_resources/people/{owner-id}.md` | create / fill gaps | Owner profile assembled from SOUL + active constitution + registry (Step 3.4) |
+| `3_resources/people/PEOPLE.md` | add owner row | `## Owner` row only (Step 3) |
+| `3_resources/people/{owner-id}.md` | create / fill gaps | Owner profile assembled from SOUL + active constitution + registry (Step 3) |
 | `1_projects/PROJECTS.md` | append rows | Candidate rows added in fresh-onboarding mode (`Status: candidate`) |
 | `_sources/inbox/describe-me/` | move consumed files to processed | After consumption, non-template files relocate to `_sources/processed/describe-me/`; folder + `PROFILE.template.md` stay in place (registered source row) |

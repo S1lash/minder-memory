@@ -2,10 +2,10 @@
 name: minder:mem:process
 description: >
   Process new voice transcripts from _sources/inbox/ into Minder Memory three-layer architecture
-  (Records + Knowledge + Hubs). Full pipeline: pre-scan with People Resolution Map,
+  (Records + Knowledge + Hubs). Full pipeline: pre-scan with people index,
   LLM noise gate, 16-question classification (incl. content potential, concepts, privacy trio),
-  atomization, cross-domain scan, hub detection, per-batch subagent dispatch with self-review, people profile
-  enrichment, idea living documents. Emits batch report per run and Evidence Trail
+  atomization, cross-domain scan, hub detection, per-batch subagent dispatch with self-review, exact
+  people recognition with a candidate for every other name, idea living documents. Emits batch report per run and Evidence Trail
   initial entry in every new knowledge note.
 disable-model-invocation: false
 ---
@@ -30,7 +30,7 @@ PROCESSED.md note column, §3.9), never a path to open.
 > **Schema expectations.** Skill polagaется на наличие системных файлов: `SOUL.md`,
 > `OPEN_THREADS.md`, `CURRENT_CONTEXT.md`, `log_maintenance.md`, `log_process.md`,
 > `log_lint.md`, `BATCH_LOG.md`, `batches/`, `batch-format.md`, `registries/SOURCES.md`;
-> расширенная схема PEOPLE.md с колонками Tier/Mentions/Last; `## Evidence Trail` секция
+> схема PEOPLE.md по `3_resources/people/PEOPLE.template.md` (колонки `Mentions`/`Last` пишет только `people_core.py`); `## Evidence Trail` секция
 > в knowledge notes. Если во время flow обнаруживается несостыковка (missing file,
 > unexpected schema, inconsistent references между registries) — **не останавливаться
 > и не гадать**: зафиксировать вопрос в `_system/state/CLARIFICATIONS.md` под `## Open Items`
@@ -108,7 +108,7 @@ mental model.
 | Step | Reprocess-corpus behaviour |
 |---|---|
 | Pre-flight, Early Exit, Concurrency Lock | Same `_sources/.processing.lock`. Lock matrix unchanged. Early Exit Check is replaced by «corpus scope is non-empty» check (the inbox glob is irrelevant). |
-| Step 0 Pre-Scan | Skipped. The corpus is already classified; pre-scan exists to seed inbox→records mapping which doesn't apply. People Resolution Map is not built; concept-matcher operates on already-resolved frontmatter. |
+| Step 0 Pre-Scan | Skipped. The corpus is already classified; pre-scan exists to seed inbox→records mapping which doesn't apply. The people index is not built; concept-matcher operates on already-resolved frontmatter. |
 | Step 2.1 Scan Directories | **Branch:** walk `_records/{meetings,observations}/` and PARA `1_projects/`, `2_areas/`, `3_resources/` for files with `layer:` ∈ {`record`, `knowledge`}. Skip `4_archive/` (history is not rewritten). `--scope records` → records only; `--scope knowledge` → PARA only; `--scope all` (default) → both. The deterministic substrate is `_common.py::select_reprocess_corpus_files(base, scope, limit)` — orchestrator MUST call it (or shell to a script that does) rather than reimplementing the walk. |
 | Step 2.2–2.3 File Selection / Sort | Sort chronologically by `created:` frontmatter (fall back to filename `YYYYMMDD-` prefix; final fallback `9999-99-99` so undated files land last without crashing). When `--corpus-limit N` is passed, truncate the post-sort list to the first `N` entries (`N <= 0` → empty list → Early Exit Check fires; `N >= len(files)` → full list, flag is no-op). |
 | Step 2.4 Move to Processed | **Skipped.** Sources are already in `_sources/processed/`; corpus files are themselves the artefacts being mutated. |
@@ -122,7 +122,7 @@ mental model.
 | Step 3.6 Structural Verification | Runs the same checks against the updated frontmatter, except folder placement: this mode never moves a file. |
 | Step 3.7 Self-Review | Skipped. Self-review's coverage manifest assumes new extraction; reprocess re-uses prior atomization decisions. |
 | Step 3.7.5 Constitution Alignment | Skipped (extraction-time concern). |
-| Step 3.8 People Profiles | Skipped (no new mentions are introduced). |
+| Step 3.8 People | Skipped (no new mentions are introduced). |
 | Step 3.9 System Updates | Skipped (TASKS / CALENDAR / OPEN_THREADS already reflect the originally-extracted state). |
 | Step 3.10 Verify Source Integrity | Runs (cheap, read-only). |
 | Step 4.1 TASKS.md / 4.2 CALENDAR.md / 4.3 HUB_INDEX.md | Skipped — no new tasks / events / hubs created. |
@@ -131,7 +131,7 @@ mental model.
 | Step 4.6 Content Proportionality | Skipped (no creation ratio to evaluate). |
 | Step 4.7 Batch Data Accumulation | Runs. The accumulator's `records[]` and `knowledge_notes[]` lists are populated under the `updated[]` keys (not `created[]`). `concepts.upserts[]` IS populated — this is the load-bearing output of the mode. |
 | Step 5 Completion Gate | Runs unchanged. |
-| Step 5.5.1.5 Batch Manifest | **Branch (data-only):** identical schema; populates `records.updated[]`, `knowledge_notes.updated[]`, `concepts.upserts[]`. `created[]` arrays are emitted empty. `processor: "minder:mem:process"` unchanged; `format_version: "2.4"` unchanged. |
+| Step 5.5.1.5 Batch Manifest | **Branch (data-only):** identical schema; populates `records.updated[]`, `knowledge_notes.updated[]`, `concepts.upserts[]`. `created[]` arrays are emitted empty. `processor: "minder:mem:process"` unchanged; `format_version: "2.5"` unchanged. |
 | Step 6 Report | Renders «Reprocessed: N» instead of «Created: N». |
 
 **Idempotency.** Re-running `--reprocess-corpus` on a clean post-reprocess
@@ -360,51 +360,45 @@ Extract (quick, no deep analysis):
 - Main topics / keywords
 - Source type — derived from the parent folder under `_sources/inbox/{source-id}/...`; the canonical whitelist is `_system/registries/SOURCES.md`.
 
-### 0.2 Build People Resolution Map
+### 0.2 Build People Index
 
-Collect ALL person names/diminutives across ALL new transcripts.
-Load `3_resources/people/PEOPLE.md`.
-Resolve each name against the registry.
+```bash
+python3 _system/scripts/people_core.py index --json --out {run-tmp}/people-index.json
+```
+
+For every person of `## People` and `## Stale People` (the owner excluded) the
+index carries `id`, `name`, `first_key`, `surname_stem`, `aliases` (each with
+its `first_key|surname_stem`), `role`, `org`, `domain_counts` (`work` /
+`personal`, by the `origin` of the records naming the id), `circle` (co-present
+id → number of shared files), `projects` (id → count) and `profile_path`, plus
+`dismissed_keys`. Subagents receive this file, never the text of `PEOPLE.md`.
+The ids in it are also the registry as it stood before the batch — Step 3.8
+and the final gate use them.
 
 **The raw transcript outranks any summary of it.** Where a source ships both
-— a recorder's own LLM summary alongside the verbatim text — resolve names
-against the verbatim text, and treat a name that appears only in the summary
-as unattested. A summariser states the wrong name with exactly the fluency it
+— a recorder's own LLM summary alongside the verbatim text — take every name
+from the verbatim text, and treat a name that appears only in the summary as
+unattested. A summariser states the wrong name with exactly the fluency it
 states the right one, so the error arrives carrying no doubt with it and
-propagates into `people:` frontmatter, backlinks and mention counts across the
+propagates into `people:` frontmatter, backlinks and candidates across the
 whole batch before anything contradicts it. When summary and transcript
-disagree on who someone is, the transcript wins and the disagreement itself
-goes to CLARIFICATIONS with both readings quoted — the mismatch is evidence
-about the source, and the next batch from that source deserves it.
+disagree on who someone is, the transcript wins: `name_written`,
+`name_display` and `surname_display` of an occurrence come only from verbatim
+text.
 
-Three tiers:
+**Recognition** is one command per mention, run by the subagent in Step 3.3:
 
-| Tier | Condition | Action |
-|------|-----------|--------|
-| RESOLVED | Unambiguous match to existing person in PEOPLE.md (exact name or alias) | Use existing ID. BINDING — all files must use this ID |
-| NEW | No match in PEOPLE.md, enough context to create profile | Assign canonical ID in `firstname-lastname` format NOW. If last name unknown — AMBIGUOUS instead. BINDING — all files must use this ID |
-| AMBIGUOUS | Could match multiple people, or unclear identity | Note the ambiguity. Defer to full-context resolution in Step 3.3. Recommendation only |
+```bash
+python3 _system/scripts/people_core.py recognize --name-display "{name}" [--surname "{surname}"] --json
+```
 
-Fuzzy matching rules:
-- Russian diminutives: Серёга→sergey-kozlov, Ром/Рома→roman-belov, Женя→evgeny-frolov, etc.
-  Always resolve to the FULL ID (firstname-lastname), never to a bare first name.
-- Check `aliases` field in PEOPLE.md
-- **Check CLARIFICATIONS.md Resolved Archive** for known transcription artifacts
-  (e.g., «Нуара»→lara-gromova, «Трафт»→ivan-petrov, «Сотки»→maxim-barinov).
-  These are RESOLVED tier — use the mapped ID directly.
-- First-name-only: if only one person with that name exists → RESOLVED;
-  if multiple → AMBIGUOUS
-
-**ID format (MANDATORY):** `firstname-lastname` in transliterated lowercase.
-Use the name the author uses in conversation (Костя, not Константин; Леха, not Алексей).
-NEVER create IDs without a last name (e.g., `ivan`, `petya`, `oleg`).
-If the last name is unknown from the transcript — mark as AMBIGUOUS and log to CLARIFICATIONS.md.
-Exception: people known only by one name (e.g., a therapist referred to only as "Мария") — must be explicitly justified.
-
-The People Resolution Map is LIVE and MUTABLE. New people discovered during
-processing (e.g., surfaced by §3.7 self-review or in subagent's classification
-pass) are aggregated post-batch by orchestrator at Step 3.8, ensuring subsequent
-runs use consistent IDs.
+Output `{"exact": [...], "compatible": [...], "dismissed_repeat": bool}`:
+`compatible` — everyone with the same first key (the owner excluded); `exact` —
+those of them with the same surname stem, or whose alias equals the name;
+`dismissed_repeat` — this full name was dismissed before. The surname comes
+**only** from `--surname`, i.e. a surname heard in the verbatim text. Without a
+surname `exact` is empty: a bare first name is never recognised exactly,
+however few people share it.
 
 ### 0.3 Hub Signal Matching
 
@@ -425,7 +419,7 @@ Read these system files (in parallel where possible):
 3. `_system/SOUL.md` — identity + current focus + working style (context only)
 4. `_system/views/CURRENT_CONTEXT.md` — live state snapshot (context only)
 5. `_system/state/OPEN_THREADS.md` — open strategic threads (context only)
-6. `3_resources/people/PEOPLE.md` — people registry. Schema: `ID | Name | Role | Org | Profile | Tier | Mentions | Last`. Preserve all columns when writing
+6. `3_resources/people/PEOPLE.md` — people registry (`ID | Name | Role | Org | Profile | Mentions | Last`). **Read-only in this skill:** rows, profiles and the `Mentions` / `Last` columns are written only by `people_core.py` (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`)
 7. `1_projects/PROJECTS.md` — project registry
 8. `_system/registries/TAGS.md` — `tags:` namespace labels. **Read-only:** its tables are an AUTO-GENERATED census `render_tags.py` derives from note frontmatter; nothing in this pipeline writes there
 9. `_system/registries/CONCEPT_NAMING.md` — canonical concept-name format. **Autonomous-pipeline policy:** the engine resolves all concept-name format issues with deterministic heuristics — never raises CLARIFICATIONs, never blocks owner. `_system/scripts/_common.py::normalize_concept_name()` is the single source of truth: normalisation algorithm + drop-on-impossibility (returns `None` to signal skip when non-ASCII residue or empty-after-strip). For non-English source terms, translate semantically to English; if genuinely untranslatable, drop the entry rather than transliterate (transliteration splits graph identity).
@@ -434,10 +428,10 @@ Read these system files (in parallel where possible):
 12. `_system/registries/SOURCES.md` — inbox source whitelist (consumed by Step 2.1)
 13. `_system/views/HUB_INDEX.md` — hub index (if not loaded in Step 0)
 14. `_system/state/PROCESSED.md` — already processed files
-15. `_system/state/CLARIFICATIONS.md` — pending clarifications.
-    Also scan **Resolved Archive** table: previously resolved name variants (e.g.,
-    «Нуара» = Лара Громова, «Трафт» = Петров). Use these to auto-resolve
-    transcription artifacts in new transcripts without re-creating ambiguities.
+15. `_system/state/CLARIFICATIONS.md` — pending clarifications (context only).
+    Names are never resolved from its resolved items: a transcription artifact the
+    owner attached to a person is a learned alias in that person's profile, written
+    by the people core, and `recognize` (Step 0.2) finds it.
 16. `_system/registries/FOLDERS.md` → `## Routing Rules` — the folder of every knowledge note; passed verbatim into every batch briefing (§3.0.3). File or section unreadable → end the run with an error naming this file (`SYSTEM_CONFIG.md → ## Folder Routing Logic`)
 
 **CLARIFICATIONS HARD RULE.** При `confidence < threshold` — не принимать решение
@@ -745,7 +739,7 @@ subagent runs Steps 3.1–3.7 (read → classify → produce notes → structura
 verify → self-review) for every transcript in its batch, in shared context.
 
 Steps that REMAIN in the orchestrator and run AFTER all subagents complete:
-3.7.5 (constitution alignment), 3.8 (people profiles), 3.9 (system updates),
+3.7.5 (constitution alignment), 3.8 (people), 3.9 (system updates),
 3.10 (source integrity), and Steps 4.x / 5.x.
 
 **Why this topology:** trust unit = «Opus + sufficient context for the work
@@ -844,7 +838,9 @@ subagent context, not summaries).
       knowledge_notes_created: ["1_projects/..."]
       tasks_extracted: [...]
       events_extracted: [...]
-      people_mentions: [...]    # raw, unresolved (orchestrator handles 3.8)
+      people_mentions:          # per §3.3 step 1 (orchestrator handles 3.8)
+        recognized: [{pid, files}]   # people recognised exactly
+        occurrences: [...]           # occurrence objects of §3.3 step 1, without captured_at / captured_by / schema / legacy_sha1
       project_mentions: [...]
       coverage_manifest: {...}  # per §3.7 — see below
       fixes_applied: [...]      # what self-review caught and fixed
@@ -940,10 +936,86 @@ Ask a single binary question about the transcript content:
 
 Before classification, load relevant context for THIS specific transcript:
 
-1. **Resolve people** via the People Resolution Map (from Step 0.2):
-   - RESOLVED / NEW → use the assigned ID directly
-   - AMBIGUOUS → read full transcript context to attempt resolution.
-     If still ambiguous: make best guess, log to CLARIFICATIONS.md
+1. **People — recognise exactly, or make a candidate.** For every person
+   mentioned in the transcript, participants and people talked about alike
+   (not noise):
+
+   1. Take `name_written` (the first spelling in the text), `name_display`
+      (the name in the nominative: `Саша`, `Иван Петров`) and
+      `surname_display` **only from verbatim text**, plus `quote` — a verbatim
+      fragment that contains the name — and `quote_origin`
+      (`transcript` | `summary` | `note`).
+   2. Run `recognize` (Step 0.2), passing `--surname` only when a surname was
+      heard.
+   3. **Exact recognition** — `exact` holds exactly one person and M1 (the
+      model specification: `/minder:mem:person:add` SKILL.md → `## Model
+      specification`) did not flag `namesake_suspect` → the id goes into
+      `people:`, the name in the body becomes `[[PID|SPAN]]` (`**@PID**` for a
+      task executor), `person/PID` goes into `tags:`. No candidate, no marker.
+      **The owner of the base** (`PEOPLE.md → ## Owner`) is known without
+      `recognize`, which looks only at other people: their id goes into
+      `people:`, with no candidate and no marker. The core refuses one that
+      carries the owner's full name (`E_OWNER`).
+   4. **Otherwise a candidate.**
+
+      ```bash
+      python3 _system/scripts/people_core.py candidate-id --record-id {record-id} --created {record created} --name-display "{name_display}" --ordinal {N}
+      ```
+
+      `N` numbers the distinct unrecognised people with the same name in this
+      record, by first appearance in its text: one unknown person is one
+      candidate id across the record and every note derived from it. In every
+      file you write that contains the name, put a marker after the name in
+      every allowed place where it means **this** person, and add the id to that
+      file's `people_pending:` —
+      right after `people:`, or right after `kind:` when there is no
+      `people:`; the field is present only when non-empty.
+
+      | Form | Where | Written |
+      |---|---|---|
+      | P1 | prose, list item, quote | `Саше<!--cand:ID-->` |
+      | P2 | table cell | `Саше<!--cand:ID-->` |
+      | P3 | executor of a `- [ ]` task | `**@Саша**<!--cand:ID-->` |
+      | P4 | a name in bold | `**Саша**<!--cand:ID-->` |
+
+      One answer signs every marked place, so a namesake gets no marker of this
+      candidate: another surname after the name, or a line about somebody else
+      with the same first name, is a different person, with a link or a candidate
+      id of their own. When the text does not say which of the two a place means,
+      put no marker there; the id in `people_pending:` still holds the question.
+
+      The marker follows the longest match of the name in any of its
+      inflections, directly: `name_display` whole, on one line. Keep the name
+      unbroken — write it so that no line break falls inside it. A shorter form
+      of the same person («Иван» where `name_display` is «Иван Петров») carries
+      no marker, and neither does a name split by a line break: `check` reports
+      a marker there as `state-form-mismatch`. **Never** place a marker inside `[[…]]`, inline
+      code, a fenced code block, an HTML comment, frontmatter, a URL or a block
+      id (`^task-…`), nor right after one; a file
+      with no allowed place gets only the `people_pending:` entry.
+
+      Fields from M1: `suggested_ids` = `compatible` (or `exact` when it holds
+      more than one person), in M1's order; `proposed_id` only when M1 gave
+      `same` for exactly one of them, with `proposal_evidence`; `exclude_ids`
+      and `flags` as M1 set them; `flags.stt_suspect` is true when a surname
+      was heard and `compatible` holds someone whose surname stem is 1–3 edits
+      away.
+   5. Return both in the manifest as `people_mentions`:
+      `{"recognized": [{"pid", "files"}], "occurrences": [...]}`.
+
+   **Occurrence object** (the orchestrator appends it in Step 3.8; the core
+   validates it and adds `schema`, `captured_at`, `captured_by`,
+   `legacy_sha1`): `candidate_id`, `record_id`, `record_date` (`YYYY-MM-DD`),
+   `source` (the processed source without `_sources/processed/` and without
+   the file name, `:` written as `-`: `plaud/2026-09-11T10-00-00Z`), `files`
+   (every path that carries the marker or the `people_pending:` entry),
+   `name_written`, `name_display`, `surname_display` (or `null`), `quote`,
+   `quote_origin`, `role_hint`, `org_hint`, `domain` (`work` | `personal` |
+   `null`), `related_people` (ids recognised exactly in the same record),
+   `suggested_ids`, `proposed_id`, `proposal_evidence`, `exclude_ids`,
+   `flags` (`namesake_suspect`, `stt_suspect`, `external_party`,
+   `not_person_suspect`). A path in `files` that carries neither the marker
+   nor the `people_pending:` entry is refused (`E_SURFACE_MISSING`).
 
 2. **Load matching hubs** (from Step 0.3 signals):
    - Read ONLY "Текущее понимание" section (includes subsections: Ключевые выводы,
@@ -1284,7 +1356,7 @@ Be specific and cite evidence from the transcript.
 
 16. PRIVACY TRIO (origin / audience_tags / is_sensitive): Decide privacy
     fields for every entity emitted in this transcript pass — record(s),
-    each knowledge note, hubs touched, person profiles created/updated,
+    each knowledge note, hubs touched, person profiles updated (people recognised exactly),
     project profiles, tasks, events, ideas. The trio is **slot-only at
     this layer**: this skill emits values; downstream consumers (Minder
     backend, sync targets) apply policy.
@@ -1377,7 +1449,7 @@ Be specific and cite evidence from the transcript.
     | Record (meeting / observation) | from SOURCE TYPE | `[]` unless explicit sharing intent | per content scan |
     | Knowledge note | independent of parent record (a personal-reflection note from a work-meeting record can be `personal`) | per content_potential mapping above; default `[]` | per content scan |
     | Hub touched | inherit dominant member-note `origin` | `[]` (owner curates by hand) | `false` unless any member note is sensitive |
-    | Person profile (new / updated) | inherit from creating record (work-meeting → `work`; personal-reflection → `personal`) | `[]` always | `false` unless owner-curated content is sensitive |
+    | Person profile updated (people recognised exactly) | inherit from creating record (work-meeting → `work`; personal-reflection → `personal`) | `[]` always | `false` unless owner-curated content is sensitive |
     | Project profile (new) | from project's actual context — work-employment project → `work`, personal side-project → `personal`, external/clipped → `external` (NOT hardcoded `work`) | `[]` | `false` |
     | Task | inherit from parent note | inherit from parent note | inherit from parent note |
     | Event | inherit from parent note | inherit from parent note | inherit from parent note |
@@ -1590,7 +1662,9 @@ Filename: `YYYYMMDD-meeting-{main-participant}-{topic-slug}.md`
 Template: `5_meta/templates/record-template.md`
 
 Frontmatter: `layer: record`, `kind: meeting` (omit `kind` for backward compat —
-absence implies meeting; new records SHOULD include it explicitly).
+absence implies meeting; new records SHOULD include it explicitly). `people:`
+holds only people recognised exactly; unrecognised names are candidates listed
+in `people_pending:` (§3.3 step 1).
 
 **Concept + privacy fields (mandatory on every new record).** Add to
 frontmatter from Q15 / Q16 outputs:
@@ -1612,8 +1686,8 @@ Record contains:
 - Ключевые пункты (bullets — ALL significant points, not just "important" ones.
   Principle 1: Capture First. Even a one-line mention of a client goes in.)
 - Решения (with rationale — from Q4 enhanced format)
-- Action Items (with `- [ ]`, person link `[[person-id]]`, `^task-{slug}`)
-- Упоминания людей (with context: role in this meeting, participant vs mentioned)
+- Action Items (with `- [ ]`, executor `**@person-id**` for a person recognised exactly or `**@Name**<!--cand:ID-->` (form P3) for a candidate, `^task-{slug}`)
+- Упоминания людей (with context: role in this meeting, participant vs mentioned; a recognised person as `[[person-id|Name]]`, a candidate as `Name<!--cand:ID-->`)
 - `## Source` section with relative path to raw transcript
 
 NO `<details>` blocks. NO raw transcript duplication. The `## Source` section
@@ -1642,7 +1716,9 @@ layer: record
 kind: observation
 speaker: {person-id of the owner from SOUL.md Identity; "unknown" if ambiguous}
 people:
-  - {anyone mentioned by name}
+  - {people recognised exactly — §3.3 step 1}
+people_pending:
+  - {candidate ids of the other names — §3.3 step 1; field omitted when empty}
 projects:
   - {primary-topic project only — resolved against the registry per §3.3 step 4}
 concepts:
@@ -1979,7 +2055,7 @@ After creating EACH file with frontmatter + body that the subagent writes (recor
 - [ ] **Frontmatter fence integrity (deterministic — the load-bearing check).** The frontmatter `---` fence closes BEFORE any `## ` body heading. Verify with `python3 _system/scripts/check_frontmatter_fence.py <path>...` (from `zettelkasten/`; status `ok` per path) — never re-compose the underlying `_common` calls inline. On `fence-misplaced` a body heading (typically `## Evidence Trail`) was written before the closing `---` and captured into the YAML — re-emit the note moving the closing `---` to sit immediately after the last frontmatter field and before the first `## ` heading, then re-verify. Deterministic autofix, never a CLARIFICATION. This is the load-bearing check: a valid-YAML self-assertion cannot catch a comment-tolerated misplaced fence, but the helper's column-0 line invariant can. Applies to every note the run writes — both freshly created and updated in place (e.g. the idea Living-Document append).
 - [ ] Frontmatter has all required fields present
 - [ ] `layer:` field is correct — `record` for records, `knowledge` for knowledge notes
-- [ ] People IDs in `people:` exist in PEOPLE.md OR will be created in Step 3.8
+- [ ] Every id in `people:` was recognised exactly (Step 0.2); every other mention is in `people_pending:`
 - [ ] Every id in `projects:` is eligible for the axis per the Identity Contract in `_system/docs/SYSTEM_CONFIG.md` — looked up in `1_projects/PROJECTS.md`, not recalled; a retired or reclassified id is a fail, not a warning. Cardinality per `5_meta/PROCESSING_PRINCIPLES.md` → «Project Tagging — Primary-Topic Only».
 - [ ] Tags follow conventions from TAGS.md (format: `type/xxx`, `domain/xxx`, etc.)
 - [ ] A note this run created sits in the folder the routing rules (`_system/registries/FOLDERS.md → ## Routing Rules`) resolve for it; a note updated in place stays where it is
@@ -2215,169 +2291,62 @@ reasoning) — that optimisation is not implemented today because current
 batch sizes sit below that threshold and the per-record contract is
 simpler to audit in `log_process.md`.
 
-### 3.8 People Profiles
+### 3.8 People
 
-> **Reprocess-corpus mode:** skip. No new mentions are introduced; PEOPLE.md is unchanged.
+> **Reprocess-corpus mode:** skip. No new mentions are introduced; people state is unchanged.
 
-**This step APPLIES the canonical rules from `_system/docs/SYSTEM_CONFIG.md` → "Data & Processing Rules".
-Those rules are the single source of truth. If a rule changes, update SYSTEM_CONFIG, not this step.**
+**Runs in orchestrator, post-aggregate.** The rules are
+`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`. This step is the only
+place process writes people state, and it writes it only through the core.
 
-**Edit PEOPLE.md by anchor, never by a heading string.** Its header holds a
-long prose `**Last Updated:**` paragraph that narrates the batch, and that
-prose routinely contains the very heading names the file also uses as
-structure — so a substitution keyed on a string like `## Stats` matches inside
-the narration first and overwrites content that merely *described* the
-section. Address the row or the table you mean, or read the file and rewrite
-the specific region; a pattern that could match twice in this file is a
-pattern that will. Nothing in this step authorises inventing a substitution
-the step does not name: an edit shape not written here does not exist, and a
-run that finds itself needing one has found a gap to surface, not a licence to
-improvise on the owner's registry.
+1. **Registry before the batch.** Write the `id` of every person in the Step
+   0.2 index to `{run-tmp}/registry-before.txt`, one per line, before any
+   occurrence is appended. The final gate (Step 5) reads it.
+2. **Occurrences.** For each occurrence in the subagent manifests
+   (`people_mentions.occurrences`): write it to a temporary file, then
 
-Applicable rules (all mandatory, no silent compromise):
+   ```bash
+   python3 _system/scripts/people_core.py append-occurrence --lock process --json-file {path}
+   ```
 
-1. **People inclusion — `inclusion-biased`.**
-   - Every person with tier RESOLVED or NEW from the People Resolution Map (Step 0.2) who is mentioned in the transcript content (not noise) → include in the note's `people:` frontmatter array.
-   - Do NOT apply "central to note" heuristic — it is subjective and a source of gaps.
-   - **Bare first name** (AMBIGUOUS and cannot be resolved to a `firstname-lastname` ID) → do NOT add to `people:`. Default path: **append to `_system/state/people-candidates.jsonl`** via `python3 _system/scripts/append_person_candidate.py` (one entry per distinct mention — if the same bare name appears in N different transcripts in a batch, that's N appends). The buffer is aggregated weekly by `/minder:mem:lint` Scan C.5, which promotes recurring / information-rich candidates to CLARIFICATIONS. This keeps one-off mentions out of the user's resolution queue.
+   Each success increments `people_occurrences_appended`. A refusal is not
+   skipped: `E_SURFACE_MISSING` means a file in `files` lost its marker or
+   `people_pending:` entry — restore it in that file and append again;
+   `E_SCHEMA` means the subagent returned a malformed object — fix the object
+   from the note it describes.
+3. **Context links.** When the occurrence has `proposed_id` and
+   `_system/state/insights-config.yaml → people: attach_context` is `auto`:
 
-     **High-importance escape hatch.** Bypass the buffer and raise a CLARIFICATION immediately ONLY when ANY of these signals are present:
-     - Bare name belongs to an external/client meeting (transcript contains `meeting` + `external` markers, or the session is clearly a 1:1 with an outside party).
-     - Full surname is present elsewhere in the same transcript but wasn't matched due to STT artifacts (you have enough info to resolve NOW).
-     - Explicit user tagging `@resolve-now` in transcript or inbox override file.
-     - Role + context are fully specified in a single mention (e.g. "новый Head of X", "CEO of {company}") — promoting later adds no info.
+   ```bash
+   python3 _system/scripts/people_core.py attach --lock process --candidate {candidate_id} --person {proposed_id} --basis context --by process
+   ```
 
-     In all other cases: buffer append, no CLARIFICATION, `clarifications_raised` counter NOT incremented for this mention (buffer appends are reported separately as `people_candidates_appended`).
+   Under `journal` (the default) nothing is written: the proposal reaches the
+   owner through `/minder:mem:lint`.
+4. **People recognised exactly** (`people_mentions.recognized`) keep the
+   known-people behaviour:
+   a) **New context check** — does the transcript reveal a new role, title or
+      responsibility; an organisational change; a new relationship with the
+      author or other people; an opinion, skill or competency not yet
+      captured; a key quote or characterisation?
+   b) If yes to ANY: READ the profile (`3_resources/people/{id}.md`) and
+      APPEND the new information to `## Контекст` — never overwrite what is
+      there.
+   c) **ALWAYS** add a line to `## Упоминания`:
+      `- [[{note-id}|{note title}]] — YYYY-MM-DD` (the note's `created`; no
+      marker). Every file that names a recognised person gets its line. If a
+      candidate of the same person in the same note is attached later, the core
+      replaces your line with its own marked one — one mention, one line.
+   `Mentions` is never touched here.
+5. **Counts.**
 
-     **Invocation:**
-     ```bash
-     python3 _system/scripts/append_person_candidate.py \
-       --name "Антон" \
-       --date {record.created} \
-       --source {source-path-excerpt} \
-       --note-id {produced-note-id} \
-       --quote "{1–3 verbatim sentences around the mention}" \
-       [--role-hint "{role inferred from context}"] \
-       [--related-people id1,id2] \
-       [--suggested-id {id if fuzzy-match suggests one}] \
-       [--high-importance]  # only if escape-hatch triggered — but in that case ALSO raise a CLARIFICATION; the buffer line serves as audit trail
-     ```
+   ```bash
+   python3 _system/scripts/people_core.py recount --lock process
+   ```
 
-     Quote + role_hint + related_people are optional but strongly encouraged — they make weekly aggregation + promotion decisions deterministic (lint reads the buffer, never re-reads transcripts).
-
-**CLARIFICATION item formatting requirement (`people-bare-name` / `person-identity`).**
-
-> The two canonical type strings, and the only two this step emits. `people-bare-name` is a mention whose name resolves to nobody in `PEOPLE.md`; `person-identity` is a mention that needs an identity decided — a new profile, or a choice between candidates. Never write a third spelling: the type string is the key the resolve queue clusters and filters on, so a variant makes an item invisible to the batch it belongs in.
-
-> Applies ONLY when the high-importance escape hatch (above) triggers. For routine one-off bare names — append to the candidates buffer instead; `/minder:mem:lint` Scan C.5 will emit the CLARIFICATION on aggregation if promotion rules fire.
-
-The item body MUST include:
-
-1. **`**Quote:**` field** — verbatim transcript fragment (≥1 full sentence, ideally 2–3) around the mention. User resolves без opening source transcript.
-2. **`**Context:**` field** (mandatory) — 2–4 sentence paragraph self-contained для LLM review session. Includes: what ambiguity is about, why uncertain, related entities inline (wikilinks/ids), relevant Focus/People context, 1–2 candidate resolutions с brief pros/cons.
-
-Also include nearby topic/project markers when they help disambiguate (often more useful than role heuristic alone).
-
-**Distinction Quote vs Context:**
-- `Quote` = verbatim fragment из транскрипта (deterministic, source-grounded)
-- `Context` = LLM-synthesized surrounding understanding (what item is *about*, not what was said verbatim)
-
-Template:
-
-```markdown
-### YYYY-MM-DD — «{name-as-transcribed}» в T{N} ({timestamp}) — {one-line hint}
-
-**Type:** people-bare-name | person-identity
-**Subject:** {bare-name string OR candidate person-id}
-**Source:** _sources/processed/{path}
-**Suggested action:** resolve-bare-name | create-profile | dismiss
-**Confidence tier:** surfaced (process always surfaces — never auto-applies identity)
-**Action taken:** {what the pipeline did}
-
-**Quote:** > «{1–3 verbatim sentences around the mention from the transcript}»
-
-**Context:** {2–4 sentence paragraph: what ambiguity is about, PEOPLE.md candidates if any, related hub/project context, 1–2 candidate resolutions с brief rationale}
-
-**Uncertainty:** {what is unclear and why}
-**To resolve:** {what the user needs to do}
-```
-
-2. **Mention counting — `1-per-file`.**
-   - When a person first appears in this file (in `people:` frontmatter OR as subject of the record/note), `Mentions` in PEOPLE.md += **1**.
-   - Repeated occurrences of the SAME person within the SAME file do NOT increment further. Monotonic.
-   - Decrements only happen on manual deletion or `/minder:mem:lint` dedup (out of scope here).
-
-3. **PEOPLE.md 8-column schema preservation.**
-   - Any write to PEOPLE.md (insert OR update) preserves all 8 columns: `ID | Name | Role | Org | Profile | Tier | Mentions | Last`.
-   - On update of an existing row: change only the columns that changed (typically `Mentions`, `Last`, sometimes `Role`/`Org`). Never drop or reorder columns.
-
-4. **Tier assignment — only on insert of a NEW person.**
-   - If a profile was created in `3_resources/people/{id}.md` during this step → `Tier = 1`.
-   - Otherwise → `Tier = 3` (default for newly added entries without profile).
-   - **Existing persons are NEVER re-tiered by this skill.** Tier promotion (3 → 2, 2 → 1) is `/minder:mem:maintain` responsibility. Demotion requires human-in-the-loop via CLARIFICATION (never automatic).
-
-For each person mentioned in the transcript (using the People Resolution Map):
-
-1. **If exists in PEOPLE.md:**
-   a) **New context check** — does the transcript reveal any of:
-      - New role, title, or responsibility?
-      - Organizational change (team move, promotion, new project)?
-      - New relationship context with the author or other people?
-      - Expressed opinion, skill, or competency not previously captured?
-      - Key quote or characterization?
-   b) If yes to ANY: READ current profile (`3_resources/people/{id}.md`)
-      → APPEND new information to `## Контекст` section (don't overwrite existing text)
-      → Update `## Ключевые темы` if new topic areas emerged
-   c) **ALWAYS** add backlink to `## Упоминания`:
-      `- [[{note-id}|{brief context}]] — YYYY-MM-DD`
-      This is NOT optional — every mention in every processed transcript gets a backlink.
-   d) Update row in PEOPLE.md:
-      - `Mentions` += 1 (increment; dedup rule: 1 per file per person, не per-utterance)
-      - `Last` = note's `created` date (YYYY-MM-DD)
-      - `Tier` — не пересчитывать здесь (это задача `/minder:mem:maintain`). Оставить текущее значение
-
-2. **If NEW (from People Resolution Map or discovered during audit):**
-   - Create profile in `3_resources/people/{id}.md` using
-     `5_meta/templates/person-template.md`
-   - **Privacy trio (mandatory).** Set in profile frontmatter:
-     - `origin` — inherit from the **creating record's `origin`** (the
-       record that first surfaced this person in the current batch).
-       Work-meeting record → `work`; personal-reflection record →
-       `personal`; external-source record → `external`. If multiple
-       records mention the new person in the same batch, use the
-       chronologically-first record's `origin`. NEVER hardcode
-       `personal` — it biases work-roster profiles wrongly.
-     - `audience_tags` — ALWAYS `[]`. Profile aggregates owner-side
-       context (mentions, opinions) which must not be re-shared
-       without explicit owner widening — even for public colleagues.
-     - `is_sensitive` — `true` if any captured content about this
-       person is health / legal / personal-risk; `false` otherwise.
-   - Add row to `3_resources/people/PEOPLE.md`. Все 8 колонок обязательны:
-     - `ID`, `Name`, `Role`, `Org` — из extracted context
-     - `Profile` — `[[{id}]]` (wikilink)
-     - `Tier` — `1` если профиль создан (profile created ⇒ Tier 1); иначе `3`
-     - `Mentions` — `1`
-     - `Last` — note's `created` date
-   - Carry `person/{id}` in the profile's own `tags:` frontmatter. Nothing is
-     written to `_system/registries/TAGS.md`: its tables are a census rendered
-     by `_system/scripts/render_tags.py` from the `tags:` frontmatter of the
-     knowledge layer, inside an `AUTO-GENERATED: tag-registry` managed zone. A
-     tag appears there because a note carries it and the census counts it, so
-     anything written into that zone by hand is discarded by the next render —
-     which is Step 0.0 of this very run.
-   - Add person to the People Resolution Map (for subsequent files)
-
-3. **If identity uncertain:**
-   - Make best guess and create the profile (inclusion-biased)
-   - Log uncertainty in `_system/state/CLARIFICATIONS.md` **Open Items** section
-     with enough context for the user to resolve quickly
-   - When user resolves: move item from Open Items to **Resolved Archive** table
-     (one-line summary: date, item, resolution). This keeps Open Items clean
-     while preserving audit trail for future transcription artifact matching.
-
-Within a batch: if the same new person appears in multiple transcripts,
-consolidate information BEFORE creating the profile. Collect all mentions
-first, then create one comprehensive profile.
+6. **What this step never does.** Process writes no registry rows, no profiles
+   and no CLARIFICATIONS about people. A name that deserves to become a person
+   reaches the owner through `/minder:mem:lint` as a `person-cluster` item.
 
 ### 3.9 System Updates
 
@@ -2405,8 +2374,8 @@ For each processed source path (collected from all subagent manifests):
    **Knowledge notes extracted:** {N} — {list, with "from {record-id}"}
    **Hubs updated:** {N} — {list of hub IDs with brief change description}
    **Hubs created:** {N} — {list of new hub IDs}
-   **People created:** {N} — {list}
    **People updated:** {N} — {list}
+   **People occurrences:** {N} — candidates appended to `people-candidates.jsonl`
    **Self-review fixes:** {N total} — {distribution by type: MISSED / DISTORTED / HALLUCINATED / THIN DECISION / UNLINKED REVISION}
    **Concepts upserted:** {N} — total distinct concept identities touched this run
    **Concept type-conflicts:** {N} — same concept name carried different `type` across mentions; first-chronological wins (autofix, no CLARIFICATION)
@@ -2630,13 +2599,13 @@ Accumulate:
 - **`batch_id`** = UTC timestamp of run start, format `YYYYMMDD-HHmmss`. Fixed at the moment the concurrency lock was acquired and stable for the rest of the run. On collision (theoretical, due to concurrency lock this should not happen) — append suffix `-1`, `-2`.
 - **`timestamp`** = ISO 8601 UTC with trailing `Z` (run start).
 - **`processor`** = `minder:mem:process`.
-- **`format_version`** = `2.4`. The markdown report mirrors the JSON manifest's
+- **`format_version`** = `2.5`. The markdown report mirrors the JSON manifest's
   top-level `format_version`; the contract that owns the value is
   `_system/docs/manifest-schema/` (`v{MAJOR}.json` + its README's SemVer rules),
   NOT `batch-format.md`'s own `version:` frontmatter field, which versions that
   document rather than the manifest.
-- **Counts:** `sources`, `records`, `notes`, `tasks`, `events`, `threads_opened = 0`, `threads_resolved = 0`, `clarifications_raised`, `people_candidates_appended`, `concepts_upserted`, `sensitive_entities`, `concept_type_conflicts`, `concept_translations_dropped` (see counter mechanics below).
-- **Lists for each section of the batch report:** Sources Processed (with source type ID), Records Created (id + title + people + projects), Knowledge Notes Created (id + title + types + domains + Evidence Trail status), Tasks Extracted (task-id + description + deadline + priority + from-note), Events Extracted (datetime + description + participants + from-note), People Updates (id + change type + mentions delta + tier note), Hubs Updated (id list), CLARIFICATIONS Raised (type + summary per item), Concepts Upserted (name + type + subtype + related_concepts), Sensitive Entities (path + kind + audience_tags).
+- **Counts:** `sources`, `records`, `notes`, `tasks`, `events`, `threads_opened = 0`, `threads_resolved = 0`, `clarifications_raised`, `people_occurrences_appended`, `concepts_upserted`, `sensitive_entities`, `concept_type_conflicts`, `concept_translations_dropped` (see counter mechanics below).
+- **Lists for each section of the batch report:** Sources Processed (with source type ID), Records Created (id + title + people + projects), Knowledge Notes Created (id + title + types + domains + Evidence Trail status), Tasks Extracted (task-id + description + deadline + priority + from-note), Events Extracted (datetime + description + participants + from-note), People Updates (id + change type + mentions after `recount`), People Occurrences (candidate id + name + record), Hubs Updated (id list), CLARIFICATIONS Raised (type + summary per item), Concepts Upserted (name + type + subtype + related_concepts), Sensitive Entities (path + kind + audience_tags).
 
 **Observability counters (engine self-watch — no owner action).**
 
@@ -2706,17 +2675,16 @@ text[] NOT NULL DEFAULT '{}'` columns without re-parsing markdown.
 **`clarifications_raised` counter mechanics:**
 
 - The skill maintains an in-memory integer counter across the entire run. Reset to **0** at run start.
-- Every time the skill appends an item under `## Open Items` in `_system/state/CLARIFICATIONS.md` — regardless of type (`process-compatibility`, `people-bare-name`, `person-identity`, `idea-ambiguous-match`, `evidence-trail-anomaly`, etc.) — the counter increments by exactly **1**.
+- Every time the skill appends an item under `## Open Items` in `_system/state/CLARIFICATIONS.md` — regardless of type (`process-compatibility`, `domain-resolution`, `idea-ambiguous-match`, `evidence-trail-anomaly`, etc.) — the counter increments by exactly **1**.
 - The final counter value is recorded in batch frontmatter as `clarifications_raised:`.
 - The counter is **not** persisted between runs.
 
-**`people_candidates_appended` counter mechanics:**
+**`people_occurrences_appended` counter mechanics:**
 
 - Parallel in-memory counter reset to **0** at run start.
-- Increments by 1 for every successful `append_person_candidate.py` invocation (one per bare-name mention routed to the buffer).
-- Does NOT double-count high-importance escape-hatch cases: in that path, a CLARIFICATION is raised (increments `clarifications_raised`) AND a buffer line is written as audit trail (increments `people_candidates_appended`). Both counters are independent.
-- The final value is recorded in batch frontmatter as `people_candidates_appended:`.
-- Report it separately from `clarifications_raised` in the batch report — these are two distinct user-visible states (inbox for lint aggregation vs immediate resolution queue).
+- Increments by 1 for every `people_core.py append-occurrence` that wrote a line (Step 3.8); a `noop` answer — the identical occurrence was already in the buffer — does not count.
+- The final value is recorded in batch frontmatter as `people_occurrences_appended:`.
+- Report it separately from `clarifications_raised`: process never raises a CLARIFICATION about a person; candidates reach the owner through `/minder:mem:lint`.
 
 **Thread counts are zero.** `/minder:mem:process` does NOT open or resolve threads — that is `/minder:mem:maintain` responsibility. This is a hard invariant and is checked at the Completion Gate.
 
@@ -2733,9 +2701,8 @@ If any item is incomplete, go back and complete it. No deferring as "follow-up."
 - [ ] Self-review (Step 3.7) coverage manifest returned for EVERY transcript; `fixes_applied` populated (empty list explicit if no fixes)
 - [ ] No subagent returned a non-empty `errors` list (halt-on-error invariant)
 - [ ] Per-note structural verification passed (Step 3.6, inside subagent)
-- [ ] People profiles: new people added to PEOPLE.md + profile files created in `3_resources/people/`
-- [ ] People profiles: existing people's `## Упоминания` updated with new mentions
-- [ ] Tags: every new person's profile carries `person/{id}` in its own `tags:` frontmatter. Nothing is checked in `_system/registries/TAGS.md` — its tables are a census `render_tags.py` derives from that frontmatter, so a tag arrives there by being carried, never by being added
+- [ ] **People are consistent.** `python3 _system/scripts/people_core.py check --scope files --files {every file this run wrote} --registry-before {run-tmp}/registry-before.txt --fail` exits 0. It checks the consistency classes on this batch's files, and `registry-row-without-provenance` only for ids that were not in the registry before the batch. A non-zero exit fails the gate: fix what this run wrote (a marker without its occurrence, a marker after a shortened or line-broken name, a `people_pending:` id with no occurrence, a file an occurrence names without its marker) and re-run — never add or edit a registry row to make it pass
+- [ ] People recognised exactly: every profile has its `## Упоминания` line for each file this run wrote that names the person
 - [ ] Hubs: existing hubs updated **non-destructively** (integrate into "Текущее понимание" preserving prior synthesis — never full-rewrite; add to chronological map, changelog)
 - [ ] Hubs: new hubs CREATED for topics reaching 3+ knowledge notes threshold
 - [ ] HUB_INDEX.md carries a `[[hub-*]]` row for **every hub this run created** (additive; §4.3). Whole-index completeness is `/minder:mem:maintain`'s rebuild and lint A.6.2's check, not this gate's
@@ -2751,12 +2718,11 @@ If any item is incomplete, go back and complete it. No deferring as "follow-up."
 - [ ] CLARIFICATIONS.md reviewed — new items noted for report
 - [ ] content_potential assessed for all new knowledge notes (Q14)
 - [ ] Every new knowledge note (`layer: knowledge`, not record, not profile) in this batch contains `## Evidence Trail` with ≥ 1 initial entry placed BEFORE `## Source`
-- [ ] PEOPLE.md — 8 columns (`ID | Name | Role | Org | Profile | Tier | Mentions | Last`) preserved in every row touched this run; new rows have all 8 populated
 - [ ] In-memory batch data accumulated (Step 4.7): `batch_id` fixed; count fields reconcile with actually created artifacts; `clarifications_raised` matches the in-memory counter value
 - [ ] `threads_opened = 0` AND `threads_resolved = 0` (process does not touch threads)
-- [ ] `people_candidates_appended` matches both (a) the in-memory counter and (b) actual line-count delta in `_system/state/people-candidates.jsonl` since run start. If mismatch — do NOT write batch; investigate the gap (typically missed append invocation or double-count on escape-hatch path)
+- [ ] `people_occurrences_appended` matches both (a) the in-memory counter and (b) actual line-count delta in `_system/state/people-candidates.jsonl` since run start. If mismatch — do NOT write batch; investigate the gap (typically a refused `append-occurrence` that was not retried)
 - [ ] **Concept extraction (Q15) ran for every transcript.** Every produced record + knowledge note carries a `concepts:` frontmatter field (list, possibly `[]`). Every non-empty entry is the output of `normalize_concept_name()` (post-normalisation values are conformant by construction).
-- [ ] **Privacy trio (Q16) set on every emitted entity.** Every record, knowledge note, hub touched, person profile created/updated, project profile, task, event, idea has all three fields (`origin`, `audience_tags`, `is_sensitive`) present in frontmatter. Defaults applied silently where Q16 didn't infer.
+- [ ] **Privacy trio (Q16) set on every emitted entity.** Every record, knowledge note, hub touched, person profile updated (people recognised exactly), project profile, task, event, idea has all three fields (`origin`, `audience_tags`, `is_sensitive`) present in frontmatter. Defaults applied silently where Q16 didn't infer.
 - [ ] **`concepts.upserts[]` aggregation passed (§4.7).** Every entry produced by `normalize_concept_name()` chain; first-chronological-mention wins for `type` ties. `concepts_upserted` counter matches `len(concepts.upserts)`.
 - [ ] **`sensitive_entities[]` aggregation passed (§4.7).** Every entity with `is_sensitive: true` listed once in `sensitive_entities[]` with `{path, kind, audience_tags}`. `sensitive_entities` counter matches `len(...)`.
 - [ ] **Hub privacy auto-derivation passed.** Every hub touched in this run had `origin` / `audience_tags` / `is_sensitive` re-derived from current members (dominant origin / audience-intersection / any-sensitive) before manifest emission.
@@ -2799,7 +2765,7 @@ events: N
 threads_opened: 0
 threads_resolved: 0
 clarifications_raised: N
-people_candidates_appended: N
+people_occurrences_appended: N
 concepts_upserted: N
 sensitive_entities: N
 concept_type_conflicts: N
@@ -2814,11 +2780,11 @@ concept_translations_dropped: N
 3. `## Knowledge Notes Created` — per note: `- [[{id}]] | {title}` + child bullets `Types:` + `Domains:` + `Evidence Trail: started|appended`
 4. `## Tasks Extracted` — per task: `- {task-id} | {description} | deadline: {date or —} | priority: {low|normal|high}` + child bullet `From: [[{note-id}]]`
 5. `## Events Extracted` — per event: `- {datetime} | {description} | participants: {ids}` + child bullet `From: [[{note-id}]]`
-6. `## People Updates` — per person touched: `- {id} | {change-type} | mentions: {before}→{after} | tier: {value} (no change | promoted via maintain later)`
+6. `## People Updates` — per person recognised exactly: `- {id} | {change-type: context | mention} | mentions: {before}→{after}` (after = the value `recount` wrote)
 7. `## Threads` with sub-sections `### Opened` and `### Resolved` — both `(none)` for `/minder:mem:process` (process never touches threads)
 8. `## Hubs Updated` — `- [[{hub-id}]]` per hub touched
 9. `## CLARIFICATIONS Raised` — per item: `- {type} | {one-line summary}` — count MUST equal `clarifications_raised` in frontmatter
-10. `## People Candidates Appended` — per entry: `- {candidate_id} | {name_as_transcribed} | {note-id} | {role_hint or —}` — count MUST equal `people_candidates_appended` in frontmatter. Use `(none)` if empty.
+10. `## People Occurrences` — per occurrence appended: `- {candidate_id} | {name_display} | {record_id} | {role_hint or —}` — count MUST equal `people_occurrences_appended` in frontmatter. Use `(none)` if empty.
 11. `## Concepts Upserted` — per concept upsert from §4.7 aggregation: `- {name} | {type} | {subtype or —} | {related_concepts comma-list or —}` — count MUST equal `concepts_upserted` in frontmatter. Use `(none)` if empty. Mirrors the JSON manifest's `concepts.upserts[]`.
 12. `## Sensitive Entities` — per entity emitted in this run with `is_sensitive: true`: `- {path-or-id} | {kind: record|note|hub|task|...} | audience_tags: [{tags or "[]"}]` — count MUST equal `sensitive_entities` in frontmatter. Use `(none)` if empty.
 
@@ -2840,7 +2806,7 @@ a friend's clone has no such repo.)
 
 Assemble the JSON dict in memory from the in-memory accumulator
 (§4.7) — top-level keys per that schema (`batch_id`,
-`timestamp`, `format_version: "2.4"`, `processor: "minder:mem:process"`,
+`timestamp`, `format_version: "2.5"`, `processor: "minder:mem:process"`,
 `sources_processed[]`, `records.{created,updated}[]`,
 `knowledge_notes.{created,updated}[]`, `hubs.{created,updated}[]`,
 `constitution{}`, `tier1_objects{}`, `tier2_objects{}`,
@@ -2974,8 +2940,8 @@ Output to user:
 - Knowledge notes created: N (of which N extracted from records)
 - Hubs updated: N
 - Hubs created: N
-- People created: N ({list})
 - People updated: N ({list})
+- People occurrences: N (candidates for `/minder:mem:lint`)
 - Concepts upserted: N
 - Sensitive entities flagged: N
 
@@ -2999,7 +2965,6 @@ Output to user:
 
 ### New Entities
 - Tags: {list of new tags}
-- People: {list of new people with roles}
 - Projects: {list of new projects}
 - Hubs: {list of new hubs}
 
@@ -3012,14 +2977,13 @@ Output to user:
 - [x] All transcripts processed
 - [x] File completeness invariant passed (all enumerated sources in subagent manifests)
 - [x] Self-review (Step 3.7) coverage manifests returned for every transcript
-- [x] People profiles created/updated
+- [x] People: occurrences appended, known people updated, `people_core.py check` passed
 - [x] Hubs created/updated
 - [x] System aggregates updated (TASKS, CALENDAR, HUB_INDEX)
 - [x] Identity residue: {N} live
 - [x] PROCESSED.md + log_process.md updated
 - [x] Batch verification passed
 - [x] Evidence Trail present in every new knowledge note
-- [x] PEOPLE.md 8-column schema preserved
 - [x] Batch artifacts written (batches/{id}-process.md + batches/{id}-process.json + BATCH_LOG row)
 
 ### Batch Artifact

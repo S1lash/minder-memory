@@ -1534,17 +1534,15 @@ def walk_and_normalise(
                     # fall through: the parsed list still needs field-
                     # specific normalisation (audience / domain / concept)
 
-            if (
-                key in ("tier", "tier_suggested")
-                and isinstance(value, int)
-                and not isinstance(value, bool)
-            ):
-                node[key] = str(value)
+            if key in ("tier", "tier_suggested") and ".people." in child_path:
+                # People carry no tier: the registry has no such column. A
+                # producer that still writes one is dropped, never guessed from.
                 events.append({
-                    "fix_id": "tier-int-to-string-autofix",
+                    "fix_id": "person-tier-drop-autofix",
                     "field_path": child_path,
-                    "before": value, "after": node[key],
+                    "before": value, "after": None,
                 })
+                del node[key]
                 continue
 
             if key == "hub_kind" and value not in VALID_HUB_KINDS:

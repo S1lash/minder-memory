@@ -134,6 +134,11 @@ When the user asks to "give me the file", "download", "the original" — do not 
 - Plan 1–2 queries per turn. If more are needed — batch via `multi_get`, or rephrase the intent so a single query covers more ground.
 - `_sources/processed/` contains raw transcripts that may dominate vec-scores for principle-style questions (transcripts contain the principle verbatim, while the axiom file paraphrases it). If a principled question's top-N is filled with transcripts and the axiom is missing — add an explicit `intent: "axiom or principle definition, not raw transcript"` and re-call.
 
-## Response language
+## Response language and structure
 
-Answer in the user's preferred language (typically the language they wrote the message in). Lead with the answer, not the reasoning.
+Answer in the user's preferred language, typically the language they wrote
+in. For a direct question, decision or status request, lead with the answer,
+recommendation or current state and its meaning. Follow with the supporting
+evidence or concrete next step the user needs. In a requested story or
+walkthrough where sequence matters, orient the reader and let the finding
+emerge in order.

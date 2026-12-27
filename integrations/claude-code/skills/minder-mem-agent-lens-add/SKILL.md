@@ -103,8 +103,7 @@ machine-readable state in English.
 The owner — a human — reads every turn of this conversation. Word the
 questions, previews, explanations, disclosures, and the finished-lens
 summary to fit how THIS owner takes in information — the presentation
-floor in `_system/docs/communication-baseline.md` (conclusion first,
-plain language, high signal, no filler, no flattery), this owner's
+floor in `_system/docs/communication-baseline.md`, this owner's
 presentation-delta principles surfaced in
 `_system/views/constitution-core.md` (ai-interaction — density, what
 lands, what to avoid), and their working style + answer preferences in
@@ -441,9 +440,9 @@ Tier-adapted preview depth:
 - **Complex**: 3 observations spanning multiple dimensions, ~5-10 lines
   each, demonstrating breadth
 
-Word the preview to the owner's density + conclusion-first delta (per
-«Reader alignment») — lead with what the lens does for them, then the
-sample; match the sample count and prose density to how this owner reads,
+Apply «Reader alignment» to the preview. Lead with what the lens does for
+the owner, then show the sample. Match the sample count and prose density to
+how this owner reads,
 not a fixed template. The sample stays truthful to what the records would
 actually surface — presentation never inflates what the lens would find.
 
@@ -739,11 +738,8 @@ Combined turn (user-facing, longer than usual — preview turn class).
 
 ### 8.1 Plain-language summary
 
-Word this to the owner's density + conclusion-first delta (per «Reader
-alignment») — the ordering and length below adapt to how this owner
-reads; the conclusion (what the lens is + when it first runs) leads. The
-disclosures at 8.3 are content, not form — they are shown in full
-regardless of how tersely the owner likes to read.
+Apply «Reader alignment» to the summary. Lead with what the lens is and
+when it first runs. Show the disclosures at 8.3 in full.
 
 > «Вот что я собрала:
 >

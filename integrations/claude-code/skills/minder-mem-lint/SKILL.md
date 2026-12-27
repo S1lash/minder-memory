@@ -54,6 +54,23 @@ reference — is relative to it. The two engine paths that live above the base
 - `--weekly` — force weekly/monthly-gated scan triggers (e.g. Scan F constitution reviews) even if not first run of UTC week
 - `--no-sync-check` — skip the data-freshness pre-flight (see below)
 - `--rescan-drift [--days N]` — owner-driven historical drift re-scan (Scan F.2 manual path, default `N=30`). Out-of-band: it does not bump the `f2_last_ran_at` marker the nightly auto-path reads
+- `--people-backfill` — convert people history to the people lifecycle: `python3 _system/scripts/people_backfill.py run --stage all --lock lint` (stages in the order the script defines), then Scan C.1 and C.2, then the normal end of the run. The other scans do not run. The lock is taken as on any run; the Step 0.2 recent-run check does not apply. Re-running continues where an interrupted run stopped; A.16 raises the item while the conversion is not done.
+
+  **Before the first item is rendered, ask the owner once** how completely to go through the history. Take the numbers from their own base, never from an example:
+
+  ```
+  python3 _system/scripts/people_backfill.py estimate
+  ```
+
+  Ask in their language, in one screen: how many people the history holds, how many of them are mentioned a single time, and what each answer costs — every one of them becomes a question (`all`), or only those mentioned more than once (`recurring`), and the rest stay as candidates that `/minder:mem:person:add` finds at any time and a second mention brings back. Write the answer through the core, which never overwrites an answer already given:
+
+  ```
+  python3 _system/scripts/people_backfill.py set-historical --value {all|recurring} --lock lint
+  ```
+
+  With nobody to ask — a scheduled, non-interactive run — take `recurring`, write **no** key (a silent night must not answer for the owner), and say so in the run summary; the next interactive run asks.
+
+  **After the conversion, report in one page, in their language, with no engine words:** what was found (people, mentions, old questions), what was done without asking, how many old questions named nobody (`unnamed` of stage B4 — their text is in the archive), which notes hold a person nobody could date (`undated` of stage B5 — left as written), how many questions the queue holds now and how many wait their turn, what they do next (run `/minder:mem:resolve-clarifications` when they have ten minutes), and — under `recurring` — that a person mentioned once is not lost and how to reach them.
 
 ---
 
@@ -121,6 +138,8 @@ Stale lock (>2 hours old, parse ISO timestamp from file content) → warn, repor
 
 ### 0.2 Recent-run check
 
+Skipped under `--people-backfill`: that run is a conversion the owner asked for, not a scan pass.
+
 Read `_system/state/log_lint.md` — last entry timestamp. If < 6 hours ago, report:
 ```
 Lint ran {N} hours ago (last entry: {timestamp}). Pass --force to proceed anyway.
@@ -163,10 +182,10 @@ Load into memory (streamed on-demand where noted):
 
 **Core live state:**
 - `_system/SOUL.md` (Focus + Values + Working Style — used by Scan E + monthly SOUL advice)
-- `_system/docs/SYSTEM_CONFIG.md` (Data & Processing Rules, Tier thresholds, Profile template, CLARIFICATIONS format contract)
+- `_system/docs/SYSTEM_CONFIG.md` (Data & Processing Rules, People Lifecycle, Profile template, CLARIFICATIONS format contract)
 - `_system/registries/CONCEPT_NAMING.md` (concept name format — informational; Scan A.7 enforces via the autonomous helpers in `_system/scripts/_common.py` (`normalize_concept_name`, `normalize_concept_list`). All format issues resolved by silent autofix or silent drop — never raises CLARIFICATION. Fix-ids `concept-format-autofix` / `concept-drop-autofix` / `concept-manifest-autofix` logged in `log_lint.md`)
 - `_system/registries/AUDIENCES.md` (audience tag whitelist — Scan A.7 parses `<!-- BEGIN extensions -->` … `<!-- END extensions -->` block, excludes `Status: deprecated:*` rows. Tags failing whitelist (canonical 5 ∪ active extensions) silently dropped via `_common.py::normalize_audience_tag`. Fix-ids `audience-tag-normalise-autofix` / `audience-tag-drop-autofix` / `audience-tag-manifest-autofix`. Engine never coins new extensions; AUDIENCES.md extensions remain owner-curated outside the pipeline)
-- `3_resources/people/PEOPLE.md` (all persons, Tier/Mentions/Last — used by Scan C)
+- `3_resources/people/PEOPLE.md` (all persons with Mentions/Last — Scan C reads and writes people state only through `people_core.py`)
 - `_system/state/OPEN_THREADS.md` (Active + recent Resolved — used by Scan B)
 - `_system/TASKS.md` (Waiting/Action/Delegate sections — thread activity detection)
 - `_system/CALENDAR.md` (next 7 + past 7 days)
@@ -191,8 +210,6 @@ Load into memory (streamed on-demand where noted):
 - `_records/meetings/*.md` + `_records/observations/*.md` (Scan A, B, D — both record kinds)
 - PARA: `1_projects/**/*.md`, `2_areas/**/*.md`, `3_resources/**/*.md`, `4_archive/**/*.md` (Scan A, D, E)
 - `3_resources/people/*.md` profile bodies (Scan C)
-- `_sources/processed/**/transcript*.md` (Scan C.4 mention drift — sampled, not full)
-- `_system/state/PROCESSED.md` (Scan C.4 baseline)
 
 ---
 
@@ -211,7 +228,6 @@ Scans run sequentially (some feed each other: A-fixed links used by B; C-normali
    - Dedup pair: `dedup:{sorted([primary_id, secondary_id])}`
    - Thread: `thread:{thread-id}`
    - Orphan note: `orphan:{note-id}`
-   - Tier demote: `tier-demote:{person-id}`
    - Profile extensions: `profile-extensions:{person-id}`
    - Content pipeline: `content-pipeline` (global key)
    - etc.
@@ -1123,6 +1139,39 @@ emptied inbox and correctly reports that there was nothing to process.
   per clone; this scan is the standing watch for everything after it, including a
   clone still running a tick that has not taken the delivery fix.
 
+**A.16 People backfill backstop:**
+
+The fifth check in the A.12 family, and the one that watches a conversion that has
+not finished. History from before the people lifecycle — earlier candidate buffers and
+clarification items, legacy registry columns, stray `people:` values — is converted
+by `people_backfill.py` in stages (`_system/docs/SYSTEM_CONFIG.md` →
+`## People Lifecycle`). Until it is done, the people core reads a base whose past is
+still in the old shape, and nothing else says so.
+
+- **The command.**
+
+  ```
+  python3 _system/scripts/people_backfill.py status --json
+  ```
+
+- **The finding.** `done: false` → one `people-backfill-pending` CLARIFICATION
+  carrying what is left per stage (`undone` of `total` from `stages`) and the
+  command that finishes it: `/minder:mem:lint --people-backfill`. The item is not
+  written by hand — the core owns it:
+
+  ```
+  python3 _system/scripts/people_backfill.py queue-item --lock lint
+  ```
+
+  It writes the item, refreshes its numbers on every later run, and archives it
+  once the conversion is done. One item, never one per stage and never one per
+  night: a friend may leave the conversion for months, and an item written as free
+  text would pile up a wall of the same sentence. `people_core.py check` reports the
+  same condition as a class; Scan C.1 leaves it to this item.
+- **Never autofixed.** A nightly run does not start the conversion on its own; the
+  owner runs `--people-backfill`, or `/minder:mem:update` runs it after its commit
+  when migration `038` asks.
+
 ### Scan B — Thread Lifecycle
 
 **B.1 Stale thread detection per-status:**
@@ -1157,161 +1206,144 @@ If past escalate → CLARIFICATION `thread-stale-escalate` (**surfaced tier** �
 
 ### Scan C — People Lifecycle
 
-**C.1 Auto Tier 2→1 profile generation** — dual-apply semantics:
-- Iterate PEOPLE.md — find persons с mentions ≥ 8 AND no existing profile file в `3_resources/people/`
-- For each crossing candidate:
-  - Recent records где person в `people:` frontmatter (top 3–5)
-  - LLM infer: role, org, tags
-  - Generate canonical profile (reviewed tier apply):
-    - Frontmatter: id, name, role, org, tags
-    - `# {Name}` heading
-    - `**Role:** {role summary}`
-    - `## Контекст` — LLM 2–3 sentences from recent records
-    - `## Мои наблюдения` — placeholder `_(заполняется вручную)_`
-    - `## Упоминания` — top 10 wikilinks chronological
-  - PEOPLE.md Tier column update — **HARD RULE blocks auto-apply** (via `/minder:mem:resolve-clarifications`)
+The rules this scan applies live in `_system/docs/SYSTEM_CONFIG.md` →
+`## People Lifecycle`: the invariants, the automatic-creation rule R1–R8 with
+`SURNAME_DISTANCE_MAX`, and the `people:` policy (`create`, `attach_context`,
+read from `_system/state/insights-config.yaml`). The model judgments M1–M5 are
+specified once, in `integrations/claude-code/skills/minder-mem-person-add/SKILL.md`
+→ `## Model specification`. Neither is restated here.
 
-**Dual-apply CLARIFICATION format `tier-promote-auto-profile`:**
+Scan C writes nothing by hand. Every write is a call to
+`python3 _system/scripts/people_core.py` with `--lock lint`; the operations, their
+preconditions and exit codes are in `people_core.py <operation> --help`. The scan
+does not go through the Step 4 confidence-tier table: what is applied on its own
+is fixed by the rule and the policy, and everything else becomes a
+`person-cluster` or `person-consistency` item.
 
-```markdown
-**Applied sub-actions:**
-- profile-file-created: yes (fix-id: lint-{id}-profile-create-{seq})
-- people-md-tier-updated: no (HARD RULE — via `/minder:mem:resolve-clarifications`)
-```
+**C.1 Consistency.** `python3 _system/scripts/people_core.py check --scope all --json`.
+- `decision-not-applied` → autofix `people_core.py apply-pending --lock lint`. The
+  decision is already recorded; applying its edits is deterministic and reversible
+  (ENGINE_DOCTRINE §3.1).
+- `mentions-stale` → autofix `people_core.py recount --lock lint`.
+- `people-backfill-pending` → carried by the A.16 item; no second item here.
+- Every other class → one CLARIFICATION per class, `**Type:** person-consistency`,
+  listing the addresses the check returned.
 
-One CLARIFICATION carries both sub-actions с explicit status. Reader parses sub-action table for exact apply state per component.
+**C.2 Candidate resolution.**
 
-Floor `strong` (threshold deterministically crossed) + LLM high verdict → profile creation tier `reviewed` (file created, validate requested) + tier column update `surfaced` (blocked by HARD RULE).
+A converted base holds thousands of open mentions. The core sorts them; the model
+reads only what the commands below return. Do not read the full `state --json`, the
+buffer or the journal here, and do not walk the clusters one by one. Send the output
+of `scan-plan` and `queue-plan` to a file in a temporary directory outside the base
+and read it from there, in full.
 
-**C.2 Tier demote candidates:**
-- Find persons с current Tier 1 BUT no profile AND mentions dropped < threshold OR no activity в last 60 days
-- `strong` floor (deterministic condition) + LLM verdict → always surfaced tier (never apply tier changes per HARD RULE)
-- CLARIFICATION `tier-demote-candidate`
+1. `python3 _system/scripts/people_core.py link-mechanical --lock lint --by lint` —
+   links the mentions one spelled-out surname settles. It never touches bare names and
+   never rejoins what an `unlink` told apart. Nothing to judge.
+2. `python3 _system/scripts/people_core.py apply-known --lock lint --by lint` — learned
+   aliases, repeated dismissals and, under `attach_context: auto`, the mentions M1 has
+   already called `same`. `skipped` names mentions whose note would not take the
+   answer; they stay open — put them in the run summary.
+3. `python3 _system/scripts/people_core.py scan-plan --json` — all the model has to
+   decide, from one read: `create`, the clusters the automatic-creation rule accepts;
+   `judge`, this run's questions «is this that person?», each with its `mentions` and
+   the `circle` of the person among the people of those notes; `people`, the facts of
+   every person named there. `judge_left` questions wait for the next run, `judged`
+   have an answer on the same data, `open_clusters` is the size of the backlog.
+4. For each entry of `create`:
+   - `create: auto` → M2 → `python3 _system/scripts/people_core.py create --lock lint
+     --candidate … --id … --name … [--role …] [--org …] --origin … --is-sensitive …
+     --context-file PATH --basis rule --by lint`, with the entry's `candidates`.
+     `E_UNDONE` → the owner has taken this creation back: leave the mention open.
+   - `create: journal` → no decision is written; the cluster's item (step 7, `eligible`
+     in the plan) gets `Suggested action: person-create`, whose `Proposal` takes
+     `name` / `role` / `org` from M2's output.
+   - At least one person created → run `scan-plan` once more and take `judge` and
+     `people` from the new output: it now asks about the open mentions of that name.
+5. For each entry of `judge` → M1 between its `mentions` and `people[person]`, against
+   every person of `compatible` → one line of a JSON file: `[{"anchor", "person",
+   "verdict": "same" | "different" | "unknown", "evidence"}]`. M1's
+   `exclude_ids` and flags belong to capture: here `evidence` says it in words. Then
+   one call:
+   `python3 _system/scripts/people_core.py judge --lock lint --by lint --json-file PATH`.
+   - The core applies the policy: `same` is attached under `attach_context: auto` and
+     proposed under `journal`; `different` drops the proposal; `unknown` keeps it for
+     the owner's item. A verdict stands until the mentions or the person change.
+   - `different`, and M1 gives `same` for another person of `compatible` → add a second
+     line for that person.
+   - When the mentions of one entry are plainly two people → `people_core.py unlink
+     --lock lint --candidate … --target … --by lint --role-conflict false --evidence …`
+     and no verdict: the next run asks about each.
+   - One list per run. Do not run `scan-plan` again to get the next portion:
+     `judge_left` is for the next night. A `refused` result is reported, not retried.
+6. Historical clusters go through steps 1–5 exactly as new ones. Which of them reach
+   the queue is the `historical` policy: under `all` every open cluster; under
+   `recurring` only those whose NAME — the family of step 6a, not the single cluster —
+   comes up more than once. After the backfill every historical mention is a cluster
+   of its own, so counting per cluster would hold back even a name the base says
+   ninety-three times. A family held back stays open, enters the set as soon as
+   `/minder:mem:process` gives it a second mention (where the rule above may then
+   create it), and `/minder:mem:person:add` finds it at any time — the owner can add
+   that person without waiting and without changing the key.
+6a. The portion and its order:
 
-**C.3 Orphan bare-name resolution:**
-
-Resolving a bare name to a person-id is an identity change of the `rename`
-kind, so it is atomic across live surfaces and leaves zero residue per the
-Identity Contract (`_system/docs/SYSTEM_CONFIG.md`). The person registry
-declares three live surfaces:
-
-1. **Frontmatter `people:` array entries** matching bare-name pattern (no `-lastname`)
-2. **Frontmatter `tags:` array entries** matching `person/{bare-name}` pattern
-3. **Body inline wikilinks** `[[{bare-name}]]` — these point к non-existent files (broken wikilinks) until fixed
-
-What is C.3's own, and needs judgment, is the resolution itself:
-
-- Grep all three surfaces across entire Minder Memory base
-- LLM semantic resolution: bare name → candidate person-id using SOUL + PEOPLE + recent records
-- If unambiguous (single `{bare}-*` candidate in PEOPLE.md) + LLM high verdict → `reviewed` tier (apply ALL three surfaces + validate via CLARIFICATION)
-- If multiple candidates → surfaced tier `orphan-bare-name-surfaced` с per-file disambiguation
-
-**Apply logic:**
-- For each file containing bare name at any surface:
-  - Frontmatter `people:` → replace bare с full-id
-  - Frontmatter `tags:` person/{bare} → person/{full-id}
-  - Body `[[{bare}]]` → `[[{full-id}]]`
-- Each surface = separate fix-id with qualifier `bare-name-resolve-frontmatter` / `bare-name-resolve-tag` / `bare-name-resolve-wikilink`
-- Residue check per resolved name at the Completion Gate. Non-zero → abort fix (surface) + raise surfaced CLARIFICATION for remaining occurrences.
-
-**CLARIFICATION for reviewed-tier apply:**
-Aggregated per resolved name с explicit sub-surface counts:
-
-```markdown
-**Applied sub-actions:**
-- frontmatter-people: {N} refs (fix-ids {range})
-- frontmatter-tags: {N} refs (fix-ids {range})
-- body-wikilinks: {N} refs (fix-ids {range})
-- total: {T} fixes across {F} files
-```
-
-User validates via `git diff` + `grep "operation:bare-name-resolve" _system/state/log_lint.md`.
-
-**C.4 Mention count drift:**
-- For each person в PEOPLE.md, recount mentions by scanning all notes/records frontmatter `people:` lists
-- If counted != PEOPLE.md `Mentions` column → drift detected
-- If drift direction makes semantic sense (note deletion for decrement) → `strong` floor + LLM high → silent tier auto-fix (update Mentions column)
-- NOTE: this is exception to «never write PEOPLE.md Mentions» — Mentions column is derived data; silent correction of drift is integrity fix, not process territory. BUT: if ambiguous direction, surfaced tier `mention-count-drift-surfaced`
-
-**C.5 People candidates aggregation (weekly — first lint run of UTC week).**
-
-Gate: current UTC weekday = Monday AND no previous `log_lint.md` entry this week fired C.5. Mirrors the F.3 cadence for `principle-candidates`.
-
-Purpose: reduce friction from one-off bare-name mentions. `/minder:mem:process` Step 3.8 routes AMBIGUOUS bare names to `_system/state/people-candidates.jsonl` instead of raising a CLARIFICATION per mention. This sub-scan aggregates the buffer weekly and promotes only recurring / information-rich candidates to the resolution queue.
-
-Pipeline:
-
-1. **Read buffer.** Load all entries from `_system/state/people-candidates.jsonl`. If empty → skip (no CLARIFICATION, no archive).
-
-2. **Aggregate by name.** Group entries by `slugify(name_as_transcribed)` (Cyrillic transliteration + lowercase). For each group, compute:
-   - `mention_count` = number of distinct `(date, note_id)` pairs in group (double-mentions in same transcript collapse — 1-per-file consistent with PEOPLE.md rule)
-   - `first_seen` = earliest `date`; `last_seen` = latest `date`
-   - `sources` = deduplicated list of `source` paths
-   - `notes` = deduplicated list of `note_id`
-   - `role_hints` = deduplicated non-null `role_hint` values
-   - `suggested_ids` = deduplicated non-null `suggested_id` values
-   - `any_high_importance` = logical OR of `high_importance_hint` across group
-   - `age_days` = today - first_seen
-
-3. **Promotion rules (evaluate per group, first match wins).**
-   - **R1 — High importance.** If `any_high_importance` AND no CLARIFICATION was already raised at process-time for this group → promote.
-   - **R2 — Recurrence.** If `mention_count ≥ 2` → promote.
-   - **R3 — Strong context.** If `mention_count == 1` AND (at least one `role_hint` is non-empty AND at least one `related_people` array is non-empty AND `len(quote) ≥ 120` chars) → promote. Rationale: single mention with full role + contextual anchor + substantial quote has enough info for the user to decide without re-reading the transcript.
-   - **R4 — Stale dismiss.** If `mention_count < 2` AND `age_days ≥ 90` → auto-dismiss. Move all entries of this group to `_system/state/lint-context/weekly/{YYYY-WW}-people-candidates-dismissed.jsonl` with an appended `dismissal_reason: "stale-single-mention-90d"` field. Do NOT emit a CLARIFICATION — the archive line is the audit trail.
-   - **R5 — Hold.** Otherwise, leave in buffer for future weeks.
-
-4. **Emit aggregated CLARIFICATION (one per promoted group).**
-
-   ```markdown
-   ### YYYY-MM-DD — people-candidate-promoted: «{name_as_transcribed}» ({mention_count}× mentions, first {first_seen} → last {last_seen})
-
-   **Type:** people-bare-name
-   **Subject:** {name_as_transcribed}
-   **Source:** aggregated from {N} mentions in buffer (see archive path below)
-   **Suggested action:** resolve-bare-name | create-profile | dismiss
-   **Confidence tier:** surfaced
-
-   **Promotion rule:** R{1|2|3}
-
-   **Aggregated quotes:**
-   {for each entry in group, rendered inline:}
-   - {date} — [[{note_id}]] — > «{quote}»
-     - role_hint: {role_hint or —}
-     - related: {related_people joined or —}
-     - suggested_id: {suggested_id or —}
-
-   **Candidates in PEOPLE.md (fuzzy match on name_as_transcribed prefix):** {list or «none»}
-
-   **To resolve:** pick one of:
-     (a) create profile `{id}` in `3_resources/people/` + add PEOPLE.md row + update backlinks in each listed note_id;
-     (b) map to existing `{id}` (add alias) + backfill `people:` frontmatter in each note_id;
-     (c) dismiss (external/one-off) — confirm no profile needed.
-
-   **Archive reference:** `_system/state/lint-context/weekly/{YYYY-WW}-people-candidates-archived.jsonl`
-   ```
-
-   Include `high_importance_hint: true` inline on the CLARIFICATION when R1 fires so the reader knows process flagged it but deferred the full CLARIFICATION to this aggregation.
-
-5. **Archive + verify + clear (atomic).** After ALL promoted CLARIFICATIONS are rendered AND all dismissed entries written:
    ```bash
-   python3 _system/scripts/archive_buffer.py \
-     --buffer _system/state/people-candidates.jsonl \
-     --archive-dir _system/state/lint-context/weekly
+   python3 _system/scripts/people_core.py queue-plan --json
    ```
-   The script derives the archive name from the buffer's filename stem
-   (`people-candidates.jsonl` → `{YYYY-WW}-people-candidates-archived.jsonl`),
-   so the same helper serves C.5 and F.3. **R5 (held) entries** must be
-   preserved — re-write them back to the buffer after archive (the hold-subset
-   write is the final step; the script clears the buffer, it does not
-   re-populate it).
 
-6. **Exit code 2 from archive → `lint-archive-failure` CLARIFICATION** with stderr message; buffer is NOT cleared so data persists for next week's retry.
+   It returns `{"render": [anchors], "open_items": N, "waiting_families": M,
+   "held_back_families": H, "rewrite": [anchors], "clusters": […], "people": …,
+   "policy": {…}}`. `render` is the set from step 6, ordered by the
+   mentions of the name family (descending), then by the date of the last mention
+   (descending), then by carrying a surname, and cut so that the unresolved
+   `person-cluster` items already in `## Open Items` plus the new ones do not exceed
+   `queue_open_max`. A **name family** is the clusters sharing a first name as the
+   owner reads it; a surname does not split one. It is a unit of counting and pace
+   only — never «one person»: `create` and `attach` are decided per cluster. **One
+   open item per family:** the next question about that name appears only once the
+   previous one is answered, and the item goes to the cluster carrying a surname, on
+   a tie to the one with more mentions. Clusters with the mechanical marks of
+   thinness — a name met once and never with a surname (judged per family), no quote
+   at all, a `name_display` longer than three words — go last; the mark never drops a
+   cluster, the owner is asked about everyone. An item that is already open is
+   rewritten outside the threshold: a rewrite is not a new item — `rewrite` names the
+   items whose `Candidates`, `Prior answer` or `Mentions` changed.
 
-**Invariants:**
-- Never silent-delete a candidate. Dismissals go to the weekly dismissed archive with explicit `dismissal_reason`.
-- Buffer line count before run == Promoted + Dismissed + Held + Archive-failed (conservation law; checked at Completion Gate).
-- `mention_count` aggregation is deterministic (unique `(date, note_id)` pairs) — same buffer produces same promotions across re-runs, idempotent if buffer unchanged.
-- Fuzzy-match на Cyrillic-variants (e.g. «Антон» ≠ «Антоша» ≠ «Антоха» but same person) is OUT OF SCOPE for this version — each variant is its own group. If the user resolves a group and knows it's an alias of another, they record the alias manually in PEOPLE.md and the next week's R4 cleanup handles stale variants.
+   `clusters` holds, for `render` and `rewrite`, what the texts are written from:
+   `mentions`, `proposal` with `proposal_evidence`, `prior`, `eligible`, the
+   `compatible` people (their facts are in `people`).
+6b. **M3, only here.** A new item may carry `near`: at most three clusters of the same
+   name with something else in common. Where M3 says one of them is the same person →
+   `people_core.py link --lock lint --candidate {anchor} --target {near anchor} --by lint
+   --role-conflict {true|false} --evidence …`. `E_UNDONE` → the owner told them apart:
+   leave it. After any link run `queue-plan` once more and write the texts from it.
+7. For the anchors of `render` and `rewrite`, and for an open item whose proposal step 5
+   changed, the model writes the M5 texts into a JSON file — `{"date": "YYYY-MM-DD", "run_id": "…", "items":
+   {"{anchor}": {"suggested_action", "proposal", "evidence": [], "competitors": [],
+   "context", "dismiss_reason"}}}`, where `dismiss_reason` (`one_off` | `not_person`)
+   is carried only by a `person-dismiss` item — and runs `people_core.py render-queue --lock lint --texts-file PATH`.
+   The core owns the item shape, its place in this run's `## lint {date} {run-id}`
+   group, the in-place rewrite and the archiving of decided clusters.
+   `E_TEXTS_MISSING` names the anchors still without texts: write them and rerun.
+   `E_NOT_PLANNED` names an anchor outside this run's portion: drop it — its turn
+   comes when the queue has room.
+8. A historical occurrence and a file from its `files` holding an unmarked
+   `name_pattern` match whose form already signs a link to another person, with the
+   candidate id neither in a marker nor in that file's `people_pending`
+   (`check` class `legacy-ambiguous-span`) → M4 →
+   `people_core.py place-markers --lock lint --json-file PATH`. Markers are placed for
+   `this`; `people_pending` is added whatever the verdict.
+
+**What the step reports.** Into the run summary and `log_lint.md`: linked, attached,
+created; judged `same` / `different` / `unknown`, and `judge_left` as «N mentions wait
+for the next night» whenever it is not zero; rendered N, open in the queue K, waiting
+their turn M. Under `historical: recurring` the same line says how
+many clusters are held back as one-off mentions and what brings them back — a second
+mention of that person. When the policy is the default because there was nobody to ask
+(`--people-backfill` below), the line says that too.
+
+Every decision is written by the call that makes it, so an interrupted run resumes from
+the journal state.
 
 ### Scan D — Note Lifecycle
 
@@ -1848,8 +1880,7 @@ For each `- [ ]` bullet under `## Stale`:
 #### G.4 — Queue-based archival (Form C): missing required field
 
 Targets:
-- `_system/state/CLARIFICATIONS.md` `## Resolved Items` — for entries whose `Resolution-action` ∈ archival-effect set (`dismiss`, `dismiss-duplicate`, `archive-hub`, `close-thread`, `demote-tier`, `merge-notes`, `pursue-or-close` with `choice: close`) AND `Resolution-date` ≥ adoption date — every entry MUST have a non-empty `**Rationale:**` line.
-- `_system/state/lint-context/weekly/{YYYY-WW}-people-candidates-dismissed.jsonl` — every line MUST have a non-empty `dismissal_reason` field (already enforced by R4 writer; G.4 is the audit).
+- `_system/state/CLARIFICATIONS.md` `## Resolved Items` — for entries whose `Resolution-action` ∈ archival-effect set (`dismiss`, `dismiss-duplicate`, `archive-hub`, `close-thread`, `merge-notes`, `pursue-or-close` with `choice: close`) AND `Resolution-date` ≥ adoption date — every entry MUST have a non-empty `**Rationale:**` line.
 - `_system/state/OPEN_THREADS.md` `## Resolved` section — every entry MUST have a non-empty `**Resolution:**` (or `resolution_text`) line for entries with `Resolved-date` ≥ adoption date.
 
 Empty / missing required field → emit `archive-reason-missing` CLARIFICATION with the source file + entry identifier.
@@ -1983,18 +2014,21 @@ Positives − Negatives → verdict:
 
 Regardless of tier routing:
 - Thread closure (move OPEN_THREADS Active → Resolved + hub coordination) → NEVER apply, max tier `surfaced`
-- Tier change в PEOPLE.md Tier column (promote OR demote) → NEVER apply, max tier `surfaced`
 - SOUL.md edits → NEVER apply
-- Record/note body edits вне dedup-merge → NEVER
-- PEOPLE.md Mentions column increment (non-drift-correction) → NEVER
+- Record/note body edits вне dedup-merge → NEVER, **except the people markers of Scan C** (below)
+- PEOPLE.md `Mentions` / `Last` written other than by `people_core.py recount` → NEVER
 
-**Profile generation** (C.1) — max tier capped at `reviewed` (creates new file, always validate first iteration).
+**People** (Scan C) — never routed through this table: registry rows, profiles, people decisions **and the markers in record bodies** are written only by `people_core.py`, under the rule and policy in `_system/docs/SYSTEM_CONFIG.md` → `## People Lifecycle`. You never write them yourself, and the two rules above do not forbid them: a `<!--cand:…-->` marker is not an audit trail of a fix — it is which mention the base is talking about, and the body edit that places it is the lifecycle's own, planned and recorded as a decision in `people-resolutions.jsonl`. Step 8 of C.2 runs `people_core.py place-markers`; that is the whole of the exception.
 
 ### Conflict handling (same file, multiple ops)
 
 Sequential mutation — each op re-reads target file immediately before write (catches earlier mutations). All auto-fix ops idempotent (check-before-apply) → re-reads safe.
 
 ### No inline markers в target files
+
+Scope: **markers about a fix**. The people markers of Scan C are a different
+thing — see the People line above — and are placed by `people_core.py`, never by
+this skill.
 
 **`log_lint.md` = single source of truth** для all fix audit trail. NO HTML-comment markers inserted в target notes. Rationale:
 - Notes остаются clean для reading/reference use — not polluted debug info
@@ -2024,13 +2058,13 @@ Components:
 - `YYYYMMDD` — UTC date of lint run start (no dashes)
 - `run-seq` — 3-digit counter per day (`001`, `002`, ...)
 - `p{PID}` — **only when `--force` flag active** — OS process ID prevents collision between parallel `--force` runs bypassing lock
-- `operation-qualifier` — **mandatory** — operation class identifier (kebab-case). Examples: `scan-a`, `scan-b`, `scan-c`, `scan-d-trail`, `dedup`, `dedup-backlink-redirect`, `bare-name-resolve-frontmatter`, `bare-name-resolve-tag`, `bare-name-resolve-wikilink`
+- `operation-qualifier` — **mandatory** — operation class identifier (kebab-case). Examples: `scan-a`, `scan-b`, `scan-c`, `scan-d-trail`, `dedup`, `dedup-backlink-redirect`, `people-apply-pending`, `people-recount`
 - `op-seq` — sequential counter per qualifier within run
 
 Examples:
 - `lint-20260420-001-evidence-trail-42` — 42nd Evidence Trail backfill в run 001 on 2026-04-20 (normal)
 - `lint-20260420-001-dedup-1` — 1st dedup merge (normal)
-- `lint-20260420-001-bare-name-resolve-wikilink-3` — 3rd body-wikilink substitution (normal)
+- `lint-20260420-001-people-recount-1` — 1st people `recount` autofix (normal)
 - `lint-20260420-002-p54321-scan-a-7` — Scan A fix #7 in `--force` run (PID 54321)
 
 **Qualifier обязателен** — enables greppable operation-level analysis directly в `log_lint.md` без lookup tables.
@@ -2172,7 +2206,7 @@ ELSE omit banner.}
 ## Structured activity roll-up
 - Batches: {N} | Records: {N} | Notes: {N} | Tasks added: {N} / closed: {M} / stale: {K}
 - Threads: opened {N}, closed {M}, carried-over {K} → current {total}
-- People: new profiles {N}, tier changes (promote/demote) {breakdown}
+- People: new people {N}
 - Hubs: active {N}, new {M}, top-growing {id}
 
 ## Narrative highlights
@@ -2186,7 +2220,7 @@ ELSE omit banner.}
 
 ## People focus
 - **Top 10 mentioned:** {ids + counts}
-- **New additions:** {ids}
+- **New people:** {ids}
 - **Relationship-density shifts:** {notable jumps}
 
 ## Content pipeline
@@ -2209,7 +2243,7 @@ LLM prompt inputs:
 - 30 daily summaries from generated month
 - Resolved threads during month
 - Decisions extracted
-- People dynamics (new profiles, tier changes)
+- People dynamics (new people)
 
 LLM rubric:
 1. Which Focus items received meaningful activity?
@@ -2471,7 +2505,7 @@ Write to stdout:
 - [x] log_lint.md entry written
 - [x] Lint Context Store updated
 - [x] No writes to forbidden territories (HARD RULES invariant)
-- [x] **Bare-name three-surface consistency** — for each resolved bare-name, grep frontmatter/tags/body wikilinks → 0 residual bare references
+- [x] **People consistency** — `people_core.py check --scope all --json` after Scan C → every class is autofixed (`decision-not-applied`, `mentions-stale`) or carried by an item (`person-consistency`, `people-backfill-pending`)
 - [x] **Identity autofix residue** — for each identifier A.8 autofixed, re-run `identity_audit.py --report --json` → 0 live findings on the surfaces that were written
 - [x] **Dedup backlink invariant** — for each deleted secondary, grep `[[{deleted-id}]]` in non-audit files → 0 results
 - [x] **Suppression via Resolved Items** — no surfaced CLARIFICATION raised для subject matching resolved suppression entry within active window
@@ -2519,11 +2553,9 @@ The skill clusters items by theme, reminds context + verbatim quotes inline, and
 - `applied-pending` — structured resolved item с `Applied: no` older than 2 weeks
 
 **People lifecycle:**
-- `tier-promote-auto-profile` — crossed Tier 1, profile auto-generated (reviewed)
-- `tier-demote-candidate` — below threshold + no profile + no activity (surfaced only)
-- `orphan-bare-name-surfaced` — bare name unresolved, multiple profile candidates (surfaced)
-- `orphan-bare-name-resolved` — unambiguous bare name auto-substituted (reviewed — apply + validate batch via git diff + log_lint.md grep)
-- `mention-count-drift-surfaced` — recount conflicts, source of truth unclear
+- `person-cluster` — an open cluster of person candidates no measured rule decided; one item per probable person, written and rewritten in place by `people_core.py render-queue` (C.2)
+- `person-consistency` — a `people_core.py check` class that is not autofixed; one item per class, listing the addresses (C.1)
+- `people-backfill-pending` — the people backfill is not done; one item with what is left per stage (A.16)
 
 **Note lifecycle:**
 - `dedup-reviewed` — merge applied, validate unique content extraction
@@ -2592,7 +2624,7 @@ construction in `/minder:mem:process` §4.7 and `/minder:mem:maintain` Step 4 hu
 linkage — no separate manifest fix-ids needed.)
 
 **Anomalies (malformed handling):**
-- `lint-malformed-frontmatter` / `hub-dangling-reference` / `person-unknown-in-frontmatter` / `log-malformed-entry` / `lint-context-daily-unreadable` / `lint-scan-exceeded-soft-timeout-surfaced`
+- `lint-malformed-frontmatter` / `hub-dangling-reference` / `log-malformed-entry` / `lint-context-daily-unreadable` / `lint-scan-exceeded-soft-timeout-surfaced`
 
 Parsable fields are a stable contract (per `_system/docs/SYSTEM_CONFIG.md` CLARIFICATIONS format). Forward-compat: new codes append-only.
 
@@ -2616,7 +2648,7 @@ Parsable fields are a stable contract (per `_system/docs/SYSTEM_CONFIG.md` CLARI
 
 Check during adversarial audit:
 
-1. **HARD RULES (never auto-apply):** thread closure, PEOPLE.md Tier column, SOUL.md, record/note body вне dedup-merge, PEOPLE.md Mentions non-drift, TASKS.md/CALENDAR.md/BATCH_LOG.md/batches/ writes
+1. **HARD RULES (never auto-apply):** thread closure, SOUL.md, record/note body вне dedup-merge, PEOPLE.md Mentions/Last other than `recount`, TASKS.md/CALENDAR.md/BATCH_LOG.md/batches/ writes
 2. **Confidence tier routing:** silent requires strong+high, noted requires strong+confident (or strong+high with concern), without rule-floor max tier `surfaced`
 3. **CLARIFICATIONS:** all items MUST have `**Context:**` field; parsable fields stable (canonical Resolution-action vocabulary); Resolved items structured format с `Applied` field
 4. **Idempotency:** second run on unchanged state → only a new daily summary diff если new UTC day, else zero state changes
@@ -2632,7 +2664,7 @@ Check during adversarial audit:
 14. **CLARIFICATIONS single format:** `## Open Items` + `## Resolved Items` only
 15. **SOUL advice cadence:** only immediately previous month raised; deep backfill skips; SOUL never auto-edited
 16. **Suppression via Resolved Items:** no surfaced CLARIFICATION raised для subject matching resolved suppression entry within active window
-17. **Bare-name three-surface consistency:** per resolved bare-name, grep frontmatter/tags/wikilinks → 0 residual bare references
+17. **People consistency:** after Scan C, every `people_core.py check` class is autofixed or carried by an item; people state is written only by `people_core.py`
 18. **Dedup backlink integrity:** post-merge grep `[[{deleted-id}]]` in non-audit files → 0 results
 19. **Identity autofix residue:** per autofixed identifier, re-audit → 0 live findings on the written surfaces
 
@@ -2642,7 +2674,7 @@ Check during adversarial audit:
 
 Lint consumes artifacts produced by other skills:
 - `_system/docs/batch-format.md` — batch output contract
-- `/minder:mem:process` inline Mentions increment in PEOPLE.md
+- `/minder:mem:process` people occurrences (`_system/state/people-candidates.jsonl`), candidate markers and `people_pending:`
 - `/minder:mem:maintain` threads + hub linkage
 
 Forward-compatible: Resolved structured format + canonical `Resolution-action` vocabulary + confidence tier enum — all append-only evolution. New reason codes append-only. Downstream `/minder:mem:resolve-clarifications` consumer reads structured Resolved Items directly.

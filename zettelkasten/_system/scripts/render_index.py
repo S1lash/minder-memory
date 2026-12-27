@@ -11,7 +11,12 @@ Sources (every active knowledge / synthesis / values entry, one line each):
 
     1_projects/**/*.md            — Projects facet (excl. README, PROJECTS.md)
     2_areas/**/*.md               — Areas facet (excl. README)
-    3_resources/**/*.md           — Resources facet (excl. README, PEOPLE.md)
+    3_resources/**/*.md           — Resources facet (excl. README, PEOPLE.md).
+                                    People profiles ARE listed: a profile is a
+                                    knowledge card the owner reads and writes in
+                                    («Контекст», «Мои наблюдения»), while
+                                    PEOPLE.md is a roster of ids and counts, so
+                                    the registry is not this catalog's twin.
     4_archive/**/*.md             — Archive (rendered with `[archived]` marker)
     0_constitution/{axiom,principle,rule}/**/*.md
                                   — Constitution (rendered with `tier N`)

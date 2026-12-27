@@ -106,7 +106,9 @@ The skill is the actual orchestrator from here. It will:
 - Run pre-flight checks (transcripts present? profile present? install
   sane?) and ask you what to do for any missing inputs.
 - Scan your raw corpus in chunks via parallel subagents — extracting
-  people, projects, hub candidates, principle candidates, open threads.
+  projects, hub candidates, principle candidates, open threads. People
+  from your profile's «People who matter» table become candidates you
+  confirm on the first `/minder:mem:lint`.
 - Seed `SOUL.md`, `PEOPLE.md`, `PROJECTS.md`, `OPEN_THREADS.md`,
   `CURRENT_CONTEXT.md`, `INDEX.md` (surface catalog of knowledge +
   archive + constitution + hubs), and the principle-candidates buffer.
@@ -283,9 +285,9 @@ Full design — `docs/scheduling.md`.
 
 ## 10. (Optional) Tune how the assistant talks to you
 
-After install the assistant already answers you **conclusion-first, no fluff,
-and stays critical** by default — the shipped *communication baseline*. And it
-already works *for you* rather than refereeing between you and the world — the
+After install the assistant answers direct questions up front, follows the
+sequence when you ask for a story or walkthrough, and stays critical. That is
+the shipped *communication baseline*. It also works *for you* — the
 shipped *advisory baseline*: it treats a claim from someone with a stake in the
 outcome as a claim rather than a fact, builds the decision criteria from your
 situation before adopting anyone else's list, and checks your own criteria

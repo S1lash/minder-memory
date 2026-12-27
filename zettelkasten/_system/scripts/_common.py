@@ -5,6 +5,7 @@ Deterministic, no LLM. PyYAML is the single external dependency.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
@@ -682,23 +683,26 @@ def parse_extensions_table(
 REGISTRY_CATEGORIES: tuple[str, ...] = ("project", "trajectory", "consolidated")
 
 # The people registry's own categories. `person` is a live row — including a
-# row whose tier dropped to stale, because a tier drop is archival and leaves
-# the identifier valid. `consolidated` is the retired half, and is named after
+# row in the archival section (`## Stale People`), because archival leaves the
+# identifier valid. `consolidated` is the retired half, and is named after
 # the project registry's retired category on purpose: every consumer asks the
 # same question of both registries and must not need a per-registry branch to
 # ask it.
 PEOPLE_REGISTRY_CATEGORIES: tuple[str, ...] = ("person", "consolidated")
 
-# The four kinds of identity change (SYSTEM_CONFIG → Identity Contract). Only
-# three of them ever reach a retirement row — see `RETIREMENT_KINDS` — because
+# The kinds of identity change (SYSTEM_CONFIG → Identity Contract). Every kind
+# but `reclassify` reaches a retirement row — see `RETIREMENT_KINDS` — because
 # a `reclassify` leaves the identity valid and is stated by which section of
-# the registry it lives in, not by a row recording its end.
+# the registry it lives in, not by a row recording its end. `forget` removes a
+# person on the owner's request: like `void` it has no successor, and unlike
+# `void` its references are not frozen — they are removed, and the audit
+# counts every one left.
 #
 # `IDENTITY_KIND_UNKNOWN` is what a retirement row whose kind could not be read
 # yields. It is a report, never a guess: a row that does not say what happened
 # to it is work for the owner, not an inference for the scanner.
 IDENTITY_KINDS: tuple[str, ...] = (
-    "merge", "rename", "split", "reclassify", "void",
+    "merge", "rename", "split", "reclassify", "void", "forget",
 )
 IDENTITY_KIND_UNKNOWN = "unknown"
 
@@ -711,6 +715,7 @@ SUCCESSOR_ARITY: dict[str, tuple[int, int | None]] = {
     "rename": (1, 1),
     "split": (2, None),
     "void": (0, 0),
+    "forget": (0, 0),
 }
 
 # A registry identifier: lowercase slug, hyphen/underscore allowed, starting
@@ -896,14 +901,140 @@ _COL_REASON: frozenset[str] = frozenset({"reason", "status", "note", "notes"})
 # a reclassified identity stays valid and lives in a different section of its
 # registry, and that section is the statement — there is nothing retired to
 # record, so a retirement row never declares one.
-RETIREMENT_KINDS: tuple[str, ...] = ("merge", "rename", "split", "void")
+RETIREMENT_KINDS: tuple[str, ...] = ("merge", "rename", "split", "void", "forget")
+
+
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
+
+
+def fenced_lines(lines: list[str]) -> list[bool]:
+    """Per line, whether it belongs to a fenced code block, fence lines included.
+    A block opened by three or more backticks closes only on a line of backticks
+    at least as long; the same for tildes. A heading or a table inside a fence
+    is an example, never a section of the file."""
+    flags: list[bool] = []
+    fence: tuple[str, int] | None = None
+    for line in lines:
+        if fence is None:
+            m = _FENCE_OPEN_RE.match(line)
+            if m:
+                fence = (m.group(1)[0], len(m.group(1)))
+            flags.append(m is not None)
+            continue
+        flags.append(True)
+        m = _FENCE_CLOSE_RE.match(line)
+        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
+            fence = None
+    return flags
+
+
+TABLE_PIPE_RE = re.compile(r"(?<!\\)\|")
+
+
+def table_cells(line: str) -> list[str]:
+    """Cells of a markdown table row, split on unescaped pipes; an escaped pipe
+    stays part of its cell."""
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|") and not body.endswith("\\|"):
+        body = body[:-1]
+    return [c.strip() for c in TABLE_PIPE_RE.split(body)]
 
 
 def _table_cells(line: str) -> list[str] | None:
-    stripped = line.strip()
-    if not stripped.startswith("|"):
-        return None
-    return [c.strip() for c in stripped.strip("|").split("|")]
+    return table_cells(line) if line.strip().startswith("|") else None
+
+
+@dataclass(frozen=True)
+class MarkdownTable:
+    """One table of a registry file, as the lines it occupies.
+
+    `heading` is the nearest heading line above the table outside fenced blocks
+    (verbatim, `#`s included), or None above the first heading. `headers` are
+    the header row's cells, or None for a table whose first line is already a
+    row. `row_indexes` are the data rows; `end` is one past the table's last
+    line, which is where a new row goes."""
+
+    heading: str | None
+    header_index: int
+    headers: tuple[str, ...] | None
+    row_indexes: tuple[int, ...]
+    end: int
+    separator_index: int | None = None
+
+
+# A section starts at a `#` or `##` heading; a deeper heading stays inside it.
+_SECTION_HEADING_RE = re.compile(r"^\s*#{1,2}(?!#)")
+
+
+def registry_tables(lines: list[str]) -> list[MarkdownTable]:
+    """The table of every section of a registry file — the one reader both
+    registries, the identity audit and the people core read rows through.
+
+    A section runs from a `#`/`##` heading outside fenced blocks to the next
+    one, and its table is every pipe line in it, however the owner's data has
+    torn it apart: blank lines, a `---`, prose between the pieces. A pipe line
+    directly followed by a separator row is a header, never a row; the first
+    such line is the table's header. A section with no separator reads its
+    first line as a row when it starts with an identifier, as a header when it
+    does not. Fenced blocks are skipped: a template table inside one declares
+    nothing."""
+    fenced = fenced_lines(lines)
+    tables: list[MarkdownTable] = []
+    heading: str | None = None
+    pipes: list[int] = []
+
+    def flush() -> None:
+        if not pipes:
+            return
+        separators = {k for k in pipes if _is_separator_row(table_cells(lines[k]))}
+        header_lines = {k for k in pipes if k + 1 in separators}
+        header_index: int | None = min(header_lines) if header_lines else None
+        rows = [k for k in pipes if k not in separators and k not in header_lines]
+        if header_index is None:
+            first = table_cells(lines[rows[0]]) if rows else []
+            if rows and not REGISTRY_ID_RE.match(first[0].strip("*_` ").strip()):
+                header_index, rows = rows[0], rows[1:]
+        headers = tuple(table_cells(lines[header_index])) if header_index is not None else None
+        separator = header_index + 1 if header_index is not None and header_index + 1 in separators else None
+        start = header_index if header_index is not None else (rows[0] if rows else pipes[0])
+        end = max([start + 1] + ([separator + 1] if separator is not None else []) + [k + 1 for k in rows])
+        tables.append(MarkdownTable(heading, start, headers, tuple(rows), end, separator))
+        pipes.clear()
+
+    for i, line in enumerate(lines):
+        if fenced[i]:
+            continue
+        if _SECTION_HEADING_RE.match(line):
+            flush()
+            heading = line
+            continue
+        if line.strip().startswith("|"):
+            pipes.append(i)
+    flush()
+    return tables
+
+
+def compact_registry_table(lines: list[str], table: MarkdownTable) -> MarkdownTable:
+    """Rewrite `table` in `lines` as one continuous table — header, separator,
+    every row in order — and return it as it now stands. Whatever tore the
+    table apart (blank lines, a `---`, prose between its pieces) is removed;
+    the section's text before the table and after its last row stays. Every
+    writer of a registry table writes through this."""
+    block: list[str] = []
+    if table.headers is not None:
+        block.append(lines[table.header_index])
+        if table.separator_index is not None:
+            block.append(lines[table.separator_index])
+    first_row = table.header_index + len(block)
+    block.extend(lines[k] for k in table.row_indexes)
+    lines[table.header_index:table.end] = block
+    rows = tuple(range(first_row, table.header_index + len(block)))
+    separator = table.header_index + 1 if table.separator_index is not None else None
+    return MarkdownTable(table.heading, table.header_index, table.headers, rows,
+                         table.header_index + len(block), separator)
 
 
 def _is_separator_row(cells: list[str]) -> bool:
@@ -994,38 +1125,25 @@ def registry_rows(
     except (OSError, UnicodeDecodeError):
         return out
 
-    category = default_category
-    section_header = ""
-    headers_seen = False
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if line.lstrip().startswith("#"):
+    lines = text.splitlines()
+    for table in registry_tables(lines):
+        if table.heading is None:
+            category, section_header = default_category, ""
+        else:
             # An unrecognised section is carried through rather than dropped:
             # the rows under it are exactly what a renamed heading makes
             # disappear, and a caller cannot report what it cannot see.
-            category = section_category(line)
-            section_header = line.lstrip("# ").strip()
-            headers_seen = False
+            category = section_category(table.heading)
+            section_header = table.heading.lstrip("# ").strip()
+        if category is None:
             continue
-        cells = _table_cells(line)
-        if cells is None:
-            headers_seen = False
-            continue
-        if category is None or not cells or _is_separator_row(cells):
-            continue
-        candidate = cells[0].strip("*_` ").strip()
-        if REGISTRY_ID_RE.match(candidate):
-            out.append(RegistryRow(
-                candidate, candidate, category, lineno, section_header,
-            ))
-            continue
-        if not headers_seen:
-            headers_seen = True  # the table's header row
-            continue
-        if _PLACEHOLDER_CELL_RE.match(candidate):
-            continue
-        out.append(RegistryRow(
-            candidate, None, category, lineno, section_header,
-        ))
+        for index in table.row_indexes:
+            cells = table_cells(lines[index])
+            candidate = cells[0].strip("*_` ").strip() if cells else ""
+            if REGISTRY_ID_RE.match(candidate):
+                out.append(RegistryRow(candidate, candidate, category, index + 1, section_header))
+            elif not _PLACEHOLDER_CELL_RE.match(candidate):
+                out.append(RegistryRow(candidate, None, category, index + 1, section_header))
     return out
 
 
@@ -1051,64 +1169,54 @@ def parse_project_registry(root: Path) -> dict[str, RegistryEntry]:
     except (OSError, UnicodeDecodeError):
         return out
 
-    category = "project"  # rows before the first section header default here
-    skip = False
-    headers: list[str] | None = None
-    for line in text.splitlines():
-        if line.lstrip().startswith("#"):
-            cat = registry_section_category(line)
+    lines = text.splitlines()
+    for table in registry_tables(lines):
+        if table.heading is None:
+            category = "project"  # rows before the first section header default here
+        else:
+            category = registry_section_category(table.heading)
             # An unrecognised heading registers nothing. Rows under it are not
             # projects, not retirements, not anything — the section is reported
             # by the identity scan instead of being classified by default.
-            skip = cat is None or cat == REGISTRY_SECTION_UNKNOWN
-            headers = None
-            if not skip:
-                category = cat
-            continue
-        if skip:
-            continue
-        cells = _table_cells(line)
-        if cells is None:
-            headers = None
-            continue
-        if not cells or _is_separator_row(cells):
-            continue
-        # strip wrapping markdown emphasis from placeholder cells, e.g.
-        # `_(empty)_` → `(empty)` — still rejected by the slug regex.
-        candidate = cells[0].strip("*_` ").strip()
-        if not REGISTRY_ID_RE.match(candidate):
-            if headers is None:
-                headers = [c.lower() for c in cells]
-            continue
-        row = dict(zip(headers, cells)) if headers else {}
-        successor = None
-        successors: tuple[str, ...] = ()
-        kind = None
-        kind_declared = False
-        status = cells[1] if len(cells) > 1 else ""
-        if category == "consolidated":
-            # Kind is read only where the registry declares it. This registry
-            # has no prose convention for it, and inferring one would put a
-            # guess where the reader expects a statement. It is read first
-            # because it decides whether the successor cell is read as one
-            # identifier or as several.
-            kind = _declared_kind(row)
-            kind_declared = kind is not None
-            # Declared column first; the last cell is the fallback for the
-            # older shape, where the successor is simply the final column.
-            declared = _row_value(row, _COL_SUCCESSOR)
-            if declared is None and len(cells) > 1:
-                declared = cells[-1]
-            successor, successors = _successors_for_kind(declared, kind)
-        out[candidate] = RegistryEntry(
-            entity_id=candidate,
-            category=category,
-            successor=successor,
-            status=status,
-            kind=kind,
-            successors=successors,
-            kind_declared=kind_declared,
-        )
+            if category is None or category == REGISTRY_SECTION_UNKNOWN:
+                continue
+        headers = [h.lower() for h in table.headers] if table.headers else None
+        for index in table.row_indexes:
+            cells = table_cells(lines[index])
+            # strip wrapping markdown emphasis from placeholder cells, e.g.
+            # `_(empty)_` → `(empty)` — still rejected by the slug regex.
+            candidate = cells[0].strip("*_` ").strip()
+            if not REGISTRY_ID_RE.match(candidate):
+                continue
+            row = dict(zip(headers, cells)) if headers else {}
+            successor = None
+            successors: tuple[str, ...] = ()
+            kind = None
+            kind_declared = False
+            status = cells[1] if len(cells) > 1 else ""
+            if category == "consolidated":
+                # Kind is read only where the registry declares it. This registry
+                # has no prose convention for it, and inferring one would put a
+                # guess where the reader expects a statement. It is read first
+                # because it decides whether the successor cell is read as one
+                # identifier or as several.
+                kind = _declared_kind(row)
+                kind_declared = kind is not None
+                # Declared column first; the last cell is the fallback for the
+                # older shape, where the successor is simply the final column.
+                declared = _row_value(row, _COL_SUCCESSOR)
+                if declared is None and len(cells) > 1:
+                    declared = cells[-1]
+                successor, successors = _successors_for_kind(declared, kind)
+            out[candidate] = RegistryEntry(
+                entity_id=candidate,
+                category=category,
+                successor=successor,
+                status=status,
+                kind=kind,
+                successors=successors,
+                kind_declared=kind_declared,
+            )
     return out
 
 
@@ -1246,34 +1354,27 @@ def parse_people_registry(root: Path) -> dict[str, RegistryEntry]:
     live: dict[str, RegistryEntry] = {}
     retired_rows: list[tuple[str, dict[str, str], str]] = []
 
-    category: str | None = None
-    headers: list[str] | None = None
-    for line in text.splitlines():
-        if line.lstrip().startswith("#"):
-            category = people_registry_section_category(line)
-            headers = None
+    lines = text.splitlines()
+    for table in registry_tables(lines):
+        category = people_registry_section_category(table.heading) if table.heading else None
+        if category is None:
             continue
-        cells = _table_cells(line)
-        if cells is None:
-            headers = None
-            continue
-        if category is None or _is_separator_row(cells):
-            continue
-        candidate = cells[0].strip("*_` ").strip()
-        if not REGISTRY_ID_RE.match(candidate):
-            if headers is None:
-                headers = [c.lower() for c in cells]
-            continue
-        row = dict(zip(headers, cells)) if headers else {}
-        if category == "consolidated":
-            retired_rows.append((candidate, row, line))
-            continue
-        live[candidate] = RegistryEntry(
-            entity_id=candidate,
-            category="person",
-            successor=None,
-            status=(_row_value(row, _COL_REASON) or ""),
-        )
+        headers = [h.lower() for h in table.headers] if table.headers else None
+        for index in table.row_indexes:
+            cells = table_cells(lines[index])
+            candidate = cells[0].strip("*_` ").strip()
+            if not REGISTRY_ID_RE.match(candidate):
+                continue
+            row = dict(zip(headers, cells)) if headers else {}
+            if category == "consolidated":
+                retired_rows.append((candidate, row, lines[index]))
+                continue
+            live[candidate] = RegistryEntry(
+                entity_id=candidate,
+                category="person",
+                successor=None,
+                status=(_row_value(row, _COL_REASON) or ""),
+            )
 
     out.update(live)
     live_ids = set(live)
@@ -1330,25 +1431,50 @@ _SOUL_NAME_RE = re.compile(r"^\s*[-*]\s*\*\*Name:\*\*\s*(.+?)\s*$", re.MULTILINE
 _OWNER_SECTION_RE = re.compile(r"^#{1,6}\s*owner\b", re.IGNORECASE)
 
 
-def transliterate_identifier(name: str) -> str | None:
-    """A display name reduced to the registry's identifier form.
+_SLUG_DISALLOWED_RE = re.compile(r"[^a-z0-9]+")
+_SLUG_FALLBACK_HASH_LEN = 6
 
-    Same shape the people registry's own ID rules describe: transliterated,
-    lowercase, hyphen-joined. Returns None when nothing survives — an empty
-    identifier is not an identity.
+
+def fold_identity_text(text: str | None) -> str:
+    """Lowercase, Cyrillic transliterated, combining marks dropped — the first
+    three steps of `identity_slug`. Spaces and hyphens stay, so people-name
+    comparison and identifier building fold a name the same way."""
+    lowered = (text or "").lower()
+    translit = "".join(_CYRILLIC_TRANSLIT.get(ch, ch) for ch in lowered)
+    decomposed = unicodedata.normalize("NFKD", translit)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def identity_slug(name: str | None, max_len: int | None = None,
+                  fallback: bool = False) -> str | None:
+    """The one normaliser from a written name to an identifier segment.
+
+    Lowercase, Cyrillic transliterated, combining marks dropped, every other
+    character a single hyphen. `max_len` truncates back to the last whole word.
+    When nothing survives, `fallback=True` returns `u` plus a short hash of the
+    NFC-normalised input — a stable segment for a name no transliteration
+    covers — and `fallback=False` returns None, because an empty identifier is
+    not an identity. People ids and candidate ids both go through here.
     """
-    if not name:
+    source = name or ""
+    slug = _SLUG_DISALLOWED_RE.sub("-", fold_identity_text(source)).strip("-")
+    if max_len is not None and len(slug) > max_len:
+        slug = slug[:max_len]
+        if "-" in slug:
+            slug = slug[: slug.rindex("-")]
+        slug = slug.strip("-")
+    if slug:
+        return slug
+    if not fallback:
         return None
-    out_chars: list[str] = []
-    for ch in name.strip().lower():
-        if ch in _CYRILLIC_TRANSLIT:
-            out_chars.append(_CYRILLIC_TRANSLIT[ch])
-        elif ch.isalnum() and ch.isascii():
-            out_chars.append(ch)
-        else:
-            out_chars.append(" ")
-    slug = "-".join("".join(out_chars).split())
-    return slug or None
+    digest = hashlib.sha1(unicodedata.normalize("NFC", source).encode("utf-8")).hexdigest()
+    return "u" + digest[:_SLUG_FALLBACK_HASH_LEN]
+
+
+def transliterate_identifier(name: str) -> str | None:
+    """A display name reduced to the registry's identifier form — `identity_slug`
+    without a length limit or fallback."""
+    return identity_slug(name, max_len=None, fallback=False)
 
 
 def owner_identity(root: Path) -> str | None:
@@ -1365,19 +1491,14 @@ def owner_identity(root: Path) -> str | None:
             text = people.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             text = ""
-        in_owner = False
-        for line in text.splitlines():
-            if line.lstrip().startswith("#"):
-                in_owner = bool(_OWNER_SECTION_RE.match(line.strip()))
+        lines = text.splitlines()
+        for table in registry_tables(lines):
+            if table.heading is None or not _OWNER_SECTION_RE.match(table.heading.strip()):
                 continue
-            if not in_owner:
-                continue
-            cells = _table_cells(line)
-            if cells is None or _is_separator_row(cells):
-                continue
-            candidate = cells[0].strip("*_` ").strip()
-            if REGISTRY_ID_RE.match(candidate):
-                return candidate
+            for index in table.row_indexes:
+                candidate = table_cells(lines[index])[0].strip("*_` ").strip()
+                if REGISTRY_ID_RE.match(candidate):
+                    return candidate
 
     soul = root / "_system" / "SOUL.md"
     if not soul.exists():
