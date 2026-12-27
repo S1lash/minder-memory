@@ -552,8 +552,7 @@ landed*.
 **Who reads it — align + personalize (reuses the lens reader-alignment
 contract).** Read whichever of these exist; a missing file is not an
 error, skip it silently:
-- `_system/docs/communication-baseline.md` — presentation floor
-  (conclusion first, plain language, short, no filler, no flattery).
+- `_system/docs/communication-baseline.md` — presentation floor.
 - `_system/SOUL.md` → "Working Style", "Context for Agents", and
   "Active Goals" / "Current Focus" — how THIS owner reads AND what they
   currently care about (for honest personalization).

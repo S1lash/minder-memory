@@ -27,6 +27,10 @@ projects:
   - project-id
 people:
   - person-id
+# Ids of the names nobody has matched to a person yet; each has its
+# marker in the text. Omit the field when there are none.
+people_pending:
+  - candidate-id
 # Concepts — canonical concept names per _system/registries/CONCEPT_NAMING.md
 # (snake_case ASCII, English-only, no type prefix). People and projects
 # go through `people:` / `projects:` above; do NOT duplicate them here.

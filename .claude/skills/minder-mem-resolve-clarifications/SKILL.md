@@ -23,7 +23,7 @@ disable-model-invocation: false
 The owner's queue at `_system/state/CLARIFICATIONS.md` accumulates
 ambiguities surfaced by producer skills. Reviewing it as a flat list is
 high-friction: the owner has no fresh context for the underlying meeting,
-items mix trivial (people-bare-name) with values-loaded (org-tension,
+items mix trivial (person-cluster) with values-loaded (org-tension,
 principle-candidate), and resolution mechanics differ per Type.
 
 This skill turns review into a guided conversation: one theme per round,
@@ -59,7 +59,10 @@ version/phase/rename-history narratives.
   pre-sync (the dispatching scheduler tick already synced), skips
   theme menu / round / save reminder. Also skips Class I entirely —
   identity change is an owner decision and never happens in a
-  non-interactive run. Residue clarifications stay
+  non-interactive run — and never calls a people operation of
+  `people_core.py`: `person-cluster`, `person-consistency` and
+  `people-backfill-pending` items wait for an interactive session.
+  Residue clarifications stay
   queued for owner; auto-applied actions write to the session log
   under `_system/state/resolve-sessions/`. The most quality-sensitive
   isolation — agent-lens vs resolve — IS preserved at the scheduler
@@ -97,8 +100,8 @@ Behaviour:
   effect is moving local HEAD), since stale data poisons the dry-run
   preview too.
 
-Skip the sync only when `--no-sync` is passed (escape hatch for offline
-review or known-current state). The skill never auto-syncs after Step 0
+Skip the sync only when `--no-sync` is passed (for offline review or
+known-current state). The skill never auto-syncs after Step 0
 — the owner's session works against the snapshot taken here.
 
 ## Concurrency Lock
@@ -150,7 +153,7 @@ for sane hypothesis forming, not a values-only concern.
 | `_system/views/constitution-core.md` | Tier-1 axioms — background frame for every hypothesis; also carries the owner's presentation-delta principles (ai-interaction) used for reader alignment in Step 5 |
 | `_system/docs/communication-baseline.md` | Universal presentation floor — how to shape the questions the owner reads (Step 5 reader alignment) |
 | `_system/SOUL.md` | Identity, focus, working style — drives hypothesis defaults AND reader alignment (how this owner takes in information) |
-| `3_resources/people/PEOPLE.md` | Mandatory for person-identity / people-bare-name resolution |
+| `3_resources/people/PEOPLE.md` | Mandatory for `person-cluster` / `person-consistency` resolution and Class I `forget` |
 | `1_projects/PROJECTS.md` | Mandatory for project-identity |
 
 Conditional / on-demand (load only when round contains relevant Types):
@@ -162,6 +165,8 @@ Conditional / on-demand (load only when round contains relevant Types):
 | `_system/views/INDEX.md` | `index-missing`, `index-stale`, `index-frontmatter-malformed` (heartbeat — usually resolves by running `/minder:mem:maintain`) |
 | `_system/views/CURRENT_CONTEXT.md` | values-bearing rounds (org-tension, decisions) |
 | `5_meta/PROCESSING_PRINCIPLES.md` | `principle-candidate-batch` rounds |
+| `integrations/claude-code/skills/minder-mem-person-add/SKILL.md` → `## Model specification` | `person-cluster` / `person-consistency` rounds — M1 (same person?) and M2 (profile) are the judgments `person-create` and `person-attach` make |
+| `python3 _system/scripts/people_core.py state --json` | `person-cluster` / `person-consistency` / `person-detach` — current state of every candidate, its cluster and its live decisions; read fresh before every people operation |
 | `_system/scripts/query_constitution.py --domains <d>` | escalate when constitution-core lacks the principle needed to form a confident hypothesis (typically values-bearing items) |
 
 **Concept and audience CLARIFICATIONs are never raised by the engine.**
@@ -732,7 +737,9 @@ and stop (release lock).
 
 **Pre-resolve scan:** any item whose title or Confidence tier already
 contains `RESOLVED` — these were marked done by the producer but not yet
-archived. Auto-archive them silently in Step 7 without asking the owner.
+archived — and any `people-backfill-pending` item while
+`python3 _system/scripts/people_backfill.py status --json` reports
+`done: true`. Auto-archive them silently in Step 7 without asking the owner.
 Report count in the menu («3 уже-RESOLVED закрою без вопроса»).
 
 ---
@@ -744,8 +751,9 @@ weight. Standard Types (extend as new ones appear in producer skills):
 
 | Type | Weight | Default batch |
 |---|---|---|
-| `people-bare-name` | light | 5 |
-| `person-identity` | light | 5 |
+| `person-cluster` | light | 20 questions — Step 5 → `### People round` |
+| `person-consistency` | medium | 4 |
+| `people-backfill-pending` | light | 5 |
 | `content-type-canon-reviewed` | light | 5 |
 | `content-type-canon-surfaced` | light | 5 |
 | `content-type-unknown` | light | 5 |
@@ -778,8 +786,8 @@ Render single screen — numbered list with weight hints and recency:
 Очередь CLARIFICATIONS — {N} open ({M} уже-RESOLVED закрою тихо)
 
 Темы (выбери номер):
-  1. people-bare-name (4)        — лёгкая · ~5 мин · самое старое 2026-04-23
-  2. person-identity (1)          — лёгкая · ~2 мин · 2026-04-27
+  1. person-cluster (4)          — лёгкая · ~5 мин · самое старое 2026-04-23
+  2. person-consistency (1)      — средняя · ~2 мин · 2026-04-27
   3. principle-candidate-batch (4) — тяжёлая · требует размышления · 2026-04-27
   4. content-type-canon-surfaced (3) — лёгкая · выбрать canonical content_type
   5. process-compatibility (1)    — техника · 2026-04-27
@@ -800,8 +808,7 @@ archived (Step 7 already ran for them).
 **Reader alignment (rails, not a frame).** The owner — a human — reads
 these rounds. Formulate the questions to fit how the owner takes in
 information: the presentation floor in
-`_system/docs/communication-baseline.md` (conclusion first, plain
-language, high signal, no filler, no flattery), this owner's
+`_system/docs/communication-baseline.md`, this owner's
 presentation-delta principles (`constitution-core.md` ai-interaction),
 and their working style (`SOUL.md`). Read whichever of these exist; if
 one is absent, skip it silently and align on the rest — a missing file
@@ -809,6 +816,9 @@ is not an error. This shapes FORM only — wording and density within the
 block structure below. It never softens a hypothesis, hides a tradeoff,
 or drops an option to make a round easier to read, and it never adds a
 template on top of the required blocks.
+
+`person-cluster` is asked by name, not by item — go to `### People round` below
+instead of slicing the queue.
 
 Take the chosen cluster. Slice to batch size (heavy 3 / light 5 / `--max N`).
 If cluster larger than batch → first N items by recency (oldest first —
@@ -867,9 +877,116 @@ proposals + how owner decided. Empty section is OK.}
 ```
 
 Class A/B items keep their original `a/b/c/d/e` options. Step 6
-dispatches per item Type. (Class L is distinct from the existing
-Step 9 Class C — auto-invoked-refresh classes; different letter to
-avoid confusion.)
+dispatches per item Type.
+
+(Class L is distinct from the existing Step 9 Class C — auto-invoked-refresh
+classes; different letter to avoid confusion.)
+
+### People round
+
+An item of the queue carries one cluster, and in converted history one cluster
+is usually one mention. Answered item by item, a name the base says a hundred
+times is a hundred questions about people the owner could settle in a sentence.
+So this theme asks by **name**: every open mention of it is laid out at once,
+split into the people it probably is, and one answer closes a whole group. The
+queue items are the reminder that names wait; the round reads the state itself.
+
+1. **Take the names.**
+
+   ```bash
+   python3 _system/scripts/people_core.py round-plan --size 20 --out {tmp-dir}
+   ```
+
+   `{tmp-dir}` lies outside the base. It returns `{"names": [{"name", "mentions",
+   "clusters", "item", "prior", "file"}], "names_left", "mentions_left",
+   "held_back_names"}` in the order of the queue, and writes one `name-NNN.json`
+   per name with all its mentions. Under `historical: recurring` a name met once
+   in history is held back here exactly as in the queue.
+2. **Split each name into people.** Take the names in order. A long name goes to
+   a sub-agent of its own, short ones are read several together; run them in
+   parallel. Input: the name's file, the registry rows and profiles sharing that
+   first name, and the rules M1 and M3. Output: groups — one per probable person —
+   each with its candidates, what in the text makes them one person, whether this
+   is somebody the registry already knows, and two or three quotes that say it
+   best. A mention enters a group only when its own text supports it. Sharing the
+   first name, a meeting or a project is not support: such a mention goes to the
+   name's **unclear** group. A wrong member would be attached on the owner's
+   word, so doubt always means unclear. Every candidate of the file lands in
+   exactly one group — check the count before rendering.
+3. **Fill the round.** One group is one question. Take whole names until the
+   round holds 20 questions (`--max N` changes the number); a name that does
+   not fit opens the next round, and the next ones that do fit take the free places.
+   A name with more questions than a round holds is asked largest groups first. **Unclear groups are not asked yet:** what the owner
+   says about the clear ones is exactly what may tell the unclear ones apart. Hold
+   them until the pack review and tell the owner how many mentions wait there. Under
+   `historical: recurring` a group of one mention waits with them unless it is somebody
+   the registry already knows: the owner asked not to be questioned about people met once.
+4. **Group the questions by circle** — people who come up together: a team, a
+   client, family, a trip — under a plain heading, so the owner answers about one
+   setting at a time. Number Q1…Qn throughout.
+5. **Render each question compactly.** This block replaces the seven blocks below,
+   which are built for one item with one quote:
+
+   ```
+   ── Q{n} ── {name} · {N} упоминаний · {first date} → {last date}
+   🧩 {who this probably is, one or two plain sentences}
+   Почему это один человек: {what in the text ties the mentions}
+   💬 «{quote}» — {path} ({date})   ← two or three, verbatim
+   🎯 {the proposal: a new person with this name, role and organisation, or {id}}
+     a) да, как предложено
+     b) это другой человек — напиши кто
+     c) не помню или неважно — разовое, об этих упоминаниях больше не спрошу
+     d) это не человек
+     e) пропустить — вернётся в следующий раз
+   ```
+
+   «Q{n} все» prints every mention of the group; «Q{n} a, кроме 3» takes one out of
+   it. Say how many mentions the question closes and how many of them it shows —
+   the owner decides for the ones they do not see as well. A group that is plainly one
+   person but does not say which — no surname, or somebody the registry may already
+   know — has no option `a`: ask «кто это?» and name the likely person, because a
+   «да» there would create a second copy of them. Show a quote that does not contain the name with its path, as something to open.
+   When `prior` is not `none`, add it as `↩ раньше об этом имени: …` — a precedent,
+   not an answer: the same first name may be somebody else.
+
+**Applying a round.** Answers map onto the Class P actions with every candidate of
+the group in one call: `a` → `person-create` or `person-attach`, `b` → the same for
+the person the owner named, `c` → `person-dismiss (one_off)`, `d` → `person-dismiss
+(not_person)`. All new profiles of the round go through the diff gate as one table
+— id, name, role, organisation, number of mentions — with one confirmation. Step 2
+of `person-create` (looking for the person elsewhere) waits for the pack review.
+
+**The pack review.** After every 40 answered questions — two rounds, or the number
+the owner names — and before a session that made or attached anyone ends, look at
+what is left with what the answers taught the base:
+
+1. For every person created or attached to since the last review:
+   `people_core.py match --person {person-id}`, then M1 over each cluster it finds
+   against the profile as it now stands. `same` → under `attach_context: auto`,
+   `people_core.py attach --lock resolve --candidate {id} … --person {person-id}
+   --basis context --evidence "{what in the text says so}" --by resolve`; under
+   `journal`, one list the owner confirms. `E_UNDONE` → the owner has taken this
+   answer back for the mention it names: leave it out and run the call for the others.
+   Anything else stays open.
+2. Drop the groups computed before the review and run `round-plan` again. The next
+   round is split anew against the people the base now knows.
+3. A name whose clear groups are all answered and that still has mentions left gets its
+   one closing question, at the end of the next round. List the people met once, a
+   numbered line each, then the three or four unclear quotes that give the most to go
+   on, and offer: `a) завести или узнал — напиши
+   номера и кто это`, `c) закрыть остальные как разовые` — recommended, because nobody will
+   tell «Саша согласился» apart a year later, and the name would hold a place in the
+   queue for ever — or `e) оставить открытыми`. Closing removes the invisible markers
+   and not a word of the text, a new mention of that name is asked about as before, and
+   `person-detach` brings any one of them back.
+4. Report it: «Разобрал пачку из {N} ответов. Ещё {M} упоминаний закрылись сами:
+   {person — count, …}. Осталось {names_left + names} имён, {mentions} упоминаний».
+   A link the owner disagrees with is undone by `person-detach`.
+
+Names skipped in this session are passed over until it ends: ask `round-plan` for
+that many more.
+
+### Every other type
 
 For each item in the batch, render with the **mandatory seven blocks**.
 Order matters — owner reads top-down without prior session context, so
@@ -885,8 +1002,6 @@ what decision is being asked. No jargon, no wikilinks, no file paths.
 A reader who has never seen this item should grasp the question from
 this block alone. MANDATORY on every item — light or heavy.
 
-For person-identity: «В записи X (про Y) неизвестно кто Z. Нужно
-подтвердить identity или dismiss.»
 For thread-closure: «Thread X открыт N дней; есть/нет signals что
 закрылся. Решаем — закрыть или нет.»
 For principle-candidate: «N кандидатов в принципы накопилось. Решаем по
@@ -937,8 +1052,7 @@ more confident, not to gatekeep the resolution.}
 
 🎯 Гипотеза:
 {Skill's pre-formed proposal — what the owner most likely wants to do,
-with reasoning. For person-identity: best-match candidate from PEOPLE.md
-+ alternatives. For thread-closure: signals fired vs not. For principle-
+with reasoning. For thread-closure: signals fired vs not. For principle-
 candidate: own assessment of whether it clears the bar. Always state
 the reasoning ground; never just "I think X".}
 
@@ -959,7 +1073,7 @@ the reasoning ground; never just "I think X".}
   c) {one-line label}
      - ...
 
-  {For LIGHT items (person-identity, people-bare-name, process-compatibility,
+  {For LIGHT items (people-backfill-pending, process-compatibility,
   content-type-canon-*, content-angle-missing): one-line options are sufficient;
   add a 1-line clarifier only when the action is non-obvious. For
   content-type-canon-surfaced, present the default canonical type + the
@@ -971,11 +1085,14 @@ the reasoning ground; never just "I think X".}
      уйдёт в конец очереди при следующем выборе темы
   f) dismiss — закрыть как not-actionable, в архив с пометкой `Resolution: dismissed`
 
-  Skip / defer / dismiss are universal escape hatches — never expanded with
+  Skip / defer / dismiss are universal options — never expanded with
   micro-sections; they have fixed semantics.
 ```
 
-Always include c/d/e on every item — they are universal escape hatches.
+Always include c/d/e on every item — they are universal options. On a
+`person-cluster` item, dismiss is `person-dismiss`: the item is never
+archived while its candidates stay open, because lint would put the same
+question back. In a people round those options are `c`–`e` of its own block.
 Number questions Q1, Q2, … sequentially across the batch (not per-cluster
 restart). Owner answers like:
 
@@ -1009,9 +1126,10 @@ For each answered question, classify the action:
   (the owner confirms it there, not here).
 
 **Class B — content edits (diff-first):**
-- Profile creation (person-identity → `3_resources/people/{slug}.md` +
-  PEOPLE.md row + people-frontmatter backfill in cited records)
-- Note frontmatter edits (people:, projects:, threads:)
+- Note frontmatter edits (`projects:`, `threads:`). The `people:`,
+  `people_pending:` and `tags: person/…` entries a people decision changes,
+  candidate markers, and the birth of a person go only through the people
+  core — Class P
 - `content_type` canonicalization (`content-type-canon-surfaced` /
   `content-type-unknown`): write the owner's chosen canonical type into the
   note's `content_type:` frontmatter and prepend an Evidence-Trail line
@@ -1094,14 +1212,137 @@ overwrites the markdown session file with the final accumulated state
 (captures conversational reasoning) — `is_sensitive: true` by default,
 `audience_tags: []`, `origin: personal`.
 
+**Class P — people (interactive-only, through the people core):**
+
+Resolves `person-cluster`, `person-consistency` and `people-backfill-pending`
+items, and a `person-detach` the owner asks for with no item. The model of the
+lifecycle — candidates, decisions, the rule lint creates a person by — is
+`_system/docs/SYSTEM_CONFIG.md` → `## People Lifecycle`; the judgments named
+M1 and M2 below are `integrations/claude-code/skills/minder-mem-person-add/SKILL.md`
+→ `## Model specification`.
+
+**Interactive only.** Under `--auto-mode` these items are left in the queue
+untouched; under `--dry-run` the round renders the commands it would run and
+calls none of them.
+
+**Every write is one `people_core.py` call** under this skill's lock:
+`--lock resolve`, and `--by resolve` wherever the operation takes `--by`. The
+core records the decision first, then applies its edits to the notes, the
+registry and the profiles, and runs `recount` — the skill never edits those
+surfaces itself and never writes `people-resolutions.jsonl` or
+`people-candidates.jsonl`. Pass `--candidate` once per candidate. Read
+`python3 _system/scripts/people_core.py state --json` right before each call;
+a candidate that is no longer open is reported as already decided and left
+alone. Exit codes: `0` done (a `{"noop": true}` result is done too); `4`
+(`E_STATE_CHANGED`) — the state moved under the round: re-read it, re-render
+the question, never retry blindly; `6` — the core refused and wrote nothing:
+show the error code and its message to the owner and take a new answer.
+Every decision id the core prints goes into the resolution payload.
+
+**`person-cluster` actions** (payloads: `_system/docs/SYSTEM_CONFIG.md` →
+Canonical `Resolution-action` vocabulary):
+
+- **`person-create`** — M2 over every occurrence of the chosen candidates
+  gives `name`, `role`, `org`, `origin`, `is_sensitive` and the `## Контекст`
+  text; the `id` follows `_system/docs/SYSTEM_CONFIG.md` → `### Entity IDs
+  (people, projects)`. Render them through the Class B diff gate and take the
+  owner's corrections. Then:
+  1. Write the `## Контекст` text to a temporary file outside the base and run
+     `people_core.py create --lock resolve --candidate {id} … --id {person-id}
+     --name "{name}" [--role {role}] [--org {org}] --origin {origin}
+     --is-sensitive {true|false} --context-file {tmp} --basis owner --by resolve`;
+     delete the temporary file afterwards. `E_ID_TAKEN` → ask for another id.
+     `E_CONFLICT` → show the listed conflicts (a namesake, a near surname) and
+     repeat with `--accept-conflicts` only on the owner's explicit yes.
+  2. In a people round this step is the pack review (Step 5 → `### People
+     round`); outside one — a person made from a `person-consistency` item or on
+     the owner's word — do it now. `people_core.py match --person {person-id}`
+     lists other open clusters that may be the same person. For each, M1 over its occurrences against
+     the new profile. Show every cluster with its fragments and the M1 verdict
+     with evidence — `same` first, then `unknown`, then `different`, marked as
+     such. A cluster whose occurrences name `{person-id}` in `exclude_ids` is
+     shown as excluded and not offered. Ask which are this person.
+  3. For the ones the owner confirms: `people_core.py attach --lock resolve
+     --candidate {id} … --person {person-id} --basis owner --by resolve`.
+- **`person-attach → {person-id}`** — for every candidate of the item, or the
+  ones the owner chose: `people_core.py attach --lock resolve --candidate {id}
+  … --person {person-id} --basis owner --by resolve`. `E_EXCLUDED` → an
+  occurrence's text rules this person out; show which and ask again. A person with a
+  registry row and no profile gets one from the row in the same decision.
+  `E_PROFILE_ARCHIVED` → the profile lies in the archive (`path` in the answer) while
+  the person is live: tell the owner, move the file back to
+  `3_resources/people/{person-id}.md` on their yes, and repeat.
+- **`person-dismiss (one_off | not_person)`** — `people_core.py dismiss --lock
+  resolve --candidate {id} … --reason {one_off|not_person} --by resolve`. The
+  reason is the one the owner chose in the round. The
+  markers return to plain text. The owner's reason also goes into the
+  archived item's `**Rationale:**` (Archive Contract enforcement below).
+- **`person-split`** — the owner divides the fragments into groups. Read the
+  cluster's live links from `state --json`; for every link whose two ends fall
+  in different groups run `people_core.py unlink --lock resolve --candidate
+  {a} --target {b} --by resolve --role-conflict {value the link carries}`; for
+  every candidate of a group not yet connected to its group run
+  `people_core.py link --lock resolve --candidate {a} --target {b} --by resolve
+  --role-conflict {true|false}`, `true` when the two occurrences' roles
+  contradict (M3). Then each group takes one of the three actions above, or
+  stays open.
+- **`person-correct`** — takes single places away from a mention, linked or still
+  open, and leaves the rest of it as it is. The owner names a place, with or without an
+  item («в этой строке другой Саша»). Show the line and who it links now; for the
+  places the owner confirms write
+  `[{"candidate_id": "{id}", "places": [{"path": "{note}", "line": {1-based}, "n": {which one of this candidate on the line, only when there are several}, "person": "{the id it names, omitted when nobody known}"}]}]`
+  to a file and run `people_core.py correct --lock resolve --by resolve
+  --json-file {file}`. `refused` names what was left as it was:
+  `E_NOTHING_LEFT` — no place would stay with the person, so the whole answer is
+  wrong and `person-detach` is the action; `E_PLACE_INVALID` — the line moved,
+  read it again.
+- **`person-detach`** — reverses a candidate's last `attach`, `create` or
+  `dismiss`. The owner names a candidate, a note or a person, with or without
+  an item («это не тот Саша в заметке X»); find the matching candidates in
+  `state --json`, show each fragment and its decision, and for each one the
+  owner confirms run `people_core.py detach --lock resolve --candidate {id}
+  --by resolve`. The candidate is open again and returns as a `person-cluster`
+  item after the next lint. No run gives it the undone answer again; the owner
+  may, with `--basis owner`. `E_NOTHING_TO_DETACH`, `E_FORGOTTEN`,
+  `E_EDIT_DRIFT` → report; nothing changed. Detaching a `create` leaves the
+  person in the registry.
+
+**When the item is archived.** A `person-cluster` item is archived in Step 7
+only once its `**Subject:**` candidate is no longer open — the action covered
+it — with `Resolution-action` and payload as above. When the owner decided
+some candidates but not the Subject, the item stays open with a `**Last
+reviewed:** {today} — partially decided` line; the next lint rewrites it for
+what is left. The universal dismiss on a `person-cluster` item is
+`person-dismiss`.
+
+**`person-consistency`** — the item names one class `people_core.py check`
+found and its addresses. For each address show the candidate's decisions and
+fragments (`state --json`), the owner picks the correct decision, and it is
+applied as `person-detach`, `person-correct`, `person-attach` or `person-dismiss`
+above. `marker-on-namesake` — another person's surname stands right after the name:
+show the line, propose `person-correct` with the person that surname names. A
+`decision-drift` whose link is gone from the note was taken back by hand:
+propose `person-detach`, which records it. Archive
+the item when every address is decided; addresses left undecided keep it open.
+
+**`people-backfill-pending`** — history from before the people lifecycle is
+not converted. On the owner's go-ahead, append `**Last reviewed:** {today} —
+backfill run requested` and count `people_backfill_requested++`; Step 9.3a runs
+`/minder:mem:lint --people-backfill`, which cannot run while this skill holds its
+lock. The item is archived by a later session's pre-resolve scan once
+`python3 _system/scripts/people_backfill.py status --json` reports `done: true`.
+
 **Class I — identity change (interactive-only):**
 
 Two actions, `entity-retire` and `entity-reclassify`, resolve
-the `identity-*` family and identity-bearing `project-identity` items. Per
+the `identity-*` family and identity-bearing `project-identity` items, and an
+owner's request to forget a person. Per
 `_system/docs/SYSTEM_CONFIG.md → Identity Contract` this skill is the declared
-writer for `1_projects/PROJECTS.md` rows and the `## Removed` section of
-`3_resources/people/PEOPLE.md` when an identifier stops being valid — the
-contract's obligee.
+obligee when an identifier stops being valid. It writes the retirement rows of
+`1_projects/PROJECTS.md` and of `3_resources/people/PEOPLE.md` `## Removed` itself,
+with one exception: the row of a `forget` is written by `people_core.py forget` as
+part of the one operation below, and a row written beside that operation would be a
+person retired without the decision that retires them.
 
 **Never runs under `--auto-mode`.** Identity is an owner decision
 (`ENGINE_DOCTRINE` §3.6). Step A neither auto-applies nor escalates these
@@ -1118,10 +1359,12 @@ Also skipped under `--dry-run` — the migration and its completion gate write.
 | split | `entity-retire` | two or more required | every identifier the old one became |
 | reclassify | `entity-reclassify` | not applicable | the target category (project → trajectory, person-row → organization) |
 | void | `entity-retire` | forbidden | nothing — references freeze where they stand |
+| forget | `entity-retire` | forbidden | the person to forget and a reason — the person is real but not tracked; references are unlinked to their label or to the registry name. People registry only |
 
 Refuse the action when the owner's answer does not determine the kind, or
 determines a kind whose successor rule it violates (a merge with no successor,
-a void naming one, a split naming one). Re-prompt with the five kinds; never
+a void or forget naming one, a split naming one, a forget of a project or of the
+owner). Re-prompt with the six kinds; never
 infer the kind from the item text or from the registry's current wording.
 
 **Every named successor is checked before I.2 writes anything.** It must be an
@@ -1133,10 +1376,43 @@ makes a cycle unreachable through this path. When the owner names an identifier
 that is itself retired, offer its terminal live successor as the candidate
 rather than accepting the hop.
 
+**`forget` runs as one core operation instead of I.2–I.5.** The profile it
+deletes cannot be restored by `detach` — only from git — so confirm with the
+owner explicitly, naming the person and the number of notes that mention
+them, before running:
+
+```bash
+python3 _system/scripts/people_core.py forget --lock resolve --person {person-id} --reason "{reason}"
+```
+
+The core computes every edit — link markup unlinked, the id removed from
+`people:` and `tags:`, the row moved to `## Removed` with kind `forget`, the
+profile deleted — proves them on a copy of the base with the per-identity
+gate, and only then writes the summary decision and the edits, runs the gate
+against the base with its record, and runs `recount`.
+
+- **Exit 0** → the person is gone from every live surface. `derived_pending`
+  in the result lists the files that still name them and are rebuilt rather
+  than edited — `_system/TASKS.md`, `_system/CALENDAR.md`, `_system/views/…`.
+  When it is not empty, say so to the owner in one sentence («their id is still
+  in the task list until the next rebuild») and `registry_writes++` so Step 9.3
+  runs `/minder:mem:maintain`. Silence there reads as «it is done», and the
+  owner meets the person they just forgot in tomorrow's tasks. Then archive the
+  item (or record the resolution, when the owner asked with no item) with
+  `Resolution-action: entity-retire`, payload
+  `{registry, entity_id, kind: forget, date, gate}`, where `gate` is `ts`,
+  `command`, `exit_code` and `residue_count` copied out of the `gate` the core
+  printed — the gate of the summary decision it wrote. `registry_writes++`.
+- **Exit 6** → nothing was written. `E_RESIDUE`: the edits would leave
+  references to the person; show the gate output and leave the item open with
+  it in `**To resolve:**`. `E_OWNER`: the owner of the base cannot be
+  forgotten.
+
 **I.2 — registry row (provisional until I.5).** Write the retirement /
 reclassification row per Archive Contract Form B, carrying kind, successor and
 date in the declared columns of that registry's retirement section
-(`## Retired Identifiers` in PROJECTS.md, `## Removed` in PEOPLE.md).
+(`## Retired Identifiers` in PROJECTS.md, `## Removed` in PEOPLE.md). A person's
+`forget` is the exception: `people_core.py forget` replaces I.2–I.5 entirely (above).
 The row goes first because `identity_audit.py` resolves «what counts as
 residue» against the registry — before the row exists the scan has nothing to
 report, so the row and the migration are one unit of work, not two.
@@ -1154,6 +1430,10 @@ report, so the row and the migration are one unit of work, not two.
 | `relocate` | node card, node container, hub | **owner-reviewed, one confirmation per node** — a node moves by what it contains, not by its name, and the move is irreversible |
 | `regenerate` | anything with `surface_class: derived` | never edited here — I.4 |
 
+In a record body, link markup (`[[id…]]`, `**@id**`) and candidate markers
+are live surfaces and are dispatched by their `action` like any other; the
+prose around them is never edited.
+
 Matching is exact identifier equality on every surface; a longer identifier
 containing the retired one is a different identity and is left alone. A `void`
 kind migrates nothing — its references freeze and the audit excludes them. A
@@ -1161,6 +1441,32 @@ kind migrates nothing — its references freeze and the audit excludes them. A
 `identity-split-undecided` findings is put to the owner as a choice among the
 declared successors, one surface at a time, and applied per the row its chosen
 action falls under above. Residue clears by his decisions, not by a template.
+
+**People — what moves besides the references.** Under the resolve lock, for a
+`merge` or a `rename`:
+
+1. Every line of the old profile's `## Упоминания` moves to the same section of the
+   successor's profile and leaves the old one. A line with a `<!--cand:…-->` marker
+   moves always, even when the successor has a line for the same note: the journal
+   looks for that very line there from now on, and `check` reports a marker left in
+   the archived file as `state-form-mismatch`. A line without a marker is dropped
+   instead when the successor already has one for the same note.
+2. The old `Name` and every item of the old `aliases:` are added to the successor's
+   `aliases:` — otherwise the same mishearing comes back tomorrow as a stranger.
+3. The rest of the old profile is the owner's text. On a `rename` the file moves to
+   the new identifier with its `id`, `name` and heading; on a `merge` show what it
+   says beyond the successor's profile, move what the owner keeps, and send the file
+   to `4_archive/people/` with its Archive Note (Form A) and without its
+   `person/{old-id}` tag, which the gate counts as residue there too.
+4. The old row leaves `## People` / `## Stale People`: on a `rename` it becomes the
+   row of the new identifier.
+5. `python3 _system/scripts/people_core.py recount --lock resolve`, then
+   `python3 _system/scripts/people_core.py check --scope all`. A `decision-drift`,
+   `decision-not-applied` or `state-form-mismatch` that was not there before the
+   change is a surface step 1 or I.3 missed: finish it before the gate.
+
+A `split` goes note by note: the owner names the successor of each note, and its
+`people:` item, tag, links and profile line move together.
 
 **I.4 — derived surfaces are queued, not edited.** Findings with
 `surface_class: derived` are left untouched and `registry_writes++` — Step 9.3
@@ -1248,8 +1554,8 @@ Per `_system/docs/SYSTEM_CONFIG.md → Archive Contract`, every archival event M
 | `dismiss-duplicate` | Form C (queue) | Same as `dismiss`. |
 | `merge-notes` (the merged-away note) | Form A (file-based) | Append `## Archive Note` to the merged-away note BEFORE removing it from active surface, with `reason: "merged into [[kept-note-id]]"`, `triggered_by: /minder:mem:resolve-clarifications`, `superseded_by: [[kept-note-id]]`. Move the merged-away file to `4_archive/` (do not delete). |
 | `close-thread` | Form C (queue) | The `resolution_text` payload populates the Resolved-section entry in `OPEN_THREADS.md`. Required for every `close-thread` and `pursue-or-close` with `choice: close`. |
-| `entity-retire` | Form B (registry-row) | Write the retirement row in the registry's retirement section with kind, successor and date populated (`## Retired Identifiers` in `1_projects/PROJECTS.md`, `## Removed` in `3_resources/people/PEOPLE.md`). Successor is required for `merge` / `rename` and forbidden for `void`. Same atomic write as the live-surface migration — a row without its migration is a contract violation, caught by the I.5 gate before it can be committed. `entity-reclassify` is not an archival event (the identity stays alive) and requires no Archive Contract write. |
-| `demote-tier` (to `stale`) | Form B (registry-row) | Move the row from `## People` to `## Stale People` in `PEOPLE.md` and populate the `Reason` cell with `payload.reason`. Same atomic write — never leave the row half-moved. |
+| `entity-retire` | Form B (registry-row) | Write the retirement row in the registry's retirement section with kind, successor and date populated (`## Retired Identifiers` in `1_projects/PROJECTS.md`, `## Removed` in `3_resources/people/PEOPLE.md`). Successor is required for `merge` / `rename` and forbidden for `void` / `forget`. For a person the row is not written here at all — `people_core.py forget` writes it. Same atomic write as the live-surface migration — a row without its migration is a contract violation, caught by the I.5 gate before it can be committed. `entity-reclassify` is not an archival event (the identity stays alive) and requires no Archive Contract write. |
+| `person-dismiss` | Form C (queue) | The `**Rationale:**` line carries the owner's reason (`one_off` \| `not_person`); the decision `people_core.py dismiss` wrote carries the same value in `reason`. |
 
 For all other Resolution-actions whose effect is non-archival (promotion, refresh, restructure), no Archive Contract write is required.
 
@@ -1261,7 +1567,8 @@ classes of writes happened during the session (counters, not file lists):
 | Counter | Incremented by | Triggers in Step 9 |
 |---|---|---|
 | `constitution_writes` | principle-candidate accept (new file under `0_constitution/{type}/{domain}/`) | `/minder:mem:regen-constitution` |
-| `registry_writes` | person-identity (new profile + PEOPLE.md row), project-identity (PROJECTS.md), identity change (Class I — registry row + every migrated live surface), thread-closure (OPEN_THREADS.md), hub edits (`5_meta/mocs/`), `content_type` canonicalization (A.11 note frontmatter) | `/minder:mem:maintain` |
+| `registry_writes` | Class P decisions (`person-create`, `person-attach`, `person-dismiss`, `person-detach`, `person-correct` — registry rows, profiles and `people:` frontmatter through the core), Class I `forget`, project-identity (PROJECTS.md), identity change (Class I — registry row + every migrated live surface), thread-closure (OPEN_THREADS.md), hub edits (`5_meta/mocs/`), `content_type` canonicalization (A.11 note frontmatter) | `/minder:mem:maintain` |
+| `people_backfill_requested` | `people-backfill-pending` go-ahead (Class P) | `/minder:mem:lint --people-backfill` (Step 9.3a) |
 
 These are surfaced + acted on by Step 9. The skill no longer leaves
 them as text suggestions in the round-close report.
@@ -1298,7 +1605,7 @@ ANY of:**
 |---|---|---|
 | `knowledge-note` | Architectural / organizational / decision / factual content that exceeds what fits in the Resolution text — explanations of how systems work, why a choice was made, status updates, niche-research conclusions | One file in `_sources/inbox/resolve-clarifications/` (Step 6.5); `/minder:mem:process` turns it into a record and knowledge notes |
 | `soul-update` | Identity / Focus / Active Goals / Values shift the owner just declared («не делаю X», «теперь focus Y», «убираю Z как направление») | `_system/SOUL.md` targeted edit |
-| `people-update` | Factual update about an **existing** person — role change, org transition, relationship status change, biographical fact («Петя теперь в team B», «Маша вышла замуж»). NEW person mentions are NEVER handled by this class — they flow through the existing `people-bare-name` / `person-identity` CLARIFICATION path (raised by `/minder:mem:process` when transcripts surface unknown names) per doctrine §3.6 «no silent profile creation». | `3_resources/people/{id}.md` profile body edits and/or `PEOPLE.md` row updates (Org, Notes, Recent contexts columns). NEVER creates a new profile file. |
+| `people-update` | Factual update about an **existing** person — role change, org transition, relationship status change, biographical fact («Петя теперь в team B», «Маша вышла замуж»). NEW person mentions are never handled by this class — they become candidates and reach the owner as `person-cluster` items. | `3_resources/people/{id}.md` profile body edits and/or `PEOPLE.md` row updates (`Role`, `Org` columns). NEVER creates a new profile file or registry row. |
 
 **Do NOT propose:**
 - `principle-candidate` — handled by the global `constitution-capture`
@@ -1497,9 +1804,19 @@ Always runs after the rounds end (even pure defer/skip/dismiss sessions
 leave CLARIFICATIONS.md / ARCHIVE.md dirty and need a save reminder).
 Sub-steps gate independently on what actually happened.
 
-### 9.1 — Release lock first
+### 9.1 — People check, then release lock
 
-Delete `_sources/.resolve.lock` before any Step 9.2 / 9.3 invocation
+Run, still under the lock:
+
+```bash
+python3 _system/scripts/people_core.py check --scope all --json
+```
+
+Tell the owner the classes it reports in one line each — class and count
+(for example `registry-row-without-provenance: 1`). It is read-only and
+fixes nothing; nightly lint turns the classes into items.
+
+Then delete `_sources/.resolve.lock` before any Step 9.2 / 9.3 / 9.3a invocation
 and before printing the save reminder. Two reasons:
 - `/minder:mem:save` checks `_sources/.resolve.lock` and refuses if held —
   the owner running save next would hit a confusing abort.
@@ -1528,6 +1845,19 @@ Fires only if `registry_writes > 0` and `--no-refresh` not passed.
   double-sync is wasteful and may surprise the owner with a second
   rebase preview).
 - On failure → print the skill's error verbatim, continue.
+
+### 9.3a — People backfill
+
+Fires only if `people_backfill_requested > 0`. Runs even under
+`--no-refresh` — the owner asked for this run in the round.
+- Print: «Запускаю /minder:mem:lint --people-backfill — довожу историю людей
+  до нового вида…»
+- Invoke `/minder:mem:lint --people-backfill` inline. Lint takes its own lock;
+  this skill's lock is already released in 9.1. The run starts even if lint ran
+  within the last 6 hours: its recent-run check does not apply to
+  `--people-backfill`.
+- On failure → print the skill's error verbatim, continue. The item stays
+  open and returns next session.
 
 ### 9.4 — Save reminder
 
@@ -1588,6 +1918,10 @@ If clean → print «Working tree clean — nothing to commit». Exit.
   review.** Items tagged `origin: work` or `origin: bootstrap-raw-scan`
   go through the diff gate even if the round logic could otherwise
   auto-archive them. Constitution stays signal-only.
+- **People decisions go through the core, interactive-only.** Class P and
+  `forget` call `people_core.py` with `--lock resolve` (`--by resolve` where
+  the operation takes it) and never edit a people surface by hand; under
+  `--auto-mode` and `--dry-run` no people operation is called.
 - **Identity change is interactive-only and gated on a recorded scan.**
   `entity-retire` and `entity-reclassify` never run under `--auto-mode` or
   `--dry-run`, and the item is never archived while `identity_gate.py --identity
@@ -1639,14 +1973,22 @@ Direct writes by this skill (Steps 1–8):
 - `_system/state/CLARIFICATIONS.md` — items removed / deferred-line appended
 - `_system/state/CLARIFICATIONS_ARCHIVE.md` — resolved blocks appended
 - `_sources/.resolve.lock` — created/deleted
-- `3_resources/people/{slug}.md` — when person-identity → create-profile
-- `3_resources/people/PEOPLE.md` — registry rows added/updated
-- `_records/{meetings,observations}/{note}.md` — frontmatter `people:` / `projects:` / `threads:` updates
+- `_system/state/people-resolutions.jsonl` — Class P decisions and Class I
+  `forget`, appended by `people_core.py`, never by this skill directly. This
+  skill does not write `_system/state/people-candidates.jsonl`
+- Through `people_core.py` (Class P, Class I `forget`): `3_resources/people/{id}.md`
+  profiles (created by `create`, deleted by `forget`, a mention line per
+  attached candidate), `3_resources/people/PEOPLE.md` rows (`## People` by
+  `create`, `## Removed` by `forget`, `Mentions` / `Last` and a `Profile` cell that
+  denies an existing profile by `recount`), and in
+  notes the candidate markers, link markup, `people:`, `people_pending:` and
+  `tags: person/…`
+- `_records/{meetings,observations}/{note}.md` — frontmatter `projects:` / `threads:` updates
 - `5_meta/mocs/{hub}.md` — open questions / current understanding edits when thread-closure
 - `_system/state/OPEN_THREADS.md` — thread state moves
 - `0_constitution/{type}/{domain}/{slug}.md` — principle accepts (creates only)
 - `1_projects/PROJECTS.md` — Class I retirement / reclassification rows
-- `3_resources/people/PEOPLE.md` `## Removed` — Class I retirement rows
+- `3_resources/people/PEOPLE.md` `## Removed` — Class I retirement rows (`forget` rows through `people_core.py forget`)
 - Live surfaces named by `identity_audit.py` findings — membership fields,
   namespaced tags, wikilinks and nodes carrying a retired identifier
 
@@ -1658,10 +2000,10 @@ Step 6.5 extraction writes (when owner approves a proposal at diff gate):
   Active Goals zones; never the Values auto-zone)
 - `3_resources/people/{id}.md` — `people-update` profile body edits
   for EXISTING profiles only (role, org, biographical facts). Never
-  creates new profile files; new-person path stays the
-  `people-bare-name` / `person-identity` CLARIFICATION flow
-- `3_resources/people/PEOPLE.md` — `people-update` row changes (Org,
-  Notes, Recent contexts) for existing rows
+  creates new profile files; a new person is a candidate and reaches the
+  owner as a `person-cluster` item
+- `3_resources/people/PEOPLE.md` — `people-update` row changes (`Role`,
+  `Org`) for existing rows
 
 Step A direct writes (lens-action handlers + session log):
 - `_system/state/resolve-sessions/{date}-{sid}.md` — per-session log
@@ -1688,6 +2030,8 @@ Indirect writes via Step 9 chained skills:
   `_system/SOUL.md` Values zone, `_system/views/CONSTITUTION_INDEX.md`
 - `/minder:mem:maintain` (Step 9.3) — `_system/views/HUB_INDEX.md`,
   `_system/views/INDEX.md`, `_system/registries/CONCEPTS.md`, registry hygiene
+- `/minder:mem:lint --people-backfill` (Step 9.3a) — the people backfill and
+  what that lint run writes
 - `/minder:mem:save` (Step 9.4) — NOT invoked by this skill; reminder only,
   owner runs explicitly per save's contract
 
@@ -1724,7 +2068,11 @@ the pipeline.)
 - Does not edit derived surfaces during an identity change — they regenerate
   via `/minder:mem:maintain` in Step 9.3.
 - Does not touch immutable surfaces: raw sources, append-only state, lens
-  output, manifests, and the body of any record. A record's prose mentioning a
-  retired identifier is history, not residue.
+  output, manifests, and the prose of any record body. A record's prose
+  mentioning a retired identifier is history, not residue; the link markup
+  and candidate markers in that body are live and migrate.
+- Does not call people operations of `people_core.py` in `--auto-mode`, and
+  does not create a person, write a registry row or profile, or change
+  `people:` / `people_pending:` outside the core.
 - Does not run extraction in `--auto-mode` (no owner conversation),
   `--dry-run` (preview only), or `--no-extraction` (explicit opt-out).

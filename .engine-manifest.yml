@@ -424,6 +424,10 @@ exclude:
 # the engine deleted; a former name there is the point, and the rename map must
 # not turn a retirement into a live path.
 retired:
+  # People are born from candidates through the people core; the bare-name
+  # buffer appender of the old pipeline has no caller left.
+  - zettelkasten/_system/scripts/append_person_candidate.py
+
   # Migration 034 as published in the withdrawn 1.1.2. A clone that updated
   # while it was live still carries both files beside the current 034.
   - scripts/migrations/034-resolve-clarifications-source.sh

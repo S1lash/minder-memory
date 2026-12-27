@@ -27,10 +27,13 @@
 # the whole tick. Union keeps both sides' lines, which is the only correct result
 # for a file whose writers never edit or remove a line. Only files that are
 # strictly append-only belong here: union on a file that is rewritten (the
-# candidate buffers, which lint archives in place) would resurrect removed lines.
+# principle-candidate buffer, which lint archives in place) would resurrect
+# removed lines. The people buffer qualifies: nothing ever removes a line from it.
 zettelkasten/_system/state/tick-telemetry.jsonl          merge=union
 zettelkasten/_system/state/agent-lens-runs.jsonl         merge=union
 zettelkasten/_system/state/check-decision-runs.jsonl     merge=union
 zettelkasten/_system/state/lens-resolution-history.jsonl merge=union
 zettelkasten/_system/state/identity-gate.jsonl           merge=union
+zettelkasten/_system/state/people-candidates.jsonl       merge=union
+zettelkasten/_system/state/people-resolutions.jsonl      merge=union
 zettelkasten/_system/roles/*/log.jsonl                   merge=union

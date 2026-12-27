@@ -35,6 +35,7 @@ with its SKILL is wrong by definition; trust the SKILL and fix the card.
 | `minder-mem-role-edit.md` | `/minder:mem:role:edit` |
 | `minder-mem-role-list.md` | `/minder:mem:role:list` |
 | `minder-mem-role-ask.md` | `/minder:mem:role:ask` |
+| `minder-mem-person-add.md` | `/minder:mem:person:add` |
 
 Every other shipped skill has no card, and **that means nothing about it** — not
 that it is less important, less stable, or unfinished. The full set of skills is

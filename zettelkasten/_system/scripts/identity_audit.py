@@ -169,6 +169,7 @@ SCOPE_INCLUDE: tuple[str, ...] = (
 SURFACE_FIELD = "field"
 SURFACE_TAG = "tag"
 SURFACE_WIKILINK = "wikilink"
+SURFACE_MENTION = "mention"
 SURFACE_NODE_CARD = "node-card"
 SURFACE_NODE_CONTAINER = "node-container"
 SURFACE_HUB = "hub"
@@ -179,6 +180,7 @@ SURFACES: tuple[str, ...] = (
     SURFACE_FIELD,
     SURFACE_TAG,
     SURFACE_WIKILINK,
+    SURFACE_MENTION,
     SURFACE_NODE_CARD,
     SURFACE_NODE_CONTAINER,
     SURFACE_HUB,
@@ -296,8 +298,9 @@ CLASSIFICATION: tuple[SurfaceRule, ...] = (
     # --- live, with an immutable body
     SurfaceRule(
         _under("_records/"), CLASS_LIVE,
-        "a record's frontmatter is engine-managed classification and migrates; "
-        "its prose is what was said, and is never rewritten",
+        "a record's frontmatter is engine-managed classification and migrates, "
+        "and so does the link markup in its body — `[[id…]]`, `**@id**` and "
+        "candidate markers; its prose is what was said, and is never rewritten",
         body_immutable=True,
     ),
     # --- live: the knowledge layers, the values layer, the hubs
@@ -527,8 +530,8 @@ PEOPLE_SPEC = RegistrySpec(
     registry_path=f"{PEOPLE_DIR}/PEOPLE.md",
     parse=parse_people_registry,
     surfaces=(
-        SURFACE_FIELD, SURFACE_TAG, SURFACE_WIKILINK, SURFACE_NODE_CARD,
-        SURFACE_REGISTRY_ROW, SURFACE_TAG_REGISTRY_ROW,
+        SURFACE_FIELD, SURFACE_TAG, SURFACE_WIKILINK, SURFACE_MENTION,
+        SURFACE_NODE_CARD, SURFACE_REGISTRY_ROW, SURFACE_TAG_REGISTRY_ROW,
     ),
     membership_field="people",
     node_dir=PEOPLE_DIR,
@@ -825,6 +828,11 @@ def _wikilink_re(entity_id: str) -> re.Pattern[str]:
     )
 
 
+def _mention_re(entity_id: str) -> re.Pattern[str]:
+    """`**@id**` — the assignee form of a task line, the identifier matched whole."""
+    return re.compile(r"\*\*@" + re.escape(entity_id) + r"\*\*")
+
+
 _FENCE_RE = re.compile(r"^(?:`{3,}|~{3,})")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 
@@ -1001,6 +1009,7 @@ CODE_TAG_RETIRED = "identity-tag-retired"
 CODE_TAG_NAMESPACE = "identity-tag-namespace"
 CODE_WIKILINK_RETIRED = "identity-wikilink-retired"
 CODE_WIKILINK_REPOINT = "identity-wikilink-repoint"
+CODE_MENTION_RETIRED = "identity-mention-retired"
 CODE_NODE_RELOCATE = "identity-node-relocate"
 CODE_DERIVED_STALE = "identity-derived-stale"
 CODE_KIND_UNKNOWN = "identity-kind-unknown"
@@ -1025,7 +1034,7 @@ INTEGRITY_CODES: tuple[str, ...] = (
 REASON_CODES: tuple[str, ...] = (
     CODE_FIELD_RETIRED, CODE_FIELD_NON_MEMBER,
     CODE_TAG_RETIRED, CODE_TAG_NAMESPACE,
-    CODE_WIKILINK_RETIRED, CODE_WIKILINK_REPOINT,
+    CODE_WIKILINK_RETIRED, CODE_MENTION_RETIRED, CODE_WIKILINK_REPOINT,
     CODE_NODE_RELOCATE, CODE_DERIVED_STALE,
     CODE_SPLIT_UNDECIDED,
     CODE_ROW_DUPLICATE, CODE_ROW_UNREADABLE, CODE_SECTION_UNKNOWN,
@@ -1048,6 +1057,8 @@ class Resolution:
     defect: str | None
     detail: str
     successors: tuple[str, ...] = ()
+    # A forgotten identity: no successor, and every reference is removed.
+    forgotten: bool = False
 
     @property
     def well_formed(self) -> bool:
@@ -1189,6 +1200,8 @@ def resolve_identity(
             )
     if kind == "void":
         return Resolution(None, (entity.entity_id,), None, "", ())
+    if kind == "forget":
+        return Resolution(None, (entity.entity_id,), None, "", (), forgotten=True)
     if kind == "split":
         return Resolution(None, (entity.entity_id,), None, "", declared)
     return _walk_successors(registry, entity.entity_id, declared[0])
@@ -1235,6 +1248,12 @@ class _Disposition:
 
 
 def _disposition(resolution: Resolution, base_action: str) -> _Disposition:
+    if resolution.forgotten:
+        return _Disposition(
+            "unlink", "strong", False,
+            " that was forgotten; the reference is unlinked to its label or to "
+            "the registry name, never repointed",
+        )
     if resolution.is_split:
         return _Disposition(
             "decide", "weak", False,
@@ -1345,12 +1364,10 @@ def _scan_text_surfaces(
     node itself — reporting the node and not its inbound links certifies a graph
     that breaks the moment the node moves.
 
-    `body_immutable` splits the file where the contract splits it. Frontmatter
-    is engine-managed classification and is matched normally; the body is
-    matched only when it is not history. Running the link regex over the whole
-    file text of a record makes the next retirement of anything ever MENTIONED
-    in a meeting demand that the meeting be rewritten — the one migration the
-    contract forbids outright.
+    `body_immutable` marks a file whose body is history. Only link markup is
+    matched in it — `[[id…]]` and `**@id**`, patterns that never match prose —
+    so the prose of a record is never asked to change while a link in it
+    migrates like any other.
     """
     out: list[dict] = []
     try:
@@ -1361,14 +1378,7 @@ def _scan_text_surfaces(
     lines = text.splitlines()
     fm_body = read_frontmatter(path)
     fm: dict = fm_body[0] if fm_body else {}
-    # The frontmatter span, in characters: `read_frontmatter` returns the body
-    # verbatim, so its length locates the boundary exactly. No frontmatter
-    # means the whole file is body — and a record that is all body has no live
-    # text surface at all, which is the correct reading of it.
-    body_start = len(text) - len(fm_body[1]) if fm_body else 0
     link_text = _mask_code(text)
-    if body_immutable:
-        link_text = link_text[:body_start]
 
     raw_members = fm.get(spec.membership_field) if spec.membership_field else None
     members = (
@@ -1451,7 +1461,25 @@ def _scan_text_surfaces(
                 autofixable=marks.autofixable if retired else True,
             ))
 
-        # 3. wikilink — a retired identifier makes every link to it residue. A
+        # 3. mention — `**@id**`, a task assignee; residue only when retired
+        if SURFACE_MENTION in spec.surfaces and retired:
+            mention_target = marks.target_label(
+                f"**@{res.terminal}**" if res.terminal else None,
+                split_prefix="**@", split_suffix="**",
+            )
+            for m in _mention_re(eid).finditer(link_text):
+                out.append(_finding(
+                    entity, SURFACE_MENTION, surface_class, rel,
+                    registry=spec.name,
+                    line=text.count("\n", 0, m.start()) + 1,
+                    current=f"**@{eid}**", target=mention_target,
+                    action=marks.action,
+                    reason=f"mention names a retired identifier{marks.suffix}",
+                    kind=marks.code_for(CODE_MENTION_RETIRED),
+                    severity=marks.severity, autofixable=marks.autofixable,
+                ))
+
+        # 4. wikilink — a retired identifier makes every link to it residue. A
         #    live identity does not, EXCEPT when this audit is moving the node
         #    the link resolves to: the identity stays, only its node moves, so
         #    the link is repointed rather than retired.

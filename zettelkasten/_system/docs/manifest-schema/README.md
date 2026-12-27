@@ -35,7 +35,7 @@ All four skills emit into one shape distinguished by the top-level
 ## Schema location and version evolution
 
 - **Active schema:** `v2.json` in this directory. `$id` =
-  `urn:minder-memory:manifest-schema:v2.4` (URN — no URL resolution, no domain
+  `urn:minder-memory:manifest-schema:v2.5` (URN — no URL resolution, no domain
   commitment, consumer-agnostic). Draft 2020-12.
 - **Past schemas** stay in this directory unchanged
   (`v2.json` → `v2.1.json` → `v3.json` …). Old batches keep
@@ -72,8 +72,8 @@ whether to update.
 |---|---|---|
 | 2.2 | Add `technical` to `concepts.upserts[].type` enum (additive). | Producer-emitted category observed in real batches (e.g. `20260514-103200-process`); owner-approved trade-off 2a in resolve-clarifications session 2026-05-18. |
 | 2.3 | `processor` and `captured_by` name the product's namespace `minder:mem:<pipeline>`; the schema `$id` moves to `urn:minder-memory:…`. The former spelling is rejected; batches written before engine 1.0.0 validate after migration 032 has rewritten them. | Product rename (ADR-029). Not additive by the letter of the rules, shipped as MINOR because no consumer of the former spelling exists and the on-disk batches are rewritten in the same update. |
-
 | 2.4 | Add optional `constitution.alignment` — `candidates_considered` per eligibility path plus `checked` (additive). | A step that checks nothing because it found nothing and one that checks nothing because its selector cannot match its layer are indistinguishable in every other artefact a run emits; the second held undetected for months. The counts are the only signal that separates them, and `/minder:mem:lint` A.14 reads them. |
+| 2.5 | Remove `tier`, `tier_suggested` and `mention_count_delta` from `tier1_person_entry`. | The people registry has no tier column (`SYSTEM_CONFIG.md → People Lifecycle`). Not additive by the letter of the rules; shipped as MINOR because no consumer of these fields exists. |
 ---
 
 ## Producer-side conformance — valid by construction
@@ -113,9 +113,10 @@ What the normaliser guarantees on the way out:
   with conservative-safe defaults on every entity-list entry that lacks it.
 - **Tier discipline.** Tier 1 types misrouted under `tier2_objects`
   (tasks / ideas / decisions / content) relocate to their tier1 home;
-  genuine tier2 typed-objects (`{id, type, name}`) stay. Integer `tier`,
-  legacy `hub_kind` (e.g. pre-ARCH-B `theme`), and scalar-count array slots
-  (`threads_opened: 0`) are coerced or dropped.
+  genuine tier2 typed-objects (`{id, type, name}`) stay. A person's `tier`
+  and `tier_suggested` (people carry no tier), legacy `hub_kind` (e.g.
+  pre-ARCH-B `theme`), and scalar-count array slots (`threads_opened: 0`)
+  are dropped or coerced.
 
 Nothing is discarded silently: every coercion appends a fix-event (emitted on
 stderr, ingested into the batch audit log), and original values survive under
@@ -201,7 +202,7 @@ presence + type only.
 | Skill | Role | What it emits |
 |---|---|---|
 | `/minder:mem:process` | Creator. Turns transcripts into records / knowledge / hubs / concepts / Tier 1 typed objects. | All sections; the densest manifest. |
-| `/minder:mem:maintain` | Integrator. Reconciles drift, completes graph linkage, suggests tier shifts. | Diff-shaped: `hubs.updated[]`, `tier1_objects.people.upserts[]` with `tier_suggested`, etc. Suggests; never silently mutates ownership semantics. |
+| `/minder:mem:maintain` | Integrator. Reconciles drift, completes graph linkage. | Diff-shaped: `hubs.updated[]`, etc. Suggests; never silently mutates ownership semantics. |
 | `/minder:mem:lint` | Cleaner / promoter. Auto-fixes (concept names, audience tags, privacy-trio backfill), promotes principle candidates to Tier 0, surfaces dedup pairs as CLARIFICATIONs (does not auto-merge). | Stats + checksum updates for autofixed files; `constitution.principles.upserts[]` on F.5 promotion. |
 | `/minder:mem:agent-lens` | Outside-view hypothesiser. Generates lens observations about owner state from accumulated content. | `tier2_objects.lens_observation.upserts[]` with `is_hypothesis: true`; references existing concepts (never creates new ones). |
 
@@ -214,10 +215,13 @@ Per-section field detail: the `$defs` in `v2.json`.
 These stay inside the engine and never reach a consumer. This is the one
 list; ENGINE_DOCTRINE.md §3.8 points here.
 
-- **Candidate buffers** — `principle-candidates.jsonl`,
-  `people-candidates.jsonl`. Pre-resolution staging; promotion gates
-  on `/minder:mem:lint` F.5 (principles) or `/minder:mem:resolve-clarifications`
-  (people).
+- **Candidate buffers and journals** — `principle-candidates.jsonl`,
+  `people-candidates.jsonl`, `people-resolutions.jsonl`. Pre-resolution
+  staging and the decisions taken on it; promotion gates on
+  `/minder:mem:lint` F.5 (principles) or on `people_core.py` under
+  `SYSTEM_CONFIG.md → People Lifecycle` (people). The batch counter
+  `people_occurrences_appended` reports how many occurrences a run
+  appended; the occurrences themselves stay in the engine.
 - **Working memory** — `OPEN_THREADS.md`. Until the focus engine arrives.
 - **HITL queues** — `_system/state/CLARIFICATIONS.md`. Owner-facing only.
 - **Audit trails** — every `_system/state/log_*.md` (`log_process.md`,

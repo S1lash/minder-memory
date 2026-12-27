@@ -96,7 +96,8 @@ zettelkasten/
 │   │   ├── CLARIFICATIONS_ARCHIVE.md  # разрешённые вопросы (append-only)
 │   │   ├── OPEN_THREADS.md       # незакрытые стратегические нити
 │   │   ├── principle-candidates.jsonl  # append-only candidate buffer
-│   │   ├── people-candidates.jsonl     # append-only буфер неразрешённых имён
+│   │   ├── people-candidates.jsonl     # append-only журнал вхождений людей-кандидатов (writer: people_core.py)
+│   │   ├── people-resolutions.jsonl    # append-only журнал решений по кандидатам (writer: people_core.py)
 │   │   ├── check-decision-runs.jsonl   # append-only телеметрия /minder:mem:check-decision
 │   │   ├── lens-resolution-history.jsonl  # прецеденты owner-решений по lens-хинтам
 │   │   ├── insights-config.yaml  # owner-настройки авто-применения lens-хинтов

@@ -1,7 +1,7 @@
 {
   "batch_id": "20260601-094500",
   "timestamp": "2026-06-01T09:45:00Z",
-  "format_version": "2.0",
+  "format_version": "2.5",
   "processor": "minder:mem:process",
   "sources_processed": [
     {
@@ -274,23 +274,17 @@
         {
           "id": "alex-rivers",
           "display_name": "Alex Rivers",
-          "org": "acme-platform",
-          "tier": "T1",
-          "mention_count_delta": 2
+          "org": "acme-platform"
         },
         {
           "id": "ben-marlow",
           "display_name": "Ben Marlow",
-          "org": "acme-platform",
-          "tier": "T2",
-          "mention_count_delta": 1
+          "org": "acme-platform"
         },
         {
           "id": "carol-yates",
           "display_name": "Carol Yates",
-          "org": "acme-platform",
-          "tier": "T1",
-          "mention_count_delta": 1
+          "org": "acme-platform"
         }
       ]
     },
@@ -315,7 +309,7 @@
     "threads_opened": 0,
     "threads_resolved": 0,
     "clarifications_raised": 0,
-    "people_candidates_appended": 0,
+    "people_occurrences_appended": 0,
     "concepts_upserted": 5,
     "sensitive_entities": 0,
     "concept_type_conflicts": 0,

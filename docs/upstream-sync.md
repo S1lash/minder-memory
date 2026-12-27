@@ -126,6 +126,41 @@ last step the clone runs the 0.69.0 script it committed a moment earlier, which
 finishes with that release's own closing text — no self-check, no commit line —
 and leaves four hundred paths changed with nothing telling you to commit them.
 
+## Before a sync: what the people update will ask of you
+
+An update converts the people your base collected under the older way of
+working. You can see the size of that beforehand — this command reads your base
+and writes nothing:
+
+```bash
+python3 zettelkasten/_system/scripts/people_backfill.py estimate
+```
+
+It prints counts only — people in the registry, candidates, unanswered
+questions, and roughly how many questions the conversion will produce. No names
+and no quotes, so you can forward the output to whoever maintains your engine
+without forwarding your base.
+
+`/minder:mem:update` starts the conversion in the same session, after the engine
+files are committed: it runs `/minder:mem:lint --people-backfill`, which asks you
+once whether to be asked about everyone the history holds or only about people
+mentioned more than once. `scripts/sync_engine.sh` on its own only says the
+conversion is due, and you run that command when you have time.
+
+The new order starts with the update, not with the conversion: `/minder:mem:process`
+no longer creates people and keeps every unknown name as a candidate. What waits
+for the conversion is the history — the people, notes and questions from before.
+Until then one item in the clarifications queue says it is pending, and it is
+refreshed rather than repeated.
+
+One thing to expect afterwards, so it does not read as a bug. A name with no
+surname is never recognised as a particular person: dozens of people share a
+first name, and the base will not guess which one a new mention belongs to. So
+after you have made a «Misha», the next mention of a bare «Misha» comes back as
+a question — carrying your previous answer about that name, so answering it is
+one line, not a fresh decision. A mention that carries a surname is recognised
+and linked without asking.
+
 ## After a sync
 
 - Run `python3 scripts/check_update.py`. Migrations that re-wire Claude
@@ -181,15 +216,53 @@ touch:
 - `_system/roles/<id>/` — your roles, their state and their logs
   (the `_`-prefixed engine files beside them *are* pulled).
 
-The authoritative list is `.engine-manifest.yml`: `engine:` is what a
-sync overwrites, `template:` is what it seeds once and never touches
-again, `exclude:` never ships at all.
+The authoritative list is `.engine-manifest.yml`. A sync updates the
+`engine:` paths, and a release uses `template:` paths to seed a fresh clone.
+Explicit release entries can sit inside otherwise private directories.
 
-If you ever want to reset a `template:` file back to the upstream seed
-(e.g. you blew up `SOUL.md`), do it manually:
+### Restore the public seed for SOUL
+
+The release publishes this seed as `zettelkasten/_system/SOUL.md`. From the
+repository root in Bash, fetch and preview the change against your working copy.
 
 ```bash
-git checkout upstream/main -- zettelkasten/_system/SOUL.template.md
-mv zettelkasten/_system/SOUL.template.md zettelkasten/_system/SOUL.md
+soul=zettelkasten/_system/SOUL.md
+seed_ref=
+. scripts/lib/git.sh
+
+preview_soul_seed() (
+  preview_file=$(mktemp) || exit 1
+  trap 'rm -f "$preview_file"' EXIT
+  git_ref_read_path "$1" "$soul" > "$preview_file" || exit 1
+  if [ -e "$soul" ] || [ -L "$soul" ]; then
+    diff_code=0
+    git diff --no-index --no-ext-diff --no-textconv -- "$soul" "$preview_file" ||
+      diff_code=$?
+    [ "$diff_code" -le 1 ]
+  else
+    cat "$preview_file"
+  fi
+)
+
+git fetch upstream main &&
+  seed_candidate=$(git rev-parse --verify 'FETCH_HEAD^{commit}') &&
+  preview_soul_seed "$seed_candidate" &&
+  seed_ref="$seed_candidate"
+```
+
+After reviewing the diff, run the restore in the same shell if you want to
+replace your working copy. Any existing file is backed up in a unique directory
+inside this repository's Git directory. Git applies the seed to the working
+tree, where you can review the result before staging.
+
+```bash
+git_ref_has_path "${seed_ref:?Run the preview first}" "$soul" &&
+  if [ -e "$soul" ] || [ -L "$soul" ]; then
+    backup_root=$(git rev-parse --git-dir) &&
+      backup_dir=$(mktemp -d "$backup_root/minder-soul-backup.XXXXXX") &&
+      cp -p "$soul" "$backup_dir/SOUL.md" &&
+      printf 'Backup: %s\n' "$backup_dir/SOUL.md"
+  fi &&
+  git restore --source="$seed_ref" --worktree -- "$soul"
 ```
 

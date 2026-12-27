@@ -1428,5 +1428,56 @@ text
             self.assertNotIn("{", fence)
 
 
+class TransliterateIdentifierTests(unittest.TestCase):
+    """`transliterate_identifier` is `identity_slug(name, max_len=None,
+    fallback=False)`. The Cyrillic and owner cases pin results that must not
+    move when the two normalisers become one; the diacritics case is the one
+    intended change."""
+
+    def test_cyrillic_results_are_stable(self):
+        self.assertEqual(c.transliterate_identifier("Пётр Синицын"), "petr-sinitsyn")
+        self.assertEqual(c.transliterate_identifier("Ёлка Йодова"), "elka-yodova")
+        self.assertEqual(c.transliterate_identifier("Анна-Мария Щукина"), "anna-mariya-schukina")
+        self.assertEqual(c.transliterate_identifier("  John   Doe "), "john-doe")
+
+    def test_empty_is_not_an_identity(self):
+        self.assertIsNone(c.transliterate_identifier(""))
+        self.assertIsNone(c.transliterate_identifier("  !! "))
+
+    def test_derived_owner_identity_is_stable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "_system").mkdir()
+            # `Path.write_text(newline=...)` needs Python 3.10; the engine runs on 3.9.
+            with open(root / "_system" / "SOUL.md", "w", encoding="utf-8", newline="") as fh:
+                fh.write("# SOUL\n\n## Identity\n\n- **Name:** Пётр Синицын\n")
+            self.assertEqual(c.owner_identity(root), "petr-sinitsyn")
+
+    def test_latin_diacritics_keep_the_word_whole(self):
+        self.assertEqual(c.transliterate_identifier("José Müller"), "jose-muller")
+
+    def test_is_identity_slug_without_fallback(self):
+        # The expected values are written out: comparing the function with the
+        # call it makes is true whatever either of them does.
+        self.assertEqual(
+            [c.transliterate_identifier(n) for n in ("Пётр Синицын", "José Müller", "王小明", "Ивантест Примеров")],
+            ["petr-sinitsyn", "jose-muller", None, "ivantest-primerov"])
+        for name in ("Пётр Синицын", "José Müller", "王小明", "Ивантест Примеров"):
+            self.assertEqual(c.transliterate_identifier(name),
+                             c.identity_slug(name, max_len=None, fallback=False))
+
+
+
+class FoldIdentityTextTests(unittest.TestCase):
+    """§5.2.2: `norm` is `_common.fold_identity_text`; `identity_slug` uses it."""
+
+    def test_folding(self):
+        self.assertEqual(c.fold_identity_text("Лёша Щеглов-Ёлкин"), "lesha scheglov-elkin")
+        self.assertEqual(c.fold_identity_text("José"), "jose")
+
+    def test_people_lib_uses_the_same_function(self):
+        import people_lib as pl  # type: ignore
+        self.assertIs(pl.norm, c.fold_identity_text)
+
 if __name__ == "__main__":
     unittest.main()

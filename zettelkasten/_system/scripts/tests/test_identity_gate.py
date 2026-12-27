@@ -88,6 +88,23 @@ class GateTests(unittest.TestCase):
             self.assertEqual(record["exit_code"], 2)
             self.assertEqual(record["residue_count"], 1)
 
+    def test_a_forgotten_person_is_scanned_not_set_aside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _base(tmp)
+            (root / "3_resources" / "people").mkdir(parents=True, exist_ok=True)
+            (root / "3_resources" / "people" / "PEOPLE.md").write_text(
+                "# People Registry\n\n## People\n\n| ID | Name |\n|---|---|\n\n"
+                "## Removed\n\n| Old ID | Kind | Successor | Date | Reason |\n|---|---|---|---|---|\n"
+                "| gone-person-example | forget |  | 2026-09-14 | one-off contact |\n",
+                encoding="utf-8")
+            note = root / "2_areas" / "p.md"
+            note.write_text("---\nid: p\npeople:\n  - gone-person-example\n---\nbody\n", encoding="utf-8")
+            code, record = _run(root, ["--identity", "gone-person-example", "--no-record"])
+            self.assertEqual((code, record["residue_count"], record["identity_scope"]), (2, 1, "audited"))
+            note.write_text("---\nid: p\npeople: []\n---\nbody\n", encoding="utf-8")
+            code, record = _run(root, ["--identity", "gone-person-example", "--no-record"])
+            self.assertEqual((code, record["residue_count"]), (0, 0))
+
     def test_another_identitys_residue_does_not_fail_this_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = _base(tmp)

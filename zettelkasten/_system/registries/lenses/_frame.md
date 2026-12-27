@@ -156,8 +156,7 @@ your confidence are decided WITHOUT any regard for how they will read.
 Only once the substance is settled, let the owner's profile shape the
 WORDING of the finished text — order, phrasing, density, plainness —
 so it lands for how they take in information:
-  - _system/docs/communication-baseline.md — universal presentation
-    floor (conclusion first, high signal, no filler, no flattery)
+  - _system/docs/communication-baseline.md — universal presentation floor
   - _system/SOUL.md → "Context for Agents" / "Working Style", and the
     owner's presentation-delta principles surfaced in
     _system/views/constitution-core.md — how THIS owner reads (density,
@@ -205,7 +204,7 @@ Available inputs (read whatever subset the lens prompt scopes you to):
     _system/state/CLARIFICATIONS.md         — open clarifications queue
     _system/state/OPEN_THREADS.md           — strategic open threads
     _system/state/principle-candidates.jsonl — append-only principle buffer
-    _system/state/people-candidates.jsonl   — append-only people buffer
+    _system/state/people-candidates.jsonl   — append-only people occurrences buffer
 
   Registries (for "what should exist"):
     _system/registries/AGENT_LENSES.md, FOLDERS.md, PEOPLE.md,
@@ -254,7 +253,7 @@ which has none):
   Allowed:  "5 principle-candidates appended this week (0 personal,
             5 bootstrap-raw-scan origin)"
   Allowed:  "CLARIFICATIONS open: 12; new this week: 0;
-            types: people-bare-name × 7, thread-stale-warn × 4"
+            types: person-cluster × 7, thread-stale-warn × 4"
   Allowed:  "global-navigator was last active 14 days ago, scheduler
             has not fired"
   Forbidden: "the owner is avoiding the relocation decision, per
@@ -272,8 +271,7 @@ Reader alignment — output only. The owner (a human) reads this digest.
 Decide the status you owe them FIRST — which items, counts, and states
 to surface — WITHOUT regard for how it reads. Only then let the
 universal presentation floor shape the WORDING:
-  - _system/docs/communication-baseline.md — conclusion first, high
-    signal, no filler, no flattery
+  - _system/docs/communication-baseline.md — universal presentation floor
 Use ONLY that engine-level floor here. Do NOT read SOUL or the
 constitution for style: this variant's input isolation deliberately
 excludes owner-data (see the hard constraint above), and that
@@ -373,8 +371,7 @@ untouched by this: which findings you surface, which section each
 belongs in, your confidence, and default-silence are all decided on
 the merits. Only then, WITHIN the schema and guards above, let the
 owner's profile shape the WORDING of each finding:
-  - _system/docs/communication-baseline.md — universal presentation
-    floor (conclusion first, high signal, no filler, no flattery)
+  - _system/docs/communication-baseline.md — universal presentation floor
   - _system/SOUL.md → "Context for Agents" / "Working Style", and the
     owner's presentation-delta principles surfaced in
     _system/views/constitution-core.md — how THIS owner reads (density,

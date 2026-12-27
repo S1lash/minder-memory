@@ -376,13 +376,13 @@ class ManifestContractValidationTests(unittest.TestCase):
         clear_minder_memory_env()
 
     def test_minor_version_drift_accepted(self):
-        # 2.5 still major-2 → accepted (forward-compat per ARCHITECTURE
+        # 2.9 still major-2 → accepted (forward-compat per ARCHITECTURE
         # §8.12.2)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             audiences = _audiences_file(tmp)
             data = _minimal_manifest()
-            data["format_version"] = "2.5"
+            data["format_version"] = "2.9"
             rc, _, _ = _run(data, tmp / "out.json", audiences)
             self.assertEqual(rc, 0)
             self.assertTrue((tmp / "out.json").exists())
@@ -1635,15 +1635,22 @@ class LegacyShapeCoercionTests(unittest.TestCase):
         _NormaliserHelper.walk(node)
         self.assertEqual(node["supersedes"], ["20260603-decision-x"])
 
-    def test_tier_int_coerced_to_string(self):
+    def test_person_tier_fields_are_not_emitted(self):
         node = {"tier1_objects": {"people": {"upserts": [
-            {"id": "x", "tier": 1,
+            {"id": "x", "tier": 1, "tier_suggested": "2",
              "origin": "work", "audience_tags": [], "is_sensitive": False},
         ]}}}
-        _NormaliserHelper.walk(node)
-        self.assertEqual(
-            node["tier1_objects"]["people"]["upserts"][0]["tier"], "1",
-        )
+        events = _NormaliserHelper.walk(node)
+        person = node["tier1_objects"]["people"]["upserts"][0]
+        self.assertNotIn("tier", person)
+        self.assertNotIn("tier_suggested", person)
+        # The drop is an event, not a silent deletion: a consumer has to be able
+        # to see that a field it sent was thrown away. (The old assertion named
+        # an id this code cannot produce, so it held whatever happened.)
+        dropped = [e for e in events or [] if e.get("fix_id") == "person-tier-drop-autofix"]
+        self.assertEqual(sorted(e["field_path"].rsplit(".", 1)[-1] for e in dropped),
+                         ["tier", "tier_suggested"])
+        self.assertEqual([e["after"] for e in dropped], [None, None])
 
     def test_invalid_hub_kind_dropped(self):
         node = {"hubs": {"updated": [

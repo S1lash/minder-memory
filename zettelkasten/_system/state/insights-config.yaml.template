@@ -1,7 +1,6 @@
-# Per-clone overrides for the smart-resolve engine driven by
-# `/minder:mem:resolve-clarifications`. The defaults below match a fresh clone;
-# uncomment and edit any line to override. Engine reads this file at
-# the start of every resolve session — no restart needed.
+# Per-clone automation overrides. The defaults below match a fresh clone;
+# uncomment and edit any line to override. Each reader loads this file at
+# the start of its run — no restart needed.
 #
 # Path: `_system/state/insights-config.yaml` (this template ships under
 # `.template` and is copied into place at first resolve run when the
@@ -65,3 +64,21 @@ biometric:
   # Only `threshold_tune_proposal` is whitelisted by default.
   biometric_calibration_proposal_classes:
     - threshold_tune_proposal
+
+# People automation. `create`: lint turns a candidate into a person when the
+# rule in SYSTEM_CONFIG → People Lifecycle holds (`auto`) or only proposes it
+# (`journal`). `attach_context`: a candidate identified from context, not from
+# an exact name, is linked automatically (`auto`) or proposed and asked
+# (`journal`). `historical`: which clusters from the history reach the queue —
+# every one of them (`all`), or only those mentioned more than once
+# (`recurring`); a cluster held back stays an open candidate, reaches the queue
+# when the person is mentioned again, and `/minder:mem:person:add` finds it at
+# any time. `queue_open_max`: how many unresolved `person-cluster` items the
+# queue may hold; while it is reached, the scan renders nothing new.
+people:
+  create: auto
+  attach_context: journal
+  # `historical` is the one key you do not fill in: the engine asks the question
+  # once, on the first run that meets the history, and writes your answer here.
+  # Until then it holds back names mentioned only once (`recurring`).
+  queue_open_max: 50

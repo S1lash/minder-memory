@@ -86,6 +86,11 @@ from lib.manifest import TEXT_SUFFIXES, repo_root, scan_targets  # noqa: E402
 from lib.manifest import load_manifest as _load_manifest  # noqa: E402
 from lib.portable import emit_lines  # noqa: E402
 
+# Registry rows are read through the pipeline's single registry reader, so the
+# linter sees every row the people core sees — a torn table included.
+sys.path.append(str(Path(__file__).resolve().parent.parent / "zettelkasten" / "_system" / "scripts"))
+from _common import registry_tables, table_cells  # noqa: E402
+
 
 # Ships EMPTY — this file is engine code, distributed to every friend's
 # clone. Naming the owner's identity, employer, or coworkers here would be
@@ -119,6 +124,18 @@ SANCTIONED_PRINCIPLE_HOMES = (
     "zettelkasten/5_meta/starter-pack/",
     "zettelkasten/0_constitution/CONSTITUTION.md",
     "zettelkasten/_system/scripts/tests/",
+)
+
+
+# The engine's name data lists first names and their variants — that is its
+# whole content — so a person whose registry Name or ID is a single word would
+# otherwise make the shipped name data a leak of that person. Only the
+# single-token people slice of the dynamic blacklist is skipped for these two
+# files; full names, hyphenated ids, projects, identity, the constitution slice
+# and the static blacklist still apply to them.
+SANCTIONED_NAME_DATA_HOMES = (
+    "zettelkasten/_system/scripts/name_variants.template.yaml",
+    "zettelkasten/_system/scripts/name_variants.yaml",
 )
 
 
@@ -551,59 +568,7 @@ def _finalize_pattern(value: str) -> str | None:
     return f"{prefix}{re.escape(v)}{suffix}"
 
 
-# --- Markdown table parsing (PEOPLE.md, PROJECTS.md) ------------------------
-
-
-def _split_table_row(line: str) -> list[str]:
-    s = line.strip()
-    if s.startswith("|"):
-        s = s[1:]
-    if s.endswith("|"):
-        s = s[:-1]
-    return [cell.strip() for cell in s.split("|")]
-
-
-def _is_separator_row(line: str) -> bool:
-    cells = _split_table_row(line)
-    return bool(cells) and all(re.fullmatch(r":?-{2,}:?", c) for c in cells)
-
-
-def parse_markdown_tables(text: str) -> list[dict]:
-    """Generic GFM-table parser: `[{'header': [...], 'rows': [[...], ...]}, ...]`.
-
-    Tolerant of a single stray blank line inside a table body (PEOPLE.md's
-    batch-append log occasionally leaves one between row runs) but stops at
-    two consecutive blank lines or any non-table content line — so it never
-    merges two distinct tables (they are always separated by a `##` heading
-    or a `---` rule in the files this reads).
-    """
-    lines = text.splitlines()
-    n = len(lines)
-    tables: list[dict] = []
-    i = 0
-    while i < n - 1:
-        if lines[i].strip().startswith("|") and _is_separator_row(lines[i + 1]):
-            header = _split_table_row(lines[i])
-            i += 2
-            rows: list[list[str]] = []
-            blank_run = 0
-            while i < n:
-                stripped = lines[i].strip()
-                if stripped.startswith("|"):
-                    rows.append(_split_table_row(lines[i]))
-                    blank_run = 0
-                    i += 1
-                elif stripped == "":
-                    blank_run += 1
-                    i += 1
-                    if blank_run >= 2:
-                        break
-                else:
-                    break
-            tables.append({"header": header, "rows": rows})
-            continue
-        i += 1
-    return tables
+# --- Registry rows (PEOPLE.md, PROJECTS.md) ---------------------------------
 
 
 _EMPTY_CELL_VALUES = {"", "-", "—"}
@@ -616,22 +581,25 @@ def _is_empty_cell(value: str) -> bool:
 
 
 def _id_name_rows_from_tables(text: str) -> list[tuple[str, str]]:
-    """Extract (id, name) pairs from every table whose header is
+    """Extract (id, name) pairs from every registry table whose header is
     `ID | Name | ...` (case-insensitive) — the shape PEOPLE.md's `## People` /
     `## Stale People` tables and PROJECTS.md's project tables share.
 
-    Tables with a different header shape are skipped automatically: PEOPLE.md's
-    2-column `## Removed` list (header `ID | Reason`, no `Name` column) and
-    PROJECTS.md's `Old ID | Status | Now part of` redirect table (first header
-    cell is `Old ID`, not `ID`) never match.
+    Tables are read by `_common.registry_tables`, one per `#`/`##` section,
+    with every row of a torn table. Tables with a different header shape are
+    skipped: PEOPLE.md's `## Removed` list (header `ID | Reason`, no `Name`
+    column) and PROJECTS.md's `Old ID | Status | Now part of` redirect table
+    (first header cell is `Old ID`, not `ID`) never match.
     """
+    lines = text.splitlines()
     out: list[tuple[str, str]] = []
-    for table in parse_markdown_tables(text):
-        header = [h.strip().lower() for h in table["header"]]
+    for table in registry_tables(lines):
+        header = [h.strip().lower() for h in (table.headers or ())]
         if not header or header[0] != "id" or "name" not in header:
             continue
         name_idx = header.index("name")
-        for row in table["rows"]:
+        for index in table.row_indexes:
+            row = table_cells(lines[index])
             if len(row) <= name_idx:
                 continue
             rid, name = row[0].strip(), row[name_idx].strip()
@@ -778,11 +746,8 @@ _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 def _read_frontmatter_fields(path: Path, fields: tuple[str, ...]) -> dict:
     """Minimal standalone frontmatter reader.
 
-    Deliberately does not import `zettelkasten/_system/scripts/_common.py`
-    (which has its own `read_frontmatter`) — this script ships standalone to
-    every friend's clone under `scripts/`, a different subsystem than the Minder Memory
-    pipeline package under `zettelkasten/_system/scripts/`, and stays
-    independently distributable without that cross-package coupling.
+    Tolerant by design: an unreadable file or malformed fence yields `{}`,
+    so one broken principle never aborts the scan.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -834,9 +799,48 @@ def _dedupe_into_patterns(candidates: list[str], seen: set[str]) -> list[str]:
     return patterns
 
 
-def build_dynamic_blacklist_tagged(root: Path) -> tuple[list[str], list[str]]:
+_REGEX_SYNTAX = set("[](){}|.*+?^$")
+
+
+def _static_single_token(pattern: str) -> bool:
+    """A static blacklist entry that is one literal word: no space, no hyphen, no
+    regex syntax once its word boundaries and escapes are taken off."""
+    core = pattern
+    if core.startswith("(?i)"):
+        core = core[4:]
+    core = re.sub(r"^\\b|\\b$", "", core)
+    literal = re.sub(r"\\(.)", r"\1", core)
+    return bool(literal) and not (_REGEX_SYNTAX & set(literal)) and _is_single_token(literal)
+
+
+def patterns_for(rel: Path, static: list[str], general: list[str], single_token: list[str],
+                 constitution: list[str]) -> list[str]:
+    """The patterns applied to one shipped file. `SANCTIONED_NAME_DATA_HOMES` skip the
+    single-token people slice and the one-word entries of the static blacklist;
+    `SANCTIONED_PRINCIPLE_HOMES` skip the constitution slice. Everything else applies."""
+    name_data = rel.as_posix() in SANCTIONED_NAME_DATA_HOMES
+    patterns = [p for p in static if not (name_data and _static_single_token(p))] + list(general)
+    if not name_data:
+        patterns += single_token
+    if not is_sanctioned_principle_home(rel):
+        patterns += constitution
+    return patterns
+
+
+def _is_single_token(value: str) -> bool:
+    v = value.strip()
+    return bool(v) and " " not in v and "-" not in v
+
+
+def build_dynamic_blacklist_tagged(root: Path) -> tuple[list[str], list[str], list[str]]:
     """Derive personal-data regex patterns from this instance's own data
-    registries, split into `(general_patterns, constitution_patterns)`.
+    registries, split into `(general_patterns, single_token_people_patterns,
+    constitution_patterns)`.
+
+    `single_token_people_patterns` come from a people-registry Name or ID with
+    no space and no hyphen; they are separated before the shared dedupe, so a
+    project or identity value equal to one still lands in `general_patterns`.
+    `main()` skips only this slice for `SANCTIONED_NAME_DATA_HOMES`.
 
     `general_patterns` come from people, projects, and identity (SOUL.md) —
     these apply everywhere, unconditionally. `constitution_patterns` come
@@ -859,15 +863,17 @@ def build_dynamic_blacklist_tagged(root: Path) -> tuple[list[str], list[str]]:
     so every candidate is caught by the placeholder guard and this returns
     two empty (or near-empty) lists — the linter still runs clean.
     """
-    general_candidates: list[str] = []
-    general_candidates.extend(_people_candidates(root))
+    people = _people_candidates(root)
+    single_token_candidates = [v for v in people if _is_single_token(v)]
+    general_candidates: list[str] = [v for v in people if not _is_single_token(v)]
     general_candidates.extend(_project_candidates(root))
     general_candidates.extend(_identity_candidates(root))
 
+    single_token_patterns = _dedupe_into_patterns(single_token_candidates, set())
     seen: set[str] = set()
     general_patterns = _dedupe_into_patterns(general_candidates, seen)
     constitution_patterns = _dedupe_into_patterns(_constitution_candidates(root), seen)
-    return general_patterns, constitution_patterns
+    return general_patterns, single_token_patterns, constitution_patterns
 
 
 def build_dynamic_blacklist(root: Path) -> list[str]:
@@ -876,8 +882,8 @@ def build_dynamic_blacklist(root: Path) -> list[str]:
     single-list design before the sanctioned-homes split existed. Kept for
     callers (tests, ad-hoc scans) that don't need the per-file exception
     `main()` applies; see `build_dynamic_blacklist_tagged` for that."""
-    general_patterns, constitution_patterns = build_dynamic_blacklist_tagged(root)
-    return general_patterns + constitution_patterns
+    general_patterns, single_token_patterns, constitution_patterns = build_dynamic_blacklist_tagged(root)
+    return general_patterns + single_token_patterns + constitution_patterns
 
 
 # Two files that are engine surface but must never be scanned: this gate (it
@@ -942,15 +948,10 @@ def main() -> int:
     skip = _self_excluded(root)
     targets = [p for p in scan_targets(root, manifest) if p.resolve() not in skip]
 
-    general_dynamic, constitution_dynamic = build_dynamic_blacklist_tagged(root)
-    always_raw = (
-        DEFAULT_BLACKLIST
-        + load_owner_blacklist(root)
-        + general_dynamic
-        + list(args.extra_pattern)
-    )
-    always_patterns = [re.compile(p) for p in always_raw]
-    constitution_patterns = [re.compile(p) for p in constitution_dynamic]
+    general_dynamic, single_token_dynamic, constitution_dynamic = build_dynamic_blacklist_tagged(root)
+    static_raw = DEFAULT_BLACKLIST + load_owner_blacklist(root)
+    general_raw = general_dynamic + list(args.extra_pattern)
+    compiled: dict[str, re.Pattern[str]] = {}
 
     # Built once. Empty on a fresh clone whose corpus has not filled in,
     # which makes the layer a no-op there rather than a false green.
@@ -965,11 +966,9 @@ def main() -> int:
         # SANCTIONED_PRINCIPLE_HOMES — see that constant. Every other
         # pattern class (people, projects, identity, static blacklist,
         # --extra-pattern) still applies everywhere, including here.
-        patterns = (
-            always_patterns
-            if is_sanctioned_principle_home(rel)
-            else always_patterns + constitution_patterns
-        )
+        patterns = [compiled.setdefault(p, re.compile(p))
+                    for p in patterns_for(rel, static_raw, general_raw, single_token_dynamic,
+                                          constitution_dynamic)]
         hits = scan_file(path, patterns)
         quote_hits = scan_file_for_corpus_quotes(path, corpus, relpath=rel.as_posix())
         if not hits and not quote_hits:

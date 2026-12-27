@@ -56,7 +56,7 @@ LEGACY_MARKER = "MINDER-ZTN"
 CURRENT_MARKER = "MINDER-MEMORY BEGIN"
 
 SKILL_PREFIX = "minder-mem-"
-SKILL_COUNT = 20
+SKILL_COUNT = 21
 
 # The harness paths an update must leave resolving: the global files the managed
 # block imports — read from the installer's own table, the one list

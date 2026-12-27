@@ -11,14 +11,13 @@ layer: system
 > `communication-baseline → Long-form deliverables`). Never pulled for ordinary
 > chat answers, so long-form work doesn't drag your whole identity into context.
 >
-> The universal spine (conclusion-first, structure, no fluff, no sycophancy)
-> lives in `communication-baseline`; your personal presentation deltas live in
-> your `ai-interaction` principles. Below is only what is specific to YOUR
-> long-form.
+> The communication baseline sets the general default. Your
+> `ai-interaction` principles describe how you prefer to receive information.
+> Use this recipe for preferences specific to long-form work.
 
-> e.g. "Lead every section with why it matters. Roughly half meaning, a third
-> facts, the rest story. A new layer every few minutes. End each part with the
-> rule we just learned. Ban filler and purple prose."
+> Example for a personal debrief. "Give each section a clear opening, introduce
+> a new fact or interpretation every few minutes, and close with what I
+> understand differently."
 
 {Write your long-form recipe here — density proportions, chapter cadence,
 narrative devices, hard bans. Empty until you define it; the spine in

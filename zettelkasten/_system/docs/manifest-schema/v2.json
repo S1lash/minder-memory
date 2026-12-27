@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:minder-memory:manifest-schema:v2.4",
+  "$id": "urn:minder-memory:manifest-schema:v2.5",
   "title": "Minder Memory engine batch manifest — v2.x",
   "description": "Universal output contract emitted by every Minder Memory engine skill that produces persistent state changes (/minder:mem:process, /minder:mem:maintain, /minder:mem:lint, /minder:mem:agent-lens). Single shape, distinguished by the top-level `processor` field. SemVer: MAJOR breaks consumers, MINOR additive (new optional fields, sections, entity types). Forward-compat slot `section_extras: jsonb` lives both top-level and per-section. Audience-tag whitelist enforcement happens at the Minder Memory registry layer (lint scan A.7 against AUDIENCES.md, owner-extensible per tenant) — this schema enforces type only. Concept-name format conformance is producer-side guarantee (Minder Memory normalisers in `_system/scripts/_common.py`); this schema does not re-validate the regex. Privacy trio (`origin`, `audience_tags`, `is_sensitive`) is required-slot on every Tier 0/1/2 entity emission with conservative-safe defaults applied at emission time.",
 
@@ -491,16 +491,13 @@
     },
     "tier1_person_entry": {
       "type": "object",
-      "description": "People upserts. Privacy trio NOT required at row level (PEOPLE.md is owner-curated registry — see batch-format.md `Owner-curated registries`); accepted opportunistically. `tier_suggested` is /minder:mem:maintain's soft suggestion (separate from `tier`) — applied only after owner approval via `/minder:mem:resolve-clarifications`.",
+      "description": "People upserts. Privacy trio NOT required at row level (PEOPLE.md is owner-curated registry — see batch-format.md `Owner-curated registries`); accepted opportunistically. A person carries no tier; `mention_count` mirrors the registry `Mentions` column written by `people_core.py recount`.",
       "required": ["id"],
       "properties": {
         "id":                    { "type": "string" },
         "display_name":          { "type": "string" },
         "org":                   { "type": "string" },
-        "tier":                  { "type": "string", "description": "Current tier as recorded in PEOPLE.md (T1 / T2 / etc.)." },
-        "tier_suggested":        { "type": "string", "description": "/minder:mem:maintain soft suggestion. Distinct from `tier`. Owner approval via CLARIFICATION; next batch carries application." },
         "mention_count":         { "type": "integer", "minimum": 0 },
-        "mention_count_delta":   { "type": "integer" },
         "origin":                { "$ref": "#/$defs/origin" },
         "audience_tags":         { "$ref": "#/$defs/audience_tags" },
         "is_sensitive":          { "$ref": "#/$defs/is_sensitive" },

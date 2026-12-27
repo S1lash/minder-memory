@@ -56,11 +56,11 @@ _PEOPLE_MD = """# People Registry
 
 ## People
 
-| ID | Name | Role | Org | Profile | Tier | Mentions | Last |
-|---|---|---|---|---|---|---|---|
-| ivan-petrov | Ivan Petrov | Dev | acme | [[ivan-petrov]] | 1 | 12 | 2026-01-02 |
-| anna-orlova | Anna Orlova | QA | acme | [[anna-orlova]] | 1 | 4 | 2026-01-02 |
-| petr-sinitsyn | Petr Sinitsyn | Analyst | acme | [[petr-sinitsyn]] | 2 | 2 | 2026-01-02 |
+| ID | Name | Role | Org | Profile | Mentions | Last |
+|---|---|---|---|---|---|---|
+| ivan-petrov | Ivan Petrov | Dev | acme | [[ivan-petrov]] | 12 | 2026-01-02 |
+| anna-orlova | Anna Orlova | QA | acme | [[anna-orlova]] | 4 | 2026-01-02 |
+| petr-sinitsyn | Petr Sinitsyn | Analyst | acme | [[petr-sinitsyn]] | 2 | 2026-01-02 |
 
 ## Removed
 
@@ -91,9 +91,9 @@ _PEOPLE_MD = """# People Registry
 
 ## Stale People
 
-| ID | Name | Role | Org | Profile | Tier | Mentions | Last | Reason |
-|---|---|---|---|---|---|---|---|---|
-| olga-brave | Olga Brave | PM | acme | [[olga-brave]] | stale | 1 | 2025-01-01 | no contact for a year |
+| ID | Name | Role | Org | Profile | Mentions | Last | Reason |
+|---|---|---|---|---|---|---|---|
+| olga-brave | Olga Brave | PM | acme | [[olga-brave]] | 1 | 2025-01-01 | no contact for a year |
 """
 
 # The same registry after the schema migration: the kind and the successor are
@@ -103,9 +103,9 @@ _PEOPLE_MD_DECLARED = """# People Registry
 
 ## People
 
-| ID | Name | Role | Org | Profile | Tier | Mentions | Last |
-|---|---|---|---|---|---|---|---|
-| ivan-petrov | Ivan Petrov | Dev | acme | [[ivan-petrov]] | 1 | 12 | 2026-01-02 |
+| ID | Name | Role | Org | Profile | Mentions | Last |
+|---|---|---|---|---|---|---|
+| ivan-petrov | Ivan Petrov | Dev | acme | [[ivan-petrov]] | 12 | 2026-01-02 |
 
 ## Removed
 

@@ -2,20 +2,19 @@
 
 **Last Updated:** REPLACE_WITH_DATE
 
-All people mentioned in the system. New entries appear automatically when
-`/minder:mem:process` resolves a name during transcript processing.
+All people mentioned in the system. A person is added only from a candidate — see
+SYSTEM_CONFIG → People Lifecycle (`_system/docs/SYSTEM_CONFIG.md`).
 
 **Schema:**
-- `Tier` — 1 (has profile OR mentions ≥ 8), 2 (3–7 mentions), 3 (1–2), `stale` (0 mentions + no profile)
-- `Mentions` — 1-per-file count across `_records/` and PARA. Recomputed by `/minder:mem:bootstrap` and `/minder:mem:maintain`
-- `Last` — latest `created` date where person appears in frontmatter
-- Tier `stale` → row MUST be moved to `## Stale People` (split-table) and populate `Reason` per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`).
+- `Mentions` — 1-per-file count across `_records/` and PARA. Written only by `people_core.py recount` (SYSTEM_CONFIG → Mention counting)
+- `Last` — latest `created` date among the files that name the person in `people:`. Written only by `people_core.py recount`
+- A row moved to `## Stale People` carries a `Reason` per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`).
 
 ---
 
 ## Owner
 
-The person this base belongs to. Kept in its own section, separate from the general table, because tier mechanics — mention counting, promote, demote — do not apply to them: they are present in nearly everything, so a count carries no signal.
+The person this base belongs to. Kept in its own section, separate from the general table, because mention counting does not apply to them: they are present in nearly everything, so a count carries no signal.
 
 - **Identifier** — derived from `_system/SOUL.md → ## Identity → Name:` by the same `firstname-lastname` rule as every other row. It is the id used in `speaker:` on observation records.
 - **Always a valid identity.** Identity checks treat the owner identifier as registered by definition — it is never reported as an identifier missing from the registry.
@@ -30,18 +29,28 @@ The person this base belongs to. Kept in its own section, separate from the gene
 
 ## People
 
-Sorted by mentions desc within tier.
+Ordered by `Mentions` descending, then by ID — the order is written by `people_core.py recount`.
 
-| ID | Name | Role | Org | Profile | Tier | Mentions | Last |
-|---|---|---|---|---|---|---|---|
-| _(empty)_ | | | | | | | |
+| ID | Name | Role | Org | Profile | Mentions | Last |
+|---|---|---|---|---|---|---|
+| _(empty)_ | | | | | | |
 
 ---
 
 ## Stale People
 
-People with `Tier: stale`. Per Archive Contract Form B, every row here carries a `Reason` cell — free-form one-sentence rationale. Forward-only: rows that became stale before contract adoption are not backfilled.
+People the owner moved out of `## People` as archival. Per Archive Contract Form B, every row here carries a `Reason` cell — free-form one-sentence rationale. `recount` keeps counting these rows.
 
-| ID | Name | Role | Org | Profile | Tier | Mentions | Last | Reason |
-|---|---|---|---|---|---|---|---|---|
-| _(empty)_ | | | | | | | | |
+| ID | Name | Role | Org | Profile | Mentions | Last | Reason |
+|---|---|---|---|---|---|---|---|
+| _(empty)_ | | | | | | | |
+
+---
+
+## Removed
+
+Identifiers that left circulation per Identity Contract (`_system/docs/SYSTEM_CONFIG.md`). `Kind` is one of `merge`, `rename`, `split`, `void`, `forget`; `Successor` names the successor for `merge` and `rename`, the successors for `split`, and is empty for `void` and `forget`.
+
+| Old ID | Kind | Successor | Date | Reason |
+|---|---|---|---|---|
+| _(empty)_ | | | | |

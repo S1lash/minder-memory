@@ -43,7 +43,7 @@ report + JSON manifest emission per `emit_batch_manifest.py`).
 
 | Скилл | Типичный trigger для CLARIFICATIONS |
 |---|---|
-| `/minder:mem:bootstrap` | Неоднозначный tier человека, неясный thread closure, двусмысленный current focus, person identity collision |
+| `/minder:mem:bootstrap` | Неясный thread closure, двусмысленный current focus |
 | `/minder:mem:process` | Роль упомянутого неясна, splitting решение неоднозначно, cross-domain mapping сомнителен, domain value не resolved cascade'ом (`domain-resolution`) |
 | `/minder:mem:maintain` | Thread вероятно закрылся, но confidence < 90% |
 | `/minder:mem:lint` | Вероятный дубль с similarity < 95%, Evidence Trail backfill — какая трактовка |
@@ -63,11 +63,11 @@ migrating existing open items.
 | Type | Raised by | Trigger | Conservative default |
 |---|---|---|---|
 | `thread-hub-ambiguous` | `/minder:mem:maintain` | 2+ hubs pass topic filter with score ≥ 2 for the same thread | Skip linkage; thread stays without `hub:` |
-| `tier-promote-suggested` | `/minder:mem:maintain` | Person mentions cross a tier-up threshold | No tier change applied |
+| `person-cluster` | `/minder:mem:lint` Scan C.2 (`people_core.py render-queue`) | An open cluster of person candidates — mentions that may be one person — that no measured rule decided: no exact match, no learned alias, no repeated dismissal, no automatic creation. One item per probable person, rewritten in place as the cluster changes; `Prior answer` carries the owner's past decision on the same bare name — a cluster carrying a surname gets none, since the same first name there belongs to someone else | Candidates stay open with their markers and `people_pending`; nothing is written to the registry. Owner resolves via `person-create` / `person-attach` / `person-dismiss` / `person-split` / `person-detach`; the item is archived when its cluster is decided (`## People Lifecycle`) |
 | `principle-drift` | `/minder:mem:process` | `/minder:mem:check-decision` verdict violated at confidence ≥ 0.8 on an eligible artefact from the current batch — a knowledge note typed `decision`, or a record with `kind: observation` that the subagent flagged into `tradeoff_framing_records[]`, per §3.7.5. Each path selects on a field the layer it targets actually carries | Capture in trail; behaviour unchanged this batch |
 | `principle-drift-retro` | `/minder:mem:lint` Scan F.2 | Same verdict + threshold as `principle-drift`, but on a historical decision-record re-checked against the current constitution tree. Trigger: explicit `--rescan-drift --days N` OR auto path on detecting `git log --since="${f2_last_ran_at}" -- 0_constitution/{axiom,principle,rule}/` non-empty | Capture in trail; owner reviews whether the principle edit was intentional |
-| `people-bare-name` | `/minder:mem:process` (Step 3.7 escape hatch), `/minder:mem:lint` Scan C.5 (on aggregation), `/minder:mem:bootstrap` | A transcript mention whose name resolves to nobody in `PEOPLE.md`. Routine one-off mentions go to `people-candidates.jsonl` instead; this type is raised only when the high-importance escape hatch or C.5 promotion fires | Surface only. No profile is created and no `PEOPLE.md` row is written — per doctrine §3.6 there is no silent profile creation. Owner resolves via `/minder:mem:resolve-clarifications` (`resolve-bare-name` / `create-profile` / `dismiss`) |
-| `person-identity` | `/minder:mem:process` (Step 3.7 escape hatch), `/minder:mem:bootstrap` | A mention that needs an identity decided — a new person, or a choice between existing candidates in `PEOPLE.md` | Surface only, same contract as `people-bare-name`. On `create-profile` the resolve skill writes `3_resources/people/{id}.md` + the `PEOPLE.md` row |
+| `person-consistency` | `/minder:mem:lint` Scan C.1 | `people_core.py check` found a class it does not autofix (`decision-not-applied` and `mentions-stale` are autofixed): one item per class, listing the addresses | Surface only; owner picks the correct decision → `person-detach` / `person-attach` / `person-dismiss` |
+| `people-backfill-pending` | `/minder:mem:lint` Scan A.16 | `people_backfill.py status` reports `done: false` — history from before the people lifecycle is not converted yet | One item with what is left per stage and the command `/minder:mem:lint --people-backfill`; never autofixed |
 | `domain-resolution` | `/minder:mem:process` (Step 3.4.5) | Domain value cannot be resolved by the cascade `normalize_domain` → whitelist → LLM remap → trivial-vs-material | Drop the unmatched value; remaining `domains:` entries kept (possibly `[]`) |
 | `process-compatibility` | every skill writing manifests | Schema deviation that would break the manifest contract with downstream consumers | Suspend that section's manifest emission until owner resolves |
 | `concept-drift-on-reprocess` | `/minder:mem:process --reprocess-corpus` (Step 3.5) | Matcher's new `concepts:` set differs from prior set by > 50 % of the union (symmetric-difference / union ratio) | Apply the new (matcher-canonical) set; surface for owner audit, do not gate the write |
@@ -179,6 +179,33 @@ low-per-decision-value). A new layer is admitted only by the same test.
   needs no judgment about meaning,
   only a count. Backstop: none needed — a poorer re-collect is simply kept,
   never lost.
+- **People registry counts** — `people_core.py recount`. Writes the
+  `Mentions` and `Last` columns of `PEOPLE.md`, orders `## People` by
+  mentions, and corrects a `Profile` cell that denies a profile the person has:
+  an empty cell, a dash or `[[id]] (archived)` becomes `[[id]]` when
+  `3_resources/people/{id}.md` exists. Three-property check: (1) deterministic —
+  the counts are a pure function of the corpus (`people_lib.count_mentions`: the
+  number of files naming the id in `people:`, and the latest `created` among
+  them), the cell of whether that file exists; (2) conservative-safe — it
+  overwrites a derived value, or a `Profile` cell the file itself contradicts,
+  and nothing else: any other text in that cell stays, a cell is never emptied,
+  and a wrong count is corrected by the next run; (3) low-per-decision-value —
+  neither a count nor the existence of a file has a reading the owner could
+  choose differently. Applied by
+  `/minder:mem:process` Step 3.8 and by the people core after every operation
+  that changes `people:` or the registry; `/minder:mem:lint` C.1 is the
+  backstop (`mentions-stale`).
+- **Recorded people decisions** — `people_core.py apply-pending`. Applies the
+  edits of a decision about a person candidate that is already in
+  `people-resolutions.jsonl` but whose edits did not land, as after an
+  interrupted run. Three-property check: (1) deterministic — the edits are
+  stored in the decision itself and applied exactly as written; (2)
+  conservative-safe — an edit whose file no longer matches is never forced:
+  the decision is reported as `decision-drift` and left to the owner; (3)
+  low-per-decision-value — the decision was already taken, by the owner or by
+  a measured rule, so asking again offers nothing new, and every applied
+  decision stays exactly reversible by `person-detach`. Applied by
+  `/minder:mem:lint` C.1 (`decision-not-applied`).
 
 ---
 
@@ -198,19 +225,15 @@ hardcode `/` or `C:\`; run scripts via `bash`/`python3` (no exec-bit); keep
 
 Canonical rules, разделяемые между скиллами. Single source of truth.
 
-### Mention counting (применяется в `/minder:mem:process`, `/minder:mem:maintain`, `/minder:mem:bootstrap`)
+### Mention counting (`people_lib.count_mentions`, written by `people_core.py recount`)
 
-- **1 mention = 1 file**, где person появляется в `people:` frontmatter array OR является subject of record/note
-- Не per-utterance, не per-topic. Длинная встреча с 6 упоминаниями человека = +1 mention, не +6
-- Monotonic — counts только растут при `/minder:mem:process`. Decrements только при удалении нот (редкий случай, делается manually или `/minder:mem:lint` при dedup)
-- `last_mention` date = latest `created` date across files referencing person
+- `Mentions` — the number of `*.md` files under `_records/`, `1_projects/`, `2_areas/`, `3_resources/` and `4_archive/` (except `3_resources/people/`) whose `people:` names the id. One file is one mention, however often the person is named in it
+- `Last` — the latest `created` among those files
+- `recount` writes both columns for every row of `## People` and `## Stale People` and orders `## People` by `Mentions` descending, then by id; in the same rows it corrects a `Profile` cell that denies an existing profile (`### Autonomous resolution layers` → People registry counts). It is called by the people core after every operation that changes `people:` or the registry, by `/minder:mem:process` Step 3.8, and by `/minder:mem:lint` C.1 (autofix of `mentions-stale`). The two columns are never written by hand
 
-### People inclusion in `people:` frontmatter (применяется в `/minder:mem:process`)
+### People in `people:` frontmatter
 
-- **Inclusion-biased**: если person resolved и упомянут в content (не noise) — добавлять в `people:` array
-- Не применять эвристику "central to note" — это subjective и source of gaps
-- **Bare first name** (без фамилии, не резолвится в full ID) → **append в `_system/state/people-candidates.jsonl`** (buffer) через `python3 _system/scripts/append_person_candidate.py`. **НЕ добавлять** в `people:`, **НЕ** raise CLARIFICATION per mention. `/minder:mem:lint` Scan C.5 еженедельно агрегирует buffer и promotes только recurring/information-rich candidates в CLARIFICATIONS. Rationale: снижает friction для one-off mentions (redesigned 2026-04-24).
-- **Escape hatch** — raise CLARIFICATION immediately только при одном из явных сигналов: (a) external/client meeting, (b) full surname присутствует elsewhere в transcript но не сматчился из-за STT artifact, (c) user tag `@resolve-now`, (d) role+context полностью specified в mention. Подробности — `/minder:mem:process` Step 3.8.
+Who is written into `people:`, and what becomes of every other mention of a person — `## People Lifecycle`.
 
 ### OPEN_THREADS grain (применяется в `/minder:mem:bootstrap`, `/minder:mem:maintain`)
 
@@ -226,50 +249,9 @@ Canonical rules, разделяемые между скиллами. Single sour
 - При closure thread — убрать из hub's Open Questions, добавить resolution в hub's `## Ключевые выводы`
 - `/minder:mem:lint` nightly verifies consistency: для каждого thread с `hub:` проверить существование hub и отсутствие drift между thread state и hub content
 
-### Tier assignment (применяется в `/minder:mem:bootstrap`, `/minder:mem:maintain`, `/minder:mem:lint`)
+### Profile template
 
-- **Tier 1** — profile существует в `3_resources/people/{id}.md` OR mentions ≥ 8
-- **Tier 2** — mentions 3-7 (no profile)
-- **Tier 3** — mentions 1-2 (no profile)
-- **stale** — 0 mentions, no profile (candidate для archival, но не автоматически)
-- `/minder:mem:process` при добавлении нового человека: если creates profile → Tier 1, else Tier 3. Не пересчитывает existing entries
-- `/minder:mem:maintain` при incremental update: **предлагает** promote Tier (3→2, 2→1) через CLARIFICATION `tier-promote-suggested`. **Никогда не применяет автоматически** — apply через `/minder:mem:resolve-clarifications` (owner confirms, skill diffs PEOPLE.md tier column). Никогда не demote (это `/minder:mem:lint` territory)
-- Profile creation: для new person — inline в `/minder:mem:process` при достаточном контексте. Для existing person crossing Tier 1 threshold без profile — `/minder:mem:lint` generates profile skeleton при reviewed tier
-
-### Profile template (canonical — applied by `/minder:mem:process`, `/minder:mem:lint`)
-
-Все profiles (existing + auto-generated) match canonical template:
-
-```yaml
----
-id: {person-id}
-name: "{Name cyrillic}"
-role: {role}
-org: {org}
-tags:
-  - person/{id}
-  - org/{org}
-  - role/{role}
----
-
-# {Name cyrillic}
-
-**Role:** {role summary one line}
-
-## Контекст
-
-{Narrative — role, relationship, recent notable context}
-
-## Мои наблюдения
-
-{Private — owner's subjective opinions. Structurally required section. NEVER auto-generated content. Auto-generation emits placeholder `_(заполняется вручную)_`}
-
-## Упоминания
-
-- [[note-id]] — {brief hint, date}
-```
-
-Order mandatory: frontmatter → `# Name` → `**Role:**` → `## Контекст` → `## Мои наблюдения` → `## Упоминания`.
+The one person profile template is `5_meta/templates/person-template.md` (its first ```` ```markdown ```` block). `people_core.py create` writes a profile from it and from nothing else. A registry row whose profile is missing gets one from the same template, holding only the row's name, role and organisation: `people_core.py attach` makes it together with the first link, and the conversion of the history for every such row — or brings the archived profile back.
 
 ### Log file ownership
 
@@ -283,6 +265,7 @@ Order mandatory: frontmatter → `# Name` → `**Role:**` → `## Контекс
 - `resolve-sessions/{date}-{sid}.md` — written ONLY by `/minder:mem:resolve-clarifications` (one file per session, owner-readable narrative; `is_sensitive: true` by default)
 - `lens-resolution-history.jsonl` — written ONLY by `/minder:mem:resolve-clarifications` interactive owner clicks (append-only precedent index; auto-mode applies do NOT write here — engine never trains on engine)
 - `identity-gate.jsonl` — written ONLY by `identity_gate.py`, invoked from `/minder:mem:resolve-clarifications` Class I.5 (append-only per-identity scan record: command, exit code, residue count, HEAD). Created on first write; a base that has never retired an identity has no such file, and that is not a defect. `/minder:mem:lint` A.8 (9) reads it to corroborate an archived resolution's `gate` block — the reason it exists is that a payload alone is the writer's account of its own work
+- `people-resolutions.jsonl` — written ONLY by `people_core.py` (called by `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add`) and by `people_backfill.py`. Append-only journal of decisions about person candidates; every decision carries its edits and is undone only by a `detach` decision, never by rewriting a line
 - `last-resolve-tick.txt` — written ONLY by `/minder:mem:resolve-clarifications` (high-water marker for «modified since» lens-output scan)
 - `insights-config.yaml` — owner-mutable; engine creates from `.template` on first resolve run when missing, never rewrites
 - Cross-reads OK (activity detection, context sourcing)
@@ -300,14 +283,17 @@ write territory; ENGINE_DOCTRINE §4 points here rather than restating it, and
 
 | Operation | Authorised skill | Rationale |
 |---|---|---|
-| Create new records / notes / tasks / events | `/minder:mem:process` only; a person profile also `/minder:mem:resolve-clarifications` on the owner's approval | Extraction from sources is the process domain; knowledge from a resolve session reaches it through the inbox |
+| Create new records / notes / tasks / events | `/minder:mem:process` only | Extraction from sources is the process domain; knowledge from a resolve session reaches it through the inbox. A person is not created here — see the people rows below |
 | Aggregate note `- [ ]` tasks → `TASKS.md`; note `📅` events → `CALENDAR.md` | `/minder:mem:process` only | Derived aggregates (views over note items), NOT owner-authored files. Owner owns only the `## Stale` task section (preserved across regens). Completeness is guaranteed by `reconcile_tasks.py` / `reconcile_calendar.py` (Step 4.1/4.2 gate), not a full re-walk each run |
 | Create a **full** hub (3+ note threshold) / update hub content (`Текущее понимание`, chronological map, changelog) in `5_meta/mocs/` | `/minder:mem:process` (additive, non-destructive) | Process records a batch's contribution; it MUST NOT full-rewrite `Текущее понимание` (single-batch view would destroy cross-batch synthesis). From-scratch re-synthesis is surfaced by `/minder:mem:lint` D.4 (`hub-stale-vs-material`), applied by owner — the synthesis layer is never auto-rewritten. (A lens-proposed **stub** hub is the separate lane below — `/minder:mem:resolve-clarifications`.) |
 | Regenerate `HUB_INDEX.md` | `/minder:mem:maintain` (full rebuild) + `/minder:mem:process` (additive: append a newly-created hub) | Derived index of hub files. Drift (index behind on-disk hubs) is caught deterministically by `/minder:mem:lint` A.6.2 (`hub-index-incomplete`) → owner regens via `/minder:mem:maintain` |
-| Increment PEOPLE.md `Mentions` column | `/minder:mem:process` only | Per-file counting happens inline at batch write |
+| Write PEOPLE.md `Mentions` / `Last` and the order of `## People`; correct a `Profile` cell that denies an existing profile | `people_core.py recount` only — called by `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add` and `people_backfill.py` | Derived from the corpus and the profile files by one function (`### Mention counting`); the counts are never written by hand |
 | Modify body of existing records/notes | `/minder:mem:process` (initial) + `/minder:mem:lint` (dedup merge only) + `/minder:mem:resolve-clarifications` (owner-approved diffs) | Any other content write is a row below |
 | Append `threads:` back-ref to record/note frontmatter | `/minder:mem:maintain` only | Structural metadata — body never touched |
-| Tier change in PEOPLE.md (promote or demote) | **via `/minder:mem:resolve-clarifications` only** | Never auto-applied — surfaces CLARIFICATION |
+| Create a person (`## People` row + profile) / forget a person | `people_core.py` only — `create` from `/minder:mem:lint` (the rule in `## People Lifecycle`), `/minder:mem:resolve-clarifications` and `/minder:mem:person:add` (owner); `forget` from `/minder:mem:resolve-clarifications` Class I | A person is born only from a candidate. A row that appeared any other way is caught by `people_core.py check` (`registry-row-without-provenance`) |
+| Write candidate markers `<!--cand:…-->`, `people_pending:`, and the `people:` / `tags: person/…` entries of a person recognised exactly, at the moment a note is created | the `/minder:mem:process` subagent that creates the note | Capture, not a decision: exact recognition against the registry built in Step 0.2 decides nothing new (`## People Lifecycle`) |
+| Append to `people-candidates.jsonl` / `people-resolutions.jsonl`; every marker, `people_pending:`, `people:` / `tags: person/…` change a people decision makes | `people_core.py` only — called by `/minder:mem:process` (occurrences, context links under `attach_context: auto`), `/minder:mem:bootstrap` (occurrences from the owner's «People who matter» table), `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add`; `people_backfill.py` for history | One writer per file, so every decision is recorded and reversible (`## People Lifecycle`) |
+| Move a row from `## People` to `## Stale People` | owner direct edit | Archival, not an identity change; `recount` keeps counting both sections |
 | Thread closure (Active → Resolved in OPEN_THREADS.md) | **via `/minder:mem:resolve-clarifications` only** | Never auto-applied regardless of signal strength |
 | Append row to OPEN_THREADS.md `## Active` | `/minder:mem:maintain` (strategic-grain thread opening) + `/minder:mem:resolve-clarifications` (auto-mode or owner click on `open_thread_add` lens hint) | Two write-modes, one owner each: maintain opens threads it detects at strategic grain; resolve applies lens/owner additions. Both additive; provenance via inline `from_lens` comment. `/minder:mem:process` never writes here (context-only) |
 | Create new hub stub in `5_meta/mocs/` | `/minder:mem:resolve-clarifications` (`hub_stub_create` lens hint) OR owner-curated | New hub carries `from_lens:` in frontmatter; lint_hub_integrity passes the stub |
@@ -327,7 +313,8 @@ write territory; ENGINE_DOCTRINE §4 points here rather than restating it, and
 | Drop a file in `_sources/inbox/resolve-clarifications/` | `/minder:mem:resolve-clarifications` Step 6.5, on the owner's approval | The only path from a resolve session into knowledge. Flat file, shape in that step; `/minder:mem:process` then treats it as any other source |
 | Write `## Health Snapshot` block in CURRENT_CONTEXT.md | `/minder:mem:maintain` only (via `render_health_snapshot.py`, integrated into CURRENT_CONTEXT regen chain) | Extension of existing CURRENT_CONTEXT regen — derived view, not new content. ≤15 lines, life-connection focused. |
 | Write rows in `1_projects/PROJECTS.md` (create, retire, reclassify) | `/minder:mem:resolve-clarifications` (identity changes — already the writer for `project-identity` items) + owner direct edit + `/minder:mem:bootstrap` (candidate seeding) | Identity is an owner decision, and resolve is the engine's one owner-driven write path. A retirement row names kind and successor per Identity Contract; without a named writer the contract has no obligee |
-| Write the retirement section of `3_resources/people/PEOPLE.md` (`## Removed`) | `/minder:mem:resolve-clarifications` (identity changes) + owner direct edit + `/minder:mem:bootstrap` (candidate seeding) | Same lane and same reason as the projects registry. Distinct from `## Stale People`, which is a tier drop (archival), not an identity change |
+| Update `Role` / `Org` of an existing `3_resources/people/PEOPLE.md` row and the body of a person profile | `/minder:mem:resolve-clarifications` `people-update` | A factual update about a person who already exists; it never creates or removes a row or a profile |
+| Write the retirement section of `3_resources/people/PEOPLE.md` (`## Removed`) | `/minder:mem:resolve-clarifications` Class I (identity changes, `forget` through `people_core.py forget`) + owner direct edit | Same lane and same reason as the projects registry. Distinct from `## Stale People`, which is an archival move, not an identity change |
 | Append to `_system/state/identity-gate.jsonl` | `identity_gate.py` only, invoked from `/minder:mem:resolve-clarifications` Class I.5 | Append-only, never rewritten, never pruned. The writer is the script rather than the skill on purpose: the record has to be a side effect of the scan actually running, not something the run composes about itself afterwards. A skill that writes this line by hand has produced a claim, not a proof |
 | Write AUTO-GENERATED zone of `5_meta/mocs/hub-cognitive-model.md` | `/minder:mem:maintain` only (via `render_cognitive_model_hub.py`, Step 7.9 — post-loop, after Step 7.8) | Pure projection of constitution `cognitive_axes` fields + candidate buffer; only the zone between the `<!-- AUTO-GENERATED: cognitive-model-hub -->` markers, never the owner's «portrait» above them. |
 
@@ -337,7 +324,7 @@ write territory; ENGINE_DOCTRINE §4 points here rather than restating it, and
    strategic-grain thread opening in `OPEN_THREADS.md ## Active` (a tracking
    entry, not synthesis). Hub `Текущее понимание` synthesis is explicitly NOT
    maintain's — that stays with process (additive) + owner via lint D.4.
-2. `/minder:mem:lint` NEVER applies closure or tier changes — only surfaces CLARIFICATIONS.
+2. `/minder:mem:lint` NEVER applies thread closure — only surfaces CLARIFICATIONS. The people decisions it takes on its own are exactly those `## People Lifecycle` allows.
 3. Hub `topic_relevance ≥ 1` required for hub ↔ thread linkage — pure people-overlap never links (prevents hub bloat).
 4. Dedup (similarity ≥ 95%) is the ONLY body-edit `/minder:mem:lint` performs — it merges, never deletes unilaterally.
 5. CLARIFICATIONS are the universal human-in-the-loop gate — any ambiguity at skill confidence below threshold writes a question, not a decision.
@@ -360,7 +347,9 @@ writer — defer to it on any discrepancy;** files without a territory row
 | `_system/state/OPEN_THREADS.md` | `/minder:mem:bootstrap`, `/minder:mem:maintain`, `/minder:mem:resolve-clarifications` | Strategic open threads (`## Active` opened by maintain / resolve; `/minder:mem:process` context-only) |
 | `_system/state/CLARIFICATIONS.md` | every skill | Owner-gated resolution queue |
 | `_system/state/principle-candidates.jsonl` | `/minder:mem:capture-candidate`, `/minder:mem:bootstrap`, `/minder:mem:lint` (F.5 archive) | Append-only principle buffer |
-| `_system/state/people-candidates.jsonl` | `/minder:mem:process`, `/minder:mem:bootstrap`, `/minder:mem:lint` (dismiss/archive) | Append-only people buffer |
+| `_system/state/people-candidates.jsonl` | `people_core.py append-occurrence`, called by `/minder:mem:process` and `/minder:mem:bootstrap` (the owner's «People who matter» table); the people backfill (B1, B4, B5) | Append-only buffer of person-candidate occurrences |
+| `_system/state/people-resolutions.jsonl` | `people_core.py`, called by `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add`; the people backfill (B1, B2, B6) | Append-only journal of decisions about person candidates; each carries its edits and is exactly reversible |
+| `_system/state/people-backfill.json` | `people_backfill.py`, each fact once | Two recorded facts about the people history: the registry was converted (`registry_converted_at` — `people_core.py check` reads it to tell a row older than the lifecycle from a row nobody can explain) and a whole run finished (`history_converted_at` — a mention that becomes linkable later is the nightly scan's work, not unfinished conversion) |
 | `_system/state/check-decision-runs.jsonl` | `/minder:mem:check-decision` | Append-only audit substrate (run + followup lines per invocation); consumed by `decision-review` lens + future cross-source autonomy analysis |
 | `_system/state/tick-telemetry.jsonl` | `record_tick_telemetry.py`, from each scheduler tick | Append-only token-consumption record, one line per tick, read from the tick's own transcript. Ticks only — a manual run writes nothing. Watched by `/minder:mem:lint` A.13, which is the only thing that can see the writer stop, because the writer never fails a tick |
 | `_system/state/identity-gate.jsonl` | `identity_gate.py`, from `/minder:mem:resolve-clarifications` Class I.5 | Append-only record that a per-identity residue scan actually ran — command, exit code, residue count, HEAD. Identity Contract Obligation 4's proof; `/minder:mem:lint` A.8 (9) matches an archived resolution against a line here rather than against a number the resolution wrote about itself |
@@ -368,7 +357,7 @@ writer — defer to it on any discrepancy;** files without a territory row
 | `_system/views/HUB_INDEX.md` | `/minder:mem:maintain` (rebuild) + `/minder:mem:process` (additive on hub create) | Hub registry (auto-generated) |
 | `_system/views/INDEX.md` | `/minder:mem:maintain` (via `render_index.py`) | Surface-line catalog of knowledge + archive + constitution + hubs (auto-generated, faceted by PARA / domains / cross-domain). Records and posts intentionally out of scope — own pipelines |
 | `_system/views/constitution-core.md` | `/minder:mem:regen-constitution` | Harness-loaded core principles |
-| `3_resources/people/PEOPLE.md` | `/minder:mem:bootstrap`, `/minder:mem:process`, `/minder:mem:lint` | People registry with tiers |
+| `3_resources/people/PEOPLE.md` | `people_core.py` (`create`, `forget`, `recount`), called by `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add`; `/minder:mem:resolve-clarifications` `people-update` (`Role` / `Org` of an existing row, profile body); `/minder:mem:bootstrap` (`## Owner`); owner (move to `## Stale People`); `/minder:mem:resolve-clarifications` Class I + owner (`## Removed`) | People registry — one row per person born from a candidate |
 | `1_projects/PROJECTS.md` | owner + `/minder:mem:bootstrap` (candidates) | Project registry |
 | `_system/roles/{id}/role.md` | `/minder:mem:role:add` (create), `/minder:mem:role:edit` (change) | One standing role, whole: frontmatter the engine owns, prose body in the owner's own language that the engine never parses |
 | `_system/roles/{id}/state/` | the role itself, inside a `/minder:mem:roles` tick | The role's memory between runs — arbitrary files it defines and maintains. Read at the start of every run, so a run that leaves them untrue corrupts the next one |
@@ -398,15 +387,17 @@ Owner-facing review path: `/minder:mem:resolve-clarifications` — interactive w
 | `close-thread` | thread-id | `resolution_text: "Решение принято, выкатили X"` |
 | `keep-thread-open` | thread-id | `(none)` |
 | `close-partial` | thread-id | `remaining_tasks: [ids], new_status: "needs-decision"` |
-| `promote-tier` | person-id | `from: 2, to: 1` |
-| `demote-tier` | person-id | `from: 1, to: 2, reason: "inactive"` |
 | `merge-notes` | kept-note-id | `deleted: [ids], merge_strategy: "A superset of B"` |
 | `dismiss-duplicate` | note-id | `(none)` |
-| `entity-retire` | entity-id | `kind: "merge \| rename \| split \| void", successor: "{id}" (merge and rename) \| successors: [{id}, ...] (split, ≥ 2) \| omitted (void), registry: "{path}", gate: {ts, command, exit_code: 0, residue_count: 0}` — an identity leaves circulation per Identity Contract; the `gate` block is the recorded per-identity scan that Obligation 4 requires, copied verbatim from the JSON line `identity_gate.py` printed; `ts` is what lets `/minder:mem:lint` A.8 (9) match the row against the gate's own log rather than against a number the row wrote about itself, and an archived row without the block is unproven. Interactive only, never `--auto-mode` |
+| `entity-retire` | entity-id | `kind: "merge \| rename \| split \| void \| forget", successor: "{id}" (merge and rename) \| successors: [{id}, ...] (split, ≥ 2) \| omitted (void, forget), registry: "{path}", gate: {ts, command, exit_code: 0, residue_count: 0}` — an identity leaves circulation per Identity Contract; the `gate` block is the recorded per-identity scan that Obligation 4 requires, copied verbatim from the JSON line `identity_gate.py` printed (for `forget`, from the `gate` of the summary decision `people_core.py forget` wrote); `ts` is what lets `/minder:mem:lint` A.8 (9) match the row against the gate's own log rather than against a number the row wrote about itself, and an archived row without the block is unproven. Interactive only, never `--auto-mode` |
 | `entity-reclassify` | entity-id | `from_category: "project", to_category: "trajectory", registry: "{path}", gate: {ts, command, exit_code: 0, residue_count: 0}` — the identity stays alive and changes category; no successor. Interactive only |
 | `backfill-evidence-trail` | note-id | `entries: [{date, source, action}]` |
-| `resolve-bare-name` | subject-string | `person: person-id` OR `ignore: true` |
-| `create-profile` | person-id | `from_tier: N, context_sources: [record-ids]` |
+| `person-create` | `person-cluster` item | `candidates: [ids], id: "{person-id}", name: "...", role: "...", org: "...", decisions: [ids]` — the owner creates a person from the cluster through `people_core.py create --basis owner` |
+| `person-attach` | `person-cluster` item | `candidates: [ids], person: person-id, decisions: [ids]` — `people_core.py attach --basis owner` |
+| `person-dismiss` | `person-cluster` item | `candidates: [ids], reason: one_off \| not_person, decisions: [ids]` — `people_core.py dismiss` |
+| `person-split` | `person-cluster` item | `groups: [{candidates: [ids], action: "person-create \| person-attach \| person-dismiss \| keep-open"}]` — the owner divides the cluster; `unlink` + `link`, then one action per group |
+| `person-correct` | candidate id | `places: [{path, line, n, person}], decisions: [ids]` — `people_core.py correct`; allowed without an item («in this line it is another Sasha») |
+| `person-detach` | candidate id | `reverses: decision-id, decisions: [ids]` — `people_core.py detach`; allowed without an item («this is not that person in note X») |
 | `fix-process` | (free-form) | `suggestion: "process Step X.Y ..."` |
 | `dismiss` | subject | `reason: noise | not-actionable | wontfix | stt-artifact` |
 | `defer` | subject | `until: YYYY-MM-DD` |
@@ -442,13 +433,15 @@ All six pipeline skills (`/minder:mem:process`, `/minder:mem:maintain`, `/minder
 
 The owner-driven role skills sit outside the matrix, each for its own reason. `/minder:mem:role:list` and `/minder:mem:role:ask` are read-only — no lock, nothing written, the role never run. `/minder:mem:role:add` and `/minder:mem:role:edit` take `.roles.lock` **narrowly and release it in a `finally`** — `edit` around the live write (a tick reads `role.md` while assembling a prompt, so an edit landing mid-tick would hand a role half of one version and half of another), `add` around its **Step 9 write** — the same reason as `edit`, and NOT around its trial run: the trial is `/minder:mem:roles --role {id}`, which acquires `.roles.lock` itself, so a caller holding it would deadlock the skill against its own gate and no role could ever be created. Neither holds the lock for the length of an owner conversation; both abort rather than wait if a tick already holds it.
 
+`/minder:mem:person:add` is an owner skill outside the matrix: it reads all seven locks and refuses while any is held; it takes `.resolve.lock` only around its write step (`create`, then `attach`) and releases it in a `finally`; invoked from `/minder:mem:resolve-clarifications` it runs under that skill's lock. `/minder:mem:process`, `/minder:mem:lint` and `/minder:mem:resolve-clarifications` call `people_core.py` under their own lock, and the core refuses a write whose lock is not held. `/minder:mem:resolve-clarifications --auto-mode` never calls the people operations of the core.
+
 `/minder:mem:resolve-clarifications` acquires `.resolve.lock` for both interactive and `--auto-mode` runs. Interactive mode reads all six pipeline locks (process / maintain / lint / agent-lens / content / roles) and aborts on any; it also pre-syncs via `/minder:mem:sync-data` (Step 0) so multi-device queues stay current. `/minder:mem:sync-data` and `/minder:mem:save` read **all seven** pipeline locks (process / maintain / lint / agent-lens / content / resolve / roles) and refuse while any is held — a rebase or a commit is equally unsafe under any running tick, and under `/minder:mem:roles` it is worse: `roles_guard.py` attributes every write in its diff window to the running role and reverts what falls outside that role's zone. Neither skill takes a lock of its own. The resolve skill's Step 9.1 releases `.resolve.lock` before reminding the owner to run save. **`--auto-mode` exception for `.lint.lock`:** auto-mode is dispatched by `/minder:mem:lint` Step 7.5 (lint holds its own lock during dispatch); treating that lock as competitor would deadlock the nightly chain. Auto-mode therefore proceeds when `.lint.lock` exists (it is the dispatcher's signature), aborts silently on any other pipeline lock (those should have cleared at lint's own Step 0.1; presence here means something genuinely went wrong — let the next nightly tick retry). Auto-mode also skips the Step 0 pre-sync (the dispatcher already synced, and lint's autofixes leave the working tree dirty) and never writes `lens-resolution-history.jsonl`.
 
 **Nightly cadence:** three scheduler ticks. Agent-lens at 03:00 (lens production isolated), lint at 05:00 (invariant scans → Step 7.5 dispatches resolve --auto-mode inline → consumes fresh lens hints + new clarifications), roles at 07:00 (every due role, sequentially). Roles runs last of the three and ahead of the day's first process tick, so an inbox note a role leaves is folded in the same morning; its 07:00 slot is also the floor for any role cadence anchor, since an anchor later in the day is never reached at tick time. The two-hour gap separates lens emission from resolve consumption at the scheduler-agent-context level — the agent that judges proposals in Step A.2/A.3 has not just produced lens body output, which prevents confirmation bias on its own emissions. Lint and resolve in one tick is acceptable because their reasoning shapes are ortogonal (invariant pattern-match vs experienced-owner judgement) — minor contextual bleed in exchange for operational simplicity (one tick consumes the CLARIFICATIONS lint just emitted).
 
 `/minder:mem:agent-lens-add` (lens creation wizard) is owner-driven, not in the lock matrix. It respects `/minder:mem:agent-lens`'s lock at pre-flight (would race on registry writes) but does not acquire its own — uses concurrent-edit detection (snapshot at Step 0, re-validate at write) to defend against rare parallel owner invocations.
 
-**`/minder:mem:bootstrap` не входит в lock matrix** — disposable one-shot skill (запускается при системной инициализации, disaster recovery, onboarding'е друга). User ensures system idle before running bootstrap (runs <1 раз в год после initial setup).
+**`/minder:mem:bootstrap` не входит в lock matrix** — disposable one-shot skill (запускается при системной инициализации, disaster recovery, onboarding'е друга). User ensures system idle before running bootstrap (runs <1 раз в год после initial setup). One step writes into a matrix-owned file: Step 3 appends the occurrences of the owner's «People who matter» table through `people_core.py append-occurrence --lock process`. Before it, bootstrap reads all seven locks and stops that step while any is held; it then creates `.processing.lock` and releases it in a `finally`.
 
 ---
 
@@ -611,9 +604,9 @@ category/specific-tag
 - Без пробелов
 
 ### Entity IDs (people, projects)
-- Lowercase
-- Короткое имя
-- `ivan-petrov`, `john-doe`, `acme-payments`, `project-alpha`
+- Lowercase, дефисы, без пробелов: `ivan-petrov`, `john-doe`, `acme-payments`, `project-alpha`
+- **Person id** — `firstname-lastname`, имя в той форме, в которой его называет владелец; однофамильцы — суффикс роли (`ivan-petrov-dev`). id без фамилии — только решением владельца. Автоматическое создание требует непустой `identity_slug` имени и фамилии (`## People Lifecycle`, R8)
+- **Project id** — короткое имя
 
 ---
 
@@ -639,6 +632,8 @@ layer: record
 kind: meeting              # optional — absence implies meeting (backward compat)
 people:
   - person-id
+people_pending:            # candidate ids of names not recognised exactly; present only when non-empty (People Lifecycle)
+  - cand-YYYYMMDD-xxxxxxxx-name-1
 projects:
   - project-id
 concepts:                  # canonical concept names per CONCEPT_NAMING.md (snake_case ASCII)
@@ -669,7 +664,9 @@ layer: record
 kind: observation          # mandatory
 speaker: {person-id of the owner from SOUL.md Identity; "unknown" если ambiguous}
 people:
-  - {упомянутые по имени}
+  - {узнанные точно}
+people_pending:            # candidate ids of names not recognised exactly; present only when non-empty (People Lifecycle)
+  - cand-YYYYMMDD-xxxxxxxx-name-1
 projects:
   - {если затронуты}
 concepts:                  # canonical concept names per CONCEPT_NAMING.md
@@ -813,6 +810,8 @@ projects:
   - project-id
 people:
   - person-id
+people_pending:  # candidate ids of names not recognised exactly; present only when non-empty (People Lifecycle)
+  - cand-YYYYMMDD-xxxxxxxx-name-1
 
 # contains: (OPTIONAL — include only when note has tasks/ideas/meetings)
 # Omit entirely if all counts are 0 or if the only non-zero count is obvious from type.
@@ -982,7 +981,7 @@ Full-text search по raw content: `grep -r "keyword" zettelkasten/_sources/`
 
 **Invariant:** every archival event captures a reason. The reason lives **with the entity** — never in a parallel log, never as derived state. One source of truth per archived entity.
 
-Archival event = transition where an entity stops being part of the active surface: knowledge-note moved to `4_archive/`, frontmatter `status: archived`, principle `status: archived`, registry row moved to a Deprecated/Stale section, lens `status: paused|archived`, person tier dropped to `stale`, candidate dismissed via CLARIFICATION resolution.
+Archival event = transition where an entity stops being part of the active surface: knowledge-note moved to `4_archive/`, frontmatter `status: archived`, principle `status: archived`, registry row moved to a Deprecated/Stale section, lens `status: paused|archived`, candidate dismissed via CLARIFICATION resolution.
 
 This contract applies **forward-only**: every archival event from contract adoption onward MUST carry a reason. Pre-existing archived entities are not backfilled.
 
@@ -1028,7 +1027,7 @@ Where the archived sub-table lives per registry:
 
 | Registry | Active section | Archived sub-table |
 |---|---|---|
-| `3_resources/people/PEOPLE.md` | `## People` (tier 1 / 2 / 3) | `## Stale People` (tier `stale`) |
+| `3_resources/people/PEOPLE.md` | `## People` | `## Stale People` (a row the owner moved out of active use) |
 | `1_projects/PROJECTS.md` | `## Active Projects`, `## Completed Projects` | `## Archived Projects` (status `archived` — dropped before completion; completed projects are not an archival event and do not require Reason) |
 | `1_projects/PROJECTS.md` | `## Active Projects`, `## Trajectories` | `## Retired Identifiers` (identity retirement — the `Successor` cell is the one Form A requires; a `split` row lists all of them, comma-separated) |
 | `_system/registries/SOURCES.md` | `## Active Sources`, `## Reserved Sources` | `## Deprecated Sources` |
@@ -1044,8 +1043,8 @@ For archival driven by a CLARIFICATIONS resolution or by a candidate-buffer dism
 
 | Source | Field | Required for actions |
 |---|---|---|
-| `_system/state/CLARIFICATIONS.md` Resolved Items | `**Rationale:**` | every action whose effect is archival: `dismiss`, `dismiss-duplicate`, `archive-hub`, `close-thread`, `demote-tier`, `merge-notes` (the merged-away side), `pursue-or-close` with `choice: close` |
-| `_system/state/people-candidates.jsonl` weekly-dismissed archive | `dismissal_reason` | every line written to `lint-context/weekly/{YYYY-WW}-people-candidates-dismissed.jsonl` |
+| `_system/state/CLARIFICATIONS.md` Resolved Items | `**Rationale:**` | every action whose effect is archival: `dismiss`, `dismiss-duplicate`, `archive-hub`, `close-thread`, `person-dismiss`, `merge-notes` (the merged-away side), `pursue-or-close` with `choice: close` |
+| `_system/state/people-resolutions.jsonl` | `reason` | every `dismiss` decision (`one_off` \| `not_person`) |
 | `_system/state/OPEN_THREADS.md` Resolved section | `resolution_text` (already required by `close-thread` action) | every entry under `## Resolved` |
 
 Skill enforcement: any resolution that triggers archival without populating the required field surfaces as `archive-reason-missing` CLARIFICATION.
@@ -1054,11 +1053,11 @@ Skill enforcement: any resolution that triggers archival without populating the 
 
 ### Cross-cutting rules
 
-- **Atomic write.** The archival flag (`status: archived` / row move / tier change) and the reason (`## Archive Note` / `Reason` column / required field) MUST land in the same write. No two-stage archival.
+- **Atomic write.** The archival flag (`status: archived` / row move) and the reason (`## Archive Note` / `Reason` column / required field) MUST land in the same write. No two-stage archival.
 - **Append-only.** Archive Notes and Reason cells are written once at archival time. Owner can later edit free-form text but never deletes the structure. Re-archival of an already-archived entity is a no-op (idempotency); a second `## Archive Note` block is forbidden.
 - **No parallel log.** There is no `log_archival.md`. Cross-entity «what was archived in period X» is a derived view, generated on demand by reading the entities themselves.
 - **Lint enforcement.** `/minder:mem:lint` adds an Archive-contract scan that emits `archive-note-missing` / `archive-reason-missing` CLARIFICATIONs for entities found in archived state without the required reason. Forward-only: pre-contract archived entities are not flagged.
-- **Suggested-action vocabulary stays unchanged.** The canonical `Resolution-action` table above already carries `reason` payload examples (`dismiss`, `demote-tier`, `archive-hub`); this contract elevates them from documented-payload to enforced-required for the archival subset.
+- **Suggested-action vocabulary stays unchanged.** The canonical `Resolution-action` table above already carries `reason` payload examples (`dismiss`, `person-dismiss`, `archive-hub`); this contract elevates them from documented-payload to enforced-required for the archival subset.
 
 ---
 
@@ -1091,6 +1090,7 @@ Birth of an identity is `## Entity Matching` below; this contract governs everyt
 | split | the entity became two or more | two or more required | one row turns out to be two namesakes | an umbrella that was really two efforts |
 | reclassify | entity stays alive, category changes | not applicable | a row that is an organization, not a person | a project becomes a trajectory |
 | void | the entity never existed | forbidden | a speech-to-text artefact that named no one | a placeholder id that never had content |
+| forget | the person is real but not tracked | forbidden | a one-off contact the owner does not keep | not applicable |
 
 ### Surfaces — roles, not paths
 
@@ -1120,13 +1120,13 @@ A hub whose own identifier is not `hub-{id}` for any registered identity is not 
 | IMMUTABLE | never touched, and excluded from the residue check by rule |
 | UNCLASSIFIED | a path no rule claims. Counted as residue, because a scan that silently skips what it does not recognise has a green verdict that means nothing. Coverage is inverted, not enumerated: the scan walks the whole base, and this engine grows by adding top-level regions |
 
-IMMUTABLE by rule: `_sources/`, manifests (they carry their own checksums), append-only logs, lens outputs, the resolved-clarification archive, and **the body of any record**. Rewritten history is not migration.
+IMMUTABLE by rule: `_sources/`, manifests (they carry their own checksums), append-only logs, lens outputs, the resolved-clarification archive (appended to, never rewritten), and **the prose of any record body**; link markup in it (`[[id…]]`, `**@id**`) and engine candidate markers (`<!--cand:…-->`) are LIVE. Rewritten history is not migration.
 
 Residue is the sum of four things, not one: live surfaces still naming the retired identifier, unclassified paths, malformed registry rows, and orphan namespaced tags. A per-identity run (`--identity`) drops the last three — coverage gaps, unreadable rows and orphans belong to the base as a whole, and letting them fail one identity's gate is the confusion the filter exists to remove.
 
 **Orphan namespaced tag** — a tag `{namespace}/{id}` whose namespace a registry claims and whose identifier that registry does not declare, live or retired. It is the one defect this contract cannot reach by its own method: every check above reasons *outward from a declared identity*, so an identifier that was never declared has nothing to reason from and is examined by nothing. Only namespaces a registry claims are judged — `topic/`, `domain/`, `type/` and the rest declare no identity — and each namespace belongs to exactly one registry, a collision being a defect of the declarations rather than something to resolve by picking one. Resolution is never automatic: registering the identity, retagging the note and dropping the tag are three different decisions and only the owner can tell which applies. The orphans a base already carries are listed in `_system/state/identity-orphan-baseline.txt`, a closed list that only shrinks — a new orphan is residue from the moment it appears.
 
-The class is decided by what the content *is*, not by which folder holds it, and the line runs inside a record file: its body is a historical artifact and is never rewritten, while its frontmatter is engine-managed classification and migrates like any other live surface. A record whose frontmatter still names a retired identity is residue; a record whose prose mentions it is history.
+The class is decided by what the content *is*, not by which folder holds it, and the line runs inside a record file: its prose is a historical artifact and is never rewritten, while its frontmatter and the link markup in its body are engine-managed and migrate like any other live surface. A record whose frontmatter still names a retired identity is residue; a record whose prose mentions it is history; link markup and markers in the same body migrate.
 
 ### Obligations
 
@@ -1147,12 +1147,71 @@ Resolution order by role: canonical hub → node card → node container README.
 
 ### References with no single target
 
-Two kinds leave references without one identifier to migrate to, and they resolve oppositely.
+Three kinds leave references without one identifier to migrate to, and each resolves its own way.
 
 - **void** — the identity never existed, so its references are frozen where they stand and excluded from the residue check.
 - **split** — the identity became several, and which successor a given reference means is decided by what that reference says, not by anything the registry holds. References neither freeze nor migrate: every live surface of a split identity surfaces as an owner decision among the declared successors, and residue is cleared one surface at a time by that decision. The completion rule is unchanged — zero live residue — only the route to it is manual.
+- **forget** — the person is real but not tracked: references are unlinked to their label or to the registry name, the id leaves every live surface, and nothing is frozen. The unlink is performed by `people_core.py forget` and proven by the same per-identity scan.
 
 **Enforcement.** Write path: `/minder:mem:resolve-clarifications` Class I, the declared writer of both registries' retirement sections — it refuses a row its kind's successor rule forbids, and finalises only against a clean per-identity scan. Read path: `_system/scripts/identity_audit.py`, run nightly by `/minder:mem:lint` A.8, which recomputes residue from the base itself and re-raises whatever a write path let through.
+
+---
+
+## People Lifecycle
+
+People enter the base one way, and the owner answers only the questions that need what the owner knows. The executable home is the people core: `_system/scripts/people_lib.py` (names, markers, the journal and its fold, edits, `check`) and `_system/scripts/people_core.py` (every write). History from before this lifecycle is converted by `_system/scripts/people_backfill.py`, run as `/minder:mem:lint --people-backfill`.
+
+### Invariants
+
+1. **One way to be born.** A row in `## People` and its profile appear only through `people_core.py create`, from a candidate. The one exception is the `## Owner` row, written by `/minder:mem:bootstrap`. Checked by `people_core.py check` (`registry-row-without-provenance`) at the `/minder:mem:process` final gate (the gate fails), in the nightly `/minder:mem:lint` (an item) and at the end of `/minder:mem:resolve-clarifications`. Before a base has converted its history the check stays quiet, since every row there predates the lifecycle; that «before» is the recorded completion of the registry stage (`_system/state/people-backfill.json`), never a guess from the registry — a row nobody can explain would otherwise switch off the check that exists to name it.
+2. **Everything not recognised exactly is a candidate with a marker.** A mention not recognised exactly gets a candidate id, a marker `<!--cand:ID-->` in every allowed place of every file where the name means this person, and the id in `people_pending:` of that file's frontmatter. A place where the same first name means somebody else — another surname follows it, or the text says so — carries no marker of this candidate, because one answer signs every marked place. Neither does an ordinary word that looks like a form of the name: the conversion of history skips a match written with a small letter unless the mention itself, or its quote, writes the name only so («мама»). A block id (`^task-…`) is never a place: a marker inside it or right after it cuts the id short, and `check` names it `marker-misplaced`; a marked or linked place followed by the surname of another registry person is `marker-on-namesake`, and `correct` settles it.
+3. **Every decision is addressed by a candidate id and is exactly reversible.** A decision in `_system/state/people-resolutions.jsonl` carries its edits; undoing it is a `detach` decision whose own edits return the files to their state before the undone decision. **An undone answer stays undone:** no run gives it to that mention again — not by a learned alias, a repeated dismissal, the context, automatic creation or the conversion of the history (`E_UNDONE`), also after the person was merged or renamed. The owner may answer anything, the same answer included. **A single place is corrected without undoing the answer:** `people_core.py correct` takes places away from a mention, or gives them to the person they name. For a mention still open it is one `correct` decision; under a standing link it is a `detach` and the same answer for the places that are left. A link the owner took out of a note by hand is not put back: `check` reports the decision as `decision-drift`, and `person-detach` records what the owner did.
+4. **Exact recognition is the model's judgement, not a recorded decision.** When `/minder:mem:process` recognises a name as a person the registry already knows, it writes the link and the id into `people:` itself: no candidate, no occurrence, no line in `people-resolutions.jsonl`. Nothing afterwards can tell that reading apart from a mistake — the mention line it writes is what `Mentions` then counts. That is deliberate: a base where every named mention became a question would ask about nothing else. It is named here because an invariant list that passes over it would imply every person-link in the base is backed by a decision, and the ones from exact recognition are not. Everything NOT recognised exactly falls under invariant 2 and is a candidate with a marker, decided and reversible.
+5. **Automation is only what was measured.** Applied on its own: exact recognition, a learned alias, a repeated dismissal of the same full name the owner dismissed as not naming a person, automatic creation under the rule below. Linking a candidate by context is automatic only under `attach_context: auto`.
+6. **One question, once.** One probable person is one `person-cluster` item, updated in place. A decided candidate is never asked again. A candidate settled by a learned alias or a dismissal key is decided without a question — and only «this is not a person» becomes such a key, because a mention dismissed as a one-off says nothing about the name coming back. A new mention of a bare name is a new question carrying the past answer for that name in `Prior answer`.
+7. **Counts are never written by hand.** `Mentions` and `Last` are the output of one function (`### Mention counting`). The registry has no tier column.
+8. **Inconsistency is visible.** `people_core.py check` finds the consistency classes deterministically, in the same places as invariant 1.
+9. **History is converted whole** — on every base, by a run that does not depend on the schedule and continues after an interruption (`people_backfill.py`, migration `038`, `/minder:mem:lint` A.16).
+
+### Automatic creation
+
+`/minder:mem:lint` turns a cluster of candidates into a person on its own (`people_core.py create --basis rule`, under `create: auto`) only when **all** of these hold:
+
+- **R1.** At least one occurrence of the cluster was captured by `/minder:mem:process` from a transcript or a note, and its quote contains the first name and the surname.
+- **R2.** That occurrence has a role hint and an organisation hint.
+- R3–R5 are checked for **every** surname heard in the cluster's occurrences.
+- **R3.** No person in the registry has the same surname stem.
+- **R4.** No person in the registry has the same first key and a surname stem within `SURNAME_DISTANCE_MAX` edits.
+- **R5.** No `Old ID` in `## Removed` equals the proposed id or starts with the proposed id followed by `-`, and none has the same first key and surname stem as the candidate.
+- **R6.** No `link` decision of the cluster carries `role_conflict: true`.
+- **R7.** No occurrence of the cluster is flagged `namesake_suspect`, `stt_suspect` or `not_person_suspect`.
+- **R8.** `identity_slug` of the first name and surname is not empty.
+
+`SURNAME_DISTANCE_MAX = 3`, measured against observed distortions of surnames in a real registry: at distance 3 the rule made 39 correct creations to 1 wrong one (97.4 %), where distance 4 kept the error count and doubled the false blocks. A missed creation — a distorted surname with no namesake — is corrected by a `rename`; a false block — a relative, a namesake, a short stem — reaches the owner as an item.
+
+### Policy
+
+`_system/state/insights-config.yaml → people:`, seeded in `insights-config.yaml.template`. A missing file, section or key means the default; an unknown value means the default and the `policy-value-invalid` class.
+
+| Key | Values | Default | Effect |
+|---|---|---|---|
+| `create` | `auto` \| `journal` | `auto` | `auto` — lint creates a person when the rule above holds; `journal` — it only proposes, as `person-create` in the item |
+| `attach_context` | `auto` \| `journal` | `journal` | `auto` — a candidate identified from context, not from an exact name, is linked automatically (`attach basis context`); `journal` — it is proposed and asked |
+| `historical` | `all` \| `recurring` | `recurring` | Which clusters from the history reach the queue: every one of them (`all`), or only those mentioned more than once (`recurring`). A cluster held back stays an open candidate, reaches the queue when the person is mentioned again, and `/minder:mem:person:add` finds it at any time |
+| `queue_open_max` | a positive integer | `50` | How many unresolved `person-cluster` items the queue may hold. While the number is reached, the scan renders nothing new: the owner answers in rounds, so a night that renders hundreds renders them for nobody |
+
+**The machine sorts, the model judges.** Nightly resolution reads two answers of the core and nothing else: `people_core.py scan-plan` (the clusters the creation rule accepts and at most 40 questions «is this that person?») and `queue-plan` (the items to write, with their fragments). `link-mechanical` links the mentions that carry one surname spelled out on both sides; `judge` writes the verdicts and applies `attach_context`. A verdict stands until the mentions or the person change, so an `unknown` is not judged again every night; an `unlink` stands until the owner links the two again.
+
+**The portion, not the backlog.** `people_core.py queue-plan` decides which clusters are rendered now and in which order — most mentions first, then the freshest, then the ones carrying a surname; the mechanically thin ones (a single mention with no surname, no quote at all, a description written where a name belongs) go last but are never dropped. `render-queue` renders only what the plan returned; `/minder:mem:lint` Scan C.2 reports how many were rendered, how many the queue holds and how many wait their turn.
+
+**The round, not the item.** An item carries one cluster, and in converted history a cluster is usually one mention. `/minder:mem:resolve-clarifications` therefore asks by name: `people_core.py round-plan` lays out every open mention of a name, the model splits them into probable people, and one answer closes a whole group. After every 40 answers the rest is looked at again with what the answers taught the base.
+
+### Where each step lives
+
+- **Capture** — `/minder:mem:process`: Step 0.2 (people index), Step 3.3 (recognition of each mention), Step 3.8 (occurrences, context links, `recount`), Step 5 (final gate).
+- **Resolution** — `/minder:mem:lint` Scan C (consistency and candidate clusters) and A.16; `/minder:mem:resolve-clarifications` (`person-cluster`, `person-consistency`, `people-backfill-pending`, Class I `forget`); `/minder:mem:person:add` (the owner adds a person from candidates).
+- **Model judgments** M1 (same person?), M2 (profile), M3 (link candidates), M4 (legacy span), M5 (item text) — one specification: `integrations/claude-code/skills/minder-mem-person-add/SKILL.md` → `## Model specification`.
+- **Operations, journals, markers and consistency classes** — `people_core.py --help` and the docstrings of `people_lib.py`.
 
 ---
 
@@ -1273,7 +1332,7 @@ rows surface as CLARIFICATIONs). See `/minder:mem:lint` SKILL Scan A.11 for the 
 Pipeline обработки определён в SKILL.md (`/minder:mem:process`).
 
 Краткая последовательность:
-0. Pre-Scan — People Resolution Map (three-tier: RESOLVED / NEW / AMBIGUOUS), hub signal matching
+0. Pre-Scan — people index (`people_core.py index`), hub signal matching
 1. Load Context — SYSTEM_CONFIG, PROCESSING_PRINCIPLES, registries, hubs, CLARIFICATIONS
 2. Find New Files — scan `_sources/inbox/`, sort chronologically, move to `_sources/processed/`
 3. **Process Files (per-batch full-pipeline subagents)** —
@@ -1283,13 +1342,13 @@ Pipeline обработки определён в SKILL.md (`/minder:mem:process
    batch in shared context, returns manifest with notes + coverage data.
    - 3.1 Read transcript (two formats: with/without summary) — *in subagent*
    - 3.2 LLM Noise Gate (genuine vs noise, inclusion-biased) — *in subagent*
-   - 3.3 Semantic Context Loading (resolve people, load hubs from briefing) — *in subagent*
+   - 3.3 Semantic Context Loading (recognise each person exactly or make the mention a candidate with a marker; load hubs from briefing) — *in subagent*
    - 3.4 LLM Classification (14 questions) — *in subagent*
    - 3.5 Create Outputs (records, knowledge notes, hub updates/creates, cross-domain) — *in subagent*
    - 3.6 Structural Verification — *in subagent*
    - 3.7 **Self-Review** — producer-side coverage manifest (PEOPLE / TOPICS / DECISIONS / ACTIONS) reconciled against produced notes, fixes applied in place — *in subagent*
    - 3.7.5 Constitution Alignment Check — *in orchestrator, post-aggregate*
-   - 3.8 People Profiles (create/update, CLARIFICATIONS for uncertain) — *in orchestrator, post-aggregate*
+   - 3.8 People (occurrences into the candidate buffer, context links under `attach_context: auto`, context of known people, `recount`; no registry rows, profiles or people CLARIFICATIONS — `## People Lifecycle`) — *in orchestrator, post-aggregate*
    - 3.9 System updates (PROCESSED, LOG) — *in orchestrator*
    - 3.10 Verify source integrity (file completeness invariant: union of subagent-processed paths = enumerated source set) — *in orchestrator*
 4. Post-Processing — TASKS, CALENDAR, HUB_INDEX, content potential verification, batch verification
@@ -1303,7 +1362,7 @@ Pipeline обработки определён в SKILL.md (`/minder:mem:process
 
 ## Entity Matching
 
-Birth of an identity — how an identifier comes into existence. What happens to it afterwards is `## Identity Contract` above.
+Birth of an identity — how an identifier comes into existence. What happens to it afterwards is `## Identity Contract` above. A person is born only from a candidate — see `## People Lifecycle`; the steps below are for projects and the other registries.
 
 ### Before creating any new entity:
 
@@ -1321,42 +1380,6 @@ Birth of an identity — how an identifier comes into existence. What happens to
 - "Acme Payments" → "acme-payments"
 - "Learning Goal" → "learning-goal"
 - "AI Agents" → "ai-agents"
-
----
-
-## People Profiles
-
-When a person is mentioned:
-
-1. Check PEOPLE.md registry
-2. If exists → add mention link to their profile
-3. If not exists:
-   - Create profile in 3_resources/people/{id}.md
-   - Add to PEOPLE.md registry
-
-### Profile format:
-```markdown
----
-id: ivan-petrov
-name: "Иван Петров"
-role: CEO
-org: acme
-tags:
-  - person/ivan-petrov
-  - org/acme
-  - role/ceo
----
-
-# Иван Петров
-
-**Role:** CEO @ Acme
-
-## Контекст
-[Описание роли и отношений]
-
-## Упоминания
-- [[20260125-meeting-ivan-petrov|Встреча 25 января]] — example link
-```
 
 ---
 
@@ -1529,7 +1552,11 @@ Before saving each note:
 | _system/registries/CONCEPT_NAMING.md | Spec — canonical concept-name format (engine-shipped) | Manual (engine maintainer) |
 | _system/registries/AUDIENCES.md | Spec + extensions for `audience_tags` privacy labels | /minder:mem:resolve-clarifications (extension append on owner approval) + Manual (owner edits) |
 | 1_projects/PROJECTS.md | Project registry | When new projects |
-| 3_resources/people/PEOPLE.md | People registry | When new people |
+| 3_resources/people/PEOPLE.md | People registry — one row per person born from a candidate; `Mentions` / `Last` derived | `people_core.py` (`create`, `forget`, `recount`); `/minder:mem:resolve-clarifications` (`people-update`: `Role` / `Org`; Class I: `## Removed`); owner (`## Stale People`, `## Removed`); `/minder:mem:bootstrap` (`## Owner`) |
+| _system/state/people-candidates.jsonl | Append-only buffer of person-candidate occurrences (`schema: 2`) | `people_core.py append-occurrence` (from /minder:mem:process, /minder:mem:bootstrap); `people_backfill.py` |
+| _system/state/people-resolutions.jsonl | Append-only journal of decisions about person candidates; each carries its edits and is exactly reversible | `people_core.py` (from /minder:mem:process, /minder:mem:lint, /minder:mem:resolve-clarifications, /minder:mem:person:add); `people_backfill.py` |
+| _system/scripts/name_variants.yaml (+ owner `name_variants.local.yaml`) | Name variant groups and surname/inflection endings the people core matches names by | Engine-shipped (layered seed); owner overrides in the `.local` file |
+| 5_meta/templates/person-template.md | The one person profile template | Manual (engine-shipped) |
 | _system/registries/FOLDERS.md | Folder structure | Rarely |
 | _system/views/HUB_INDEX.md | Index of all hub notes | /minder:mem:maintain (rebuild) + /minder:mem:process (additive on hub create) — writers per Skill Write Territory |
 | 5_meta/CONCEPT.md | Architecture, philosophy, ADRs (human reference) | Manual |
