@@ -15,6 +15,9 @@ Scope-based narrowing is not currently applied — all three scopes are
 visible. The scope field stays on principles for future multi-user
 scenarios.
 
+`--compact` leaves the Evidence Trail out of the bodies: the form for a skill
+that reasons over the principles.
+
 Deterministic, no LLM.
 """
 
@@ -32,6 +35,7 @@ from _common import (
     Principle,
     constitution_root,
     die,
+    find_evidence_trail_bounds,
     is_visible,
     iter_principles,
     configure_std_streams,
@@ -45,7 +49,17 @@ def _iso(v):
     return v
 
 
-def principle_to_dict(p: Principle) -> dict:
+def without_trail(body: str) -> str:
+    """The body as a reader of principles needs it: the Evidence Trail says where a
+    principle was applied, not what it asks, and is most of the text."""
+    bounds = find_evidence_trail_bounds(body)
+    if bounds is None:
+        return body
+    start, end = bounds
+    return body[:body.rindex("## Evidence Trail", 0, start)] + body[end:]
+
+
+def principle_to_dict(p: Principle, trail: bool = True) -> dict:
     fm = p.frontmatter
     return {
         "id": p.id,
@@ -65,7 +79,7 @@ def principle_to_dict(p: Principle) -> dict:
         "derived_from": fm.get("derived_from", []) or [],
         "contradicts": fm.get("contradicts", []) or [],
         "statement": p.statement,
-        "body": p.body,
+        "body": p.body if trail else without_trail(p.body),
         "path": str(p.path.relative_to(constitution_root().parent)),
     }
 
@@ -93,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--compact", action="store_true",
-        help="emit compact JSON (no indent)",
+        help="for a reader: bodies without their Evidence Trail, JSON without indent",
     )
     args = parser.parse_args(argv)
 
@@ -123,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if requested_domains and p.domain not in requested_domains:
             continue
-        visible.append(principle_to_dict(p))
+        visible.append(principle_to_dict(p, trail=not args.compact))
 
     indent = None if args.compact else 2
     json.dump(visible, sys.stdout, ensure_ascii=False, indent=indent)

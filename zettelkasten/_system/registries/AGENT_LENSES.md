@@ -1,9 +1,11 @@
 # Agent Lenses Registry
 
-Registry of agent-lens definitions. Each row points to a folder under
-`_system/registries/lenses/{id}/` containing the lens prompt and any
-companion files. To add a lens: create folder, add row, set status.
-No skill-code changes required (same pattern as `SOURCES.md`).
+What a lens is, and the lenses the engine ships. A lens is a folder under
+`_system/registries/lenses/{id}/` with its prompt and any companion files;
+the runner reads the folders. The tables below are a checked copy of the shipped
+prompts, for reading. A lens the owner made has its folder and no row.
+`python3 _system/scripts/lens_due.py --list --base .` shows every lens and
+whether it is on.
 
 ## Concept
 
@@ -32,7 +34,8 @@ cadence under `/minder:mem:agent-lens`.
 | `cadence` | `daily` / `weekly` / `biweekly` / `monthly` | scheduler runs it when due |
 | `cadence_anchor` | `monday` / `sunday` / `1` (day-of-month) / `daily` | calendar anchor — see Cadence semantics below |
 | `self_history` | `fresh-eyes` / `longitudinal` / `lens-decides` | NO default — must be explicit, lens fails registry validation otherwise |
-| `status` | `draft` / `active` / `paused` / `archived` | scheduler runs only `active` (unless `--include-draft`); `paused`/`archived` rows MUST live under `## Paused/Archived Lenses` with required `Reason` per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`) |
+| `description` | one sentence, optional | what the lens watches and brings; `--list` shows it. A lens the owner made has it instead of a summary in this file |
+| `status` | `draft` / `active` / `paused` | the status the lens comes with. Whether it is on is decided by `lens_state` in `_system/scripts/lens_due.py`: the owner's switch first (→ Lens lifecycle) |
 
 Each lens folder MUST contain `prompt.md`. It MAY contain any number of
 companion files (`what-counts.md`, `what-doesnt.md`, examples, anything).
@@ -72,9 +75,17 @@ its latest `ok` or `empty` entry in `agent-lens-runs.jsonl`.
   never answered — a transient failure), with only `error` runs since,
   is due again tonight; then it waits for its next anchor. Every failed
   anchor gets its own retry. A `rejected` run is a verdict on the
-  output, not a transient failure, and is never retried early — so a
-  retry can never run up the auto-pause count. A daily lens needs no
+  output, not a transient failure, and is never retried early — so
+  retries never run a lens into its pause. A daily lens needs no
   retry.
+- **Paused by its runs.** A lens whose last three verdicts of the
+  validator (`ok`, `empty`, `rejected`; `error` and `skipped` are no
+  verdict) are all `rejected` is not due, neither on schedule nor for a
+  retry. Nothing is written for it, here or in its prompt: the runs are
+  the pause, and `lens_due.py --paused` lists such lenses.
+  `/minder:mem:agent-lens --lens {id}` still runs one, and a single `ok`
+  or `empty` puts it back on schedule. `/minder:mem:lint` G.5 keeps one
+  question per paused lens open until then.
 - A lens whose frontmatter cannot be read, or two folders declaring
   the same `id`, are left out and named on stderr; the runner's
   registry validation (Step 2) raises the CLARIFICATION.
@@ -113,7 +124,7 @@ a lens that did run on its day and failed.
 
 ## Lens summaries
 
-Each active lens MUST have a summary block here — purpose / value / output format in 2-3 sentences each. This is what owner sees when scanning the registry; the full prompt lives in `lenses/{id}/prompt.md`.
+Each shipped lens MUST have a summary block here — purpose / value / output format in 2-3 sentences each. This is what owner sees when scanning the registry; the full prompt lives in `lenses/{id}/prompt.md`.
 
 ### cognitive-model
 
@@ -149,11 +160,11 @@ Runs weekly on Saturday — primary input is the **knowledge layer** (`1_project
 
 ### global-navigator
 
-Runs weekly on Monday — short status page for the **whole engine** over a trailing 7-day window ending the prior day (Mon-Sun calendar week): agent-lens layer (every active lens auto-discovered from this registry, including new ones), `/minder:mem:process` activity (batches + BATCH_LOG sums), `/minder:mem:lint` activity (F-codes + gaps), `/minder:mem:maintain` runs, candidate buffers (principle + people append counts by origin), CLARIFICATIONS state (new + open + by type), OPEN_THREADS delta. Output sections: stuck/failing → outstanding observations (by age) → lint → process → maintenance → candidates → clarifications → open-threads → productive lenses → silent lenses (only if non-empty) → aggregate counter; verbatim short titles, F-codes, batch-ids, type labels, counts only — no claims about the owner's life, no recommendations, no body-citation of any second-order content (observation bodies, candidate bodies, clarification quotes). Action hints: any whitelisted type, when cross-lens convergence makes an engine-level proposal warranted; the body-citation rule is relaxed inside the trailer only.
+Runs weekly on Monday — short status page for the **whole engine** over a trailing 7-day window ending the prior day (Mon-Sun calendar week): agent-lens layer (every active lens auto-discovered from this registry, including new ones), `/minder:mem:process` activity (batches + BATCH_LOG sums), `/minder:mem:lint` activity (F-codes + gaps), `/minder:mem:maintain` runs, candidate buffers (principle + people append counts by origin), CLARIFICATIONS state (new + open + by type), OPEN_THREADS delta. Output sections: stuck/failing → outstanding observations (by age) → lint → process → maintenance → candidates → clarifications, open-threads, productive lenses, silent lenses (only if non-empty) → aggregate counter; verbatim short titles, F-codes, batch-ids, type labels, counts only — no claims about the owner's life, no recommendations, no body-citation of any second-order content (observation bodies, candidate bodies, clarification quotes). Action hints: any whitelisted type, when cross-lens convergence makes an engine-level proposal warranted; the body-citation rule is relaxed inside the trailer only.
 
 ### biometric-anomaly-narrator
 
-Runs daily — narrates yesterday's biometric record when at least one of `## Baseline Deviations` / `## Categorical Events` / `## Active Streaks` / `## Streak Transitions` is non-empty; otherwise outputs «Yesterday clean — no signal» and returns. Single-day frame → most outputs land at `weak` (question form) or `medium` tier. Bridges with same-day journal observations / meetings when the deviation has narrative context. Output schema: `synthesis-custom` per biometric-lens-protocol §«Output structure» (Facts / Patterns / Hypotheses-ranked / Counter-evidence / Suggested experiment / Memory note). Action hints: `wikilink_add` (record ↔ same-date journal), `open_thread_add` only if ≥4-day strong streak with actionable journal context.
+Runs daily — narrates yesterday's biometric record when at least one of `## Baseline Deviations` / `## Categorical Events` / `## Active Streaks` / `## Streak Transitions` is non-empty; otherwise outputs «Yesterday clean — no signal» and returns. Single-day frame → most outputs land at `weak` (question form) or `medium` tier. Bridges with same-day journal observations / meetings when the deviation has narrative context. Output schema: `synthesis-custom` per `biometric-lens-protocol` → «Output structure (mandatory for biometric lenses)» (Facts / Patterns / Hypotheses-ranked / Counter-evidence / Suggested experiment / Memory note). Action hints: `wikilink_add` (record ↔ same-date journal), `open_thread_add` only if ≥4-day strong streak with actionable journal context.
 
 ### biometric-cross-domain
 
@@ -198,13 +209,13 @@ Each lens prompt is calibrated against external frameworks (cited inline in the 
 
 - Lenses are pure outside-view-of-life. System-health concerns (CLARIFICATIONS flow, lint context store, log audit) belong to `/minder:mem:lint` and `/minder:mem:maintain` and are deliberately not mixed in here.
 - Numeric thresholds inside prompts are starting points, not hard limits. The thinker LLM has full base read access and license to widen windows when the pattern asks.
-- Domain assumptions are owner-defined per `ENGINE_DOCTRINE.md` §1.5 — no hardcoded work/personal binary.
+- Domain assumptions are owner-defined per `ENGINE_DOCTRINE.md` → «The work / personal axis — first-class» — no hardcoded work/personal binary.
 - The active lenses cover several observation flavours (within-records / records-vs-declarations / across-domains / decision-feedback-loop / affect-distribution / system-meta). They are not exhaustive; owners grow their own set via `/minder:mem:agent-lens-add`.
-- Auto-pause safety net active: 3 consecutive validator rejections of any lens → runner flips status to `paused` (per `minder-mem-agent-lens/SKILL.md` §5.5).
+- A lens the validator keeps rejecting pauses itself (→ Cadence semantics, «Paused by its runs»).
 
 ## Paused/Archived Lenses
 
-Lenses with `status: paused` or `status: archived`. Per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`), every row carries a `Reason` cell — free-form one-sentence rationale. Forward-only: lenses paused before contract adoption are not backfilled. Auto-pause writer (`/minder:mem:agent-lens` Step 5.5, after 3 consecutive validator rejections) populates Reason as `"auto-pause: 3 consecutive validator rejections"`.
+Lenses with `status: paused` or `status: archived`. Per Archive Contract Form B (`_system/docs/lifecycle.md → Form by entity shape`), every row carries a `Reason` cell — free-form one-sentence rationale. Forward-only: lenses paused before contract adoption are not backfilled. A row here keeps its lens off unless the owner's switch says otherwise. New choices go into the switch («Lens lifecycle»), not here; a lens paused by its runs keeps its active row.
 
 | ID | Name | Type | Input | Cadence | Self-history | Status | Paused | Reason |
 |---|---|---|---|---|---|---|---|---|
@@ -298,11 +309,6 @@ private repo as the rest of the Minder Memory base.
   observations) — set via lens registry `output_sensitivity` field
   when added; default `false` otherwise.
 
-If a lens output references concepts by name, the names are
-normalised through `_common.py::normalize_concept_name()` at write
-time — same autonomous-resolution contract as `/minder:mem:process` Q15
-(silent autofix or silent drop; never raises CLARIFICATION).
-
 **Search isolation is deferred.** A future phase will set up a separate
 QMD index for lens outputs so they remain accessible to the owner via
 `/minder:mem:search` but do not contaminate other skill sessions (e.g.
@@ -315,13 +321,7 @@ skill's own scope rules.
 
 ## Lock matrix
 
-Doctrine for cross-skill lock matrix: `_system/docs/ENGINE_DOCTRINE.md`
-§3.4. Implementation (which locks to read, in what order, abort
-messages): `integrations/claude-code/skills/minder-mem-agent-lens/SKILL.md`
-Step 0.2.
-
-Lock file: `_sources/.agent-lens.lock` (consistent with other Minder Memory
-skill locks).
+`_system/docs/locks.md → Who excludes whom`.
 
 ## Registry validation
 
@@ -351,47 +351,49 @@ its value reaches the owner without a manual flip. `draft` is reserved for a len
 that is *explicitly gated*: prerequisite-gated (needs source data the base may not
 have — e.g. biometric records from a health-collector adapter), or an owner
 opt-out ("let me preview it first"). Absent an explicit reason, create the lens
-`active`. The runner's own safety net (validator rejection → auto-pause after 3
-consecutive strikes) protects an active lens whose prompt turns out weak, so
-active-by-default is not a quality risk.
+`active`. An active lens whose prompt turns out weak is stopped by its own rejected
+runs (→ Cadence semantics), so active-by-default is not a quality risk.
 
 - **draft** — explicitly gated (prerequisite-gated or owner opt-out); NOT in
   scheduled `--all-due` runs, reachable only via `--include-draft` or
   `--lens <id>` for manual dry-run
 - **active** — included in scheduled `--all-due` runs (the default for a new lens)
-- **paused** — manually paused by owner, OR auto-paused by runner after
-  3 consecutive validator rejections; not run until owner flips to
-  `active`. Row MUST be moved to `## Paused/Archived Lenses` with
-  populated `Reason` per Archive Contract Form B
-- **archived** — permanently retired by owner; row lives under
-  `## Paused/Archived Lenses` with populated `Reason`
+- **paused** — switched off by the owner; not run until the owner switches it
+  back to `active`
+- **archived** — a row under `## Paused/Archived Lenses`: retired for good
 
-To activate a draft lens: dry-run via `/minder:mem:agent-lens --lens <id>
---dry-run` until output is satisfactory, then change status to `active`
-in this file.
+**The switch.** The owner turns any lens on or off with
+`/minder:mem:agent-lens --switch <id> active|paused|draft`. It is kept in
+`_system/state/insights-config.yaml` under `lenses:` — status, reason, since — so
+no update changes it, and it stands above a row here and the status in the prompt.
+Off needs a reason (Archive Contract, `_system/docs/lifecycle.md → Form by entity shape`).
+A switch without one of the three statuses, or given twice, keeps its own lens from running, and an id no
+lens has does nothing; `--list` names both and the nightly lint asks once. While the file is not
+valid YAML, or `lenses:` is not a map, no lens runs.
+
+To activate a draft lens: `/minder:mem:agent-lens --lens <id> --include-draft
+--dry-run` until output is satisfactory, then switch it to `active`.
 
 ## Adding a new lens
 
 **Recommended:** use `/minder:mem:agent-lens-add` — Socratic interview wizard that
-generates a complete lens (prompt + registry row) with validation and
+generates a complete lens with validation and
 push-back on vague intent / missing anti-examples / duplicate of
-existing. See `integrations/claude-code/skills/minder-mem-agent-lens-add/SKILL.md`.
+existing. See `integrations/skills/minder-mem-agent-lens-add/SKILL.md`.
 
 **Manual (if you want to skip the wizard):**
 
 1. Create folder `_system/registries/lenses/{new-id}/`
-2. Add `prompt.md` with required frontmatter (see Schema above), `status: active`
+2. Add `prompt.md` with required frontmatter (see Schema above) and a `description`, `status: active`
    — the default posture (ship `draft` only if the lens is prerequisite-gated or
    you deliberately want to preview it before it joins the schedule)
-3. Add the row to the `Active Lenses` table in this file (or `Draft Lenses` if you
-   deliberately gated it in step 2)
-4. Add a 2-3 sentence summary block under `## Lens summaries` (purpose / value / output format) — required for every active lens
-5. Recommended before the next scheduled run: dry-run via
+3. Recommended before the next scheduled run: dry-run via
    `/minder:mem:agent-lens --lens {new-id} --dry-run` and iterate the prompt until the
-   output is good — an active lens that misfires self-pauses after 3 validator
-   rejections, but a dry-run catches it sooner
+   output is good — an active lens that misfires is paused by its own rejected
+   runs, but a dry-run catches it sooner
 
-No skill code changes required either way.
+No row and no skill code changes either way: the folder is the lens, and it is yours — saved
+with your data, left alone by updates.
 
 ## Open items
 
@@ -401,5 +403,4 @@ No skill code changes required either way.
   MUST be excluded explicitly
   by any other skill that performs full-base content scans
 - Lens content calibration (per-lens prompt fine-tuning) — owner-driven
-  iteration based on first real scheduled outputs. Auto-pause after
-  3 consecutive validator rejections per lens is the safety net
+  iteration based on first real scheduled outputs

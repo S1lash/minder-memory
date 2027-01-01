@@ -25,7 +25,8 @@
 #     "lock-check failed: .lint.lock recent" lint-nightly
 #
 # Exit codes:
-#   0 — note appended and shipped (or appended locally as fallback)
+#   0 — note appended and shipped (or appended locally as fallback), or nothing done
+#       because another run holds the base (`final status: skipped (…)`)
 #   1 — bad invocation
 #   2 — note appended but neither remote nor local commit succeeded
 #       (CLARIFICATIONS edit remains in dirty working tree — surfaced to
@@ -52,6 +53,19 @@ fi
 
 CAUSE="$1"
 TICK="$2"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# A tick that takes this one's place while it closes opens a record of its own, which is
+# not this run's to touch. What tells them apart is when the record was opened.
+MINDER_TICK_OPENED="$(python3 "$SCRIPT_DIR/tick_state.py" opened)" || true
+export MINDER_TICK_OPENED
+# Another run holds the base: every dirty file here is its own, and this run has
+# nothing to end. Any other answer, "could not look" included, goes on: a delivery is
+# never lost to a lock.
+RC=0
+python3 "$SCRIPT_DIR/../lib/locks.py" closing "$TICK" || RC=$?
+[ "$RC" -ne 4 ] || exit 0
+# The last act of this run, wherever the note ends up: no lock of its session stays.
+trap 'python3 "$SCRIPT_DIR/../lib/locks.py" release-run "$TICK" || true' EXIT
 # The base name is the owner's choice, not a constant — `roles_config`
 # discovers it precisely because of that. Deriving it here too is what keeps
 # this script from reporting "clear" while a lock sits in a renamed base.
@@ -73,12 +87,13 @@ TS="$(date -u +%Y-%m-%dT%H:%MZ)"
 if [ "$NOTE_ONLY" -eq 1 ]; then
   mkdir -p .scheduler-state
   . scripts/lib/git.sh
-  # Owner data only — the same classifier staging uses. Engine files are never
-  # the tick's work, and are never moved.
+  # What a tick can write and nothing else — the same classifier staging uses. Engine
+  # files, and what is the owner's outside the base (their `AGENTS.local.md`, a
+  # contribution note), are never the tick's work and are never moved.
   ABANDONED=()
   while IFS=$'\t' read -r label path || [ -n "${path:-}" ]; do
     [ -z "${path:-}" ] && continue
-    [ "$label" = "ENGINE" ] && continue
+    [ "$label" = "OWNER" ] || continue
     [ "$path" = "$CLAR" ] && continue
     # A pipeline lock is the skill's own marker, never work to set aside.
     case "$path" in */_sources/.*.lock) continue ;; esac
@@ -104,7 +119,7 @@ printf -- '- %s scheduler-%s: %s\n' "$TS" "$TICK" "$CAUSE" >> "$CLAR"
 # Whatever happens below, this tick has ended through failure handling.
 python3 scripts/scheduler/tick_state.py set --for "$TICK" closed "failure: $CAUSE"
 
-if bash scripts/scheduler/finalize-tick.sh --resolve-by-main "scheduler/failure" "$TICK failed: $CAUSE"; then
+if MINDER_TICK="$TICK" bash scripts/scheduler/finalize-tick.sh --resolve-by-main "scheduler/failure" "$TICK failed: $CAUSE"; then
   exit 0
 fi
 
@@ -132,6 +147,12 @@ set -- -m "$SUBJECT"
 if ! git commit "$@" >/dev/null; then
   echo "ship-failure-note: local commit failed; CLARIFICATIONS note remains in dirty working tree" >&2
   exit 2
+fi
+
+# A delivery that goes by the list of commits must find this one on it, or it would
+# refuse the note for good.
+if [ -s .scheduler-state/authored-shas ]; then
+  git rev-parse HEAD >> .scheduler-state/authored-shas
 fi
 
 echo "ship-failure-note: committed locally (no push) — $(git rev-parse --short HEAD)"

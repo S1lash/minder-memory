@@ -96,7 +96,7 @@ def _first_future_date(date_str: str, today: _dt.date) -> bool:
     """True if the date string's first parseable YYYY-MM(-DD) is >= today.
 
     Fuzzy / unparseable strings return False — they are never flagged (no
-    false positives from `~середина июля` and friends).
+    false positives from `~середина июля` and similar phrases).
     """
     m = _DATE_RE.search(date_str)
     if not m:

@@ -25,10 +25,11 @@ _SCRIPTS = _REPO_ROOT / "scripts"
 MIGRATION = "035-recover-reverted-tick-content.sh"
 HELPER = "_035_recover_reverted_ticks.py"
 TOOL = "recover_reverted_ticks.py"
-# The `scripts/lib/` modules the tool imports. An update lands `scripts/` whole, so
+# The `scripts/lib/` files the migration and the tool use. An update lands `scripts/` whole, so
 # a real clone always has them; this sandbox is assembled by hand, so the list is
 # kept in ONE place — two copies of it is how one of them misses a new import.
-LIB_MODULES = ("__init__.py", "portable.py", "tick_identity.py")
+LIB_MODULES = ("__init__.py", "interpreter.sh", "landing.py", "manifest.py", "migrations.py",
+               "ownership.py", "portable.py", "tick_identity.py")
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:

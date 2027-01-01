@@ -1,14 +1,39 @@
+---
+registry:
+  identity: the person id (`firstname-lastname`) a `people:` or `speaker:` field carries
+  writers:
+    - zettelkasten/_system/scripts/people_core.py   # rows of `## People` and `## Removed`; the counts
+    - scripts/lib/spec_sections.py   # the text above each table, and nothing else
+    - /minder:mem:bootstrap   # the row of `## Owner`
+    - /minder:mem:resolve-clarifications   # `Role` / `Org` of a row, on the owner's word
+  readers:
+    - zettelkasten/_system/scripts/_common.py
+    - zettelkasten/_system/scripts/people_lib.py
+    - zettelkasten/_system/scripts/identity_audit.py
+  completeness:
+    kind: closed
+  checked_by: identity_audit
+  # The text between each of these headings and its table is the engine's and
+  # follows it; the rows, and any section of the owner's, are the owner's.
+  prose_sections:
+    - "_preamble"
+    - "## Owner"
+    - "## People"
+    - "## Stale People"
+    - "## Removed"
+---
+
 # People Registry
 
 **Last Updated:** REPLACE_WITH_DATE
 
 All people mentioned in the system. A person is added only from a candidate — see
-SYSTEM_CONFIG → People Lifecycle (`_system/docs/SYSTEM_CONFIG.md`).
+`_system/docs/people.md → Invariants`.
 
 **Schema:**
-- `Mentions` — 1-per-file count across `_records/` and PARA. Written only by `people_core.py recount` (SYSTEM_CONFIG → Mention counting)
+- `Mentions` — 1-per-file count across `_records/` and PARA. Written only by `people_core.py recount` (`_system/docs/people.md → Mention counting`)
 - `Last` — latest `created` date among the files that name the person in `people:`. Written only by `people_core.py recount`
-- A row moved to `## Stale People` carries a `Reason` per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`).
+- A row moved to `## Stale People` carries a `Reason` per Archive Contract Form B (`_system/docs/lifecycle.md → Form by entity shape`).
 
 ---
 
@@ -49,7 +74,7 @@ People the owner moved out of `## People` as archival. Per Archive Contract Form
 
 ## Removed
 
-Identifiers that left circulation per Identity Contract (`_system/docs/SYSTEM_CONFIG.md`). `Kind` is one of `merge`, `rename`, `split`, `void`, `forget`; `Successor` names the successor for `merge` and `rename`, the successors for `split`, and is empty for `void` and `forget`.
+Identifiers that left circulation per Identity Contract (`_system/docs/lifecycle.md → Identity Contract`). `Kind` is one of `merge`, `rename`, `split`, `void`, `forget`; `Successor` names the successor for `merge` and `rename`, the successors for `split`, and is empty for `void` and `forget`.
 
 | Old ID | Kind | Successor | Date | Reason |
 |---|---|---|---|---|

@@ -11,7 +11,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-if python3 "$REPO_ROOT/zettelkasten/_system/scripts/people_backfill.py" status --require-done --root "$REPO_ROOT/zettelkasten" >/dev/null; then
+if bash "$REPO_ROOT/scripts/lib/interpreter.sh" "$REPO_ROOT/zettelkasten/_system/scripts/people_backfill.py" status --require-done --root "$REPO_ROOT/zettelkasten" >/dev/null; then
   echo "[migration 038] the people backfill is done"
   exit 0
 fi

@@ -239,7 +239,7 @@ class RegistryParsingTests(unittest.TestCase):
             )
 
     def test_template_shaped_registry_parses_end_to_end(self):
-        """A friend installs, records a retirement in the section the template
+        """A user installs, records a retirement in the section the template
         gave them, in the columns the template declares."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -275,7 +275,7 @@ class RegistryParsingTests(unittest.TestCase):
 
     def test_absent_kind_column_is_not_a_declaration(self):
         """The older registry shape has nowhere to state a kind. Reading that
-        as "the row fails to state it" flags every retirement a friend recorded
+        as "the row fails to state it" flags every retirement a user recorded
         before the column existed."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -925,7 +925,7 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(rule.surface_class, expected, rel)
 
     def test_an_owners_own_file_is_not_an_unclassified_region(self):
-        """A friend's note is not an engine defect, and they must never be told
+        """A user's note is not an engine defect, and they must never be told
         to edit engine source because of one.
 
         This is the file the walkthrough found: `_system/plugins/мой-плагин.md`,
@@ -1704,7 +1704,7 @@ class RegistrySectionTests(unittest.TestCase):
     """The guard the old docstring asked for and did not get.
 
     An unrecognised heading used to fall through to `project`. Rename `##
-    Retired Identifiers` — a friend tidying up, a translation, a future engine
+    Retired Identifiers` — a user tidying up, a translation, a future engine
     rename — and every retired identifier reads as an active one, while the
     audit reports clean because there is nothing retired left to have residue.
     """

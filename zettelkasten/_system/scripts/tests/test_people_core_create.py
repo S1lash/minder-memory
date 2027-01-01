@@ -248,7 +248,7 @@ class CreateRefusalTests(unittest.TestCase):
                     end = next(i for i in range(at + 1, len(lines)) if lines[i].startswith("## "))
                     while end > at and not lines[end - 1].startswith("| "):
                         end -= 1
-                    row = (f"| {pid} | Ряд Рядовой | friend | example-org "
+                    row = (f"| {pid} | Ряд Рядовой | neighbour | example-org "
                            f"| [[{pid}]] | 1 | 2026-08-15 |")
                     b.write(REG, "\n".join(lines[:end] + [row] + lines[end:]))
                 if setup == "owner":

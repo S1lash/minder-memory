@@ -24,9 +24,10 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from _common import configure_std_streams, owner_identity, parse_people_registry
+from _common import configure_std_streams
 import people_core as core
 import people_lib as pl
+import standing_items
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 STAGES = ("B1", "B2", "B3", "B4", "B5", "B6")
@@ -58,6 +59,7 @@ class Corpus:
     by_source: dict[str, str] = field(default_factory=dict)     # normalised source -> record id
     derived: dict[str, list[str]] = field(default_factory=dict)  # record id -> derived note paths
     created: dict[str, str] = field(default_factory=dict)       # path -> created
+    texts: dict[str, str] = field(default_factory=dict)         # path of a derived note -> its text
 
 
 def load_corpus(root: Path) -> Corpus:
@@ -81,6 +83,7 @@ def load_corpus(root: Path) -> Corpus:
         values = [pl.fm_scalar(text, "extracted_from") or ""] + pl._safe_items(text, "extracted_from")
         for record_id in sorted({rid for value in values for rid in _RECORD_ID_RE.findall(value)}):
             corpus.derived.setdefault(record_id, []).append(rel)
+            corpus.texts[rel] = text
     return corpus
 
 
@@ -92,9 +95,12 @@ def record_for(corpus: Corpus, note_id: str | None, source: str | None) -> str |
     return None
 
 
-def files_for(corpus: Corpus, record_id: str | None, note_id: str | None) -> list[str]:
+def files_for(corpus: Corpus, record_id: str | None, note_id: str | None, occ: dict) -> list[str]:
+    """Where a mention lives: its record, and of the notes derived from the record
+    those that name the person (`names_person`)."""
     if record_id:
-        return [corpus.records[record_id]] + corpus.derived.get(record_id, [])
+        return [corpus.records[record_id]] + [rel for rel in corpus.derived.get(record_id, [])
+                                              if pl.names_person(corpus.texts[rel], occ)]
     if note_id and note_id in corpus.notes:
         return [corpus.notes[note_id]]
     return []
@@ -111,7 +117,11 @@ def historical_occurrence(corpus: Corpus, taken: set[str], *, name: str, from_sl
     display = core.historical_name(written) if from_slug else written
     tokens = display.split()
     record_id = record_for(corpus, note_id, source)
-    files = files_for(corpus, record_id, note_id)
+    # The surname is the LAST token: in a full Russian name the second one is
+    # the patronymic, and two people who share a first name and a patronymic
+    # are not one person — `occurrence_name` reads the surname the same way.
+    surname = tokens[-1] if len(tokens) >= 2 else None
+    files = files_for(corpus, record_id, note_id, {"name_display": display, "surname_display": surname})
     record_date = date if isinstance(date, str) and pl._DATE_RE.match(date) else None
     if record_date is None and files:
         record_date = corpus.created.get(files[0])
@@ -131,10 +141,7 @@ def historical_occurrence(corpus: Corpus, taken: set[str], *, name: str, from_sl
         "schema": 2, "candidate_id": cid, "record_id": record_id, "record_date": record_date,
         "source": pl.normalize_source(source) if source else None, "files": files,
         "name_written": written, "name_display": display,
-        # The surname is the LAST token: in a full Russian name the second one is
-        # the patronymic, and two people who share a first name and a patronymic
-        # are not one person — `occurrence_name` reads the surname the same way.
-        "surname_display": tokens[-1] if len(tokens) >= 2 else None,
+        "surname_display": surname,
         "quote": quote, "quote_origin": quote_origin if quote else "none",
         "role_hint": role_hint if isinstance(role_hint, str) and role_hint.strip() else None,
         "org_hint": None, "domain": None,
@@ -282,13 +289,24 @@ def _live_pid(root: Path, pid: str) -> str | None:
 
 def legacy_attach(root: Path, cid: str, pid: str) -> None:
     """`attach basis legacy`: only the missing `people:`/`tags:` entries; no markers (T8).
-    The caller recounts once, after its last attach."""
+    Of the files of the mention the record is linked, and a note that carries its
+    marker or names the person; the others are `dropped`. The caller recounts once,
+    after its last attach."""
     snapshot = core.journal_snapshot(root)  # before the plan, or it guards nothing
     state = core.load_state(root)
+    occ = state.first(cid)
+    heard_in = (occ.get("files") or [None])[0]
+    person = next((p for p in core.person_records(root, state) if p.id == pid), None)
     edits: list[dict] = []
+    dropped: list[str] = []
     for rel in state.files(cid):
         text = pl._safe_text(root, rel)
         if text is None or pl._split_frontmatter(text) is None:
+            continue
+        if rel != heard_in and pl.marker(cid) not in text and not pl.names_person(text, occ, person):
+            dropped.append(rel)
+            if cid in pl._safe_items(text, "people_pending"):
+                edits.append(pl.pending_removal(text, rel, cid))
             continue
         for field_name, item in (("people", pid), ("tags", f"person/{pid}")):
             if item not in pl._safe_items(text, field_name):
@@ -296,7 +314,8 @@ def legacy_attach(root: Path, cid: str, pid: str) -> None:
                         "field_lines_before": pl.fm_field_lines(text, field_name)}
                 text = pl.apply_text_edit(text, edit)
                 edits.append(edit)
-    decision = core.make_decision("attach", cid, pid, "legacy", "backfill", core.utc_now(), edits)
+    decision = core.make_decision("attach", cid, pid, "legacy", "backfill", core.utc_now(), edits,
+                                  **core.dropped_field(dropped))
     core.commit(root, [decision], snapshot, count=False)
 
 
@@ -383,32 +402,34 @@ def b2_decision(root: Path, state, cid: str, records=None, owner=None) -> tuple[
     """What B2 writes for an open historical occurrence: `("owner", "")` when the
     name is the owner's own — nobody to ask about; `("attach", pid)`,
     `("propose", pid)` for a bare name — the one person of the record's `people:`
-    with that first key may stand for another mention of the record — or None.
-    A mention whose answer the owner took back gets nothing."""
+    with that first name may stand for another mention of the record — or None.
+    A name that is a question about somebody (`ask`) gets nothing, and neither
+    does a mention whose answer the owner took back."""
     if not _undecided(state, cid):
         return None
     occ = state.first(cid)
     first, surname, _ = pl.occurrence_name(occ)
-    if core.names_owner(owner if owner is not None else core.registry_people(root, state), first, surname):
+    if core.names_owner(owner if owner is not None else core.registry_people(root, state), *pl.whole_name(occ)):
         return "owner", ""
     records = records if records is not None else core.person_records(root, state)
     verdict = pl.recognize(records, occ["name_display"], surname)
     if len(verdict["exact"]) == 1:
         return "attach", verdict["exact"][0]
-    if not first or not occ.get("record_id") or not occ.get("files"):
+    if verdict["ask"] or not first or not occ.get("record_id") or not occ.get("files"):
         return None
     text = pl._safe_text(root, occ["files"][0]) or ""
-    key = pl.first_key(first)
     names = {row.id: row.cells.get("Name", "") for row in state.rows}
     same = [pid for pid in pl._safe_items(text, "people")
-            if pid in names and names[pid].split() and pl.first_key(names[pid].split()[0]) == key]
+            if pid in names and names[pid].split() and pl.share_key(first, names[pid].split()[0])]
     if len(set(same)) != 1:
         return None
     target = same[0]
+    if pl.two_people(first, surname, names[target].split()[0], names[target].split()[-1]):
+        return None
     if surname is None:
         return "propose", target
     # With a surname: only a close stem, and nobody in the registry with the same
-    # first key as close or closer (§16.2 B2). Stems compare after `norm`.
+    # first name as close or closer (§16.2 B2). Stems compare after `norm`.
     target_tokens = names[target].split()
     if len(target_tokens) < 2:
         return None
@@ -418,7 +439,7 @@ def b2_decision(root: Path, state, cid: str, records=None, owner=None) -> tuple[
         return None
     for pid, name in names.items():
         tokens = name.split()
-        if pid == target or len(tokens) < 2 or pl.first_key(tokens[0]) != key:
+        if pid == target or len(tokens) < 2 or not pl.share_key(first, tokens[0]):
             continue
         if pl.levenshtein(stem, pl.surname_stem(tokens[-1])) <= distance:
             return None
@@ -563,16 +584,14 @@ def run_b3(root: Path, only: list[str] | None = None) -> dict:
     # One reading for the whole stage: a marker is not a decision, so nothing
     # written here changes what the buffer and the journal say.
     state = core.load_state(root)
-    keys: dict[str, set[str]] = {}
-    for person in core.registry_people(root, state):
-        keys.setdefault(pl.person_keys(person.name)[0], set()).add(person.id)
+    people = [p for p in core.registry_people(root, state) if p.name.split()]
     mixed: dict[str, bool] = {}
     for cid, rel in _b3_pairs(root, state, only):
         occ = state.first(cid)
         if cid not in mixed:
             mixed[cid] = _names_mixed(root, state, cid)
         heard = _heard_surnames(occ)
-        namesakes = keys.get(pl.person_keys(occ["name_display"])[0], set())
+        namesakes = {p.id for p in people if pl.share_key(occ["name_display"].split()[0], p.name.split()[0])}
         text = pl._lf(pl._safe_text(root, rel))
         labels = {pl._label_key(m.group(1)) for m in _LABEL_RE.finditer(text)}
 
@@ -598,8 +617,8 @@ def run_b3(root: Path, only: list[str] | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 def b5_units(root: Path) -> tuple[int, int]:
-    registry = parse_people_registry(root)
-    owner = owner_identity(root)
+    registry = pl.registry_entries(root)
+    owner = pl.owner_id(root)
     wrong = 0
     for rel in pl._corpus_files(root):
         text = pl._safe_text(root, rel)
@@ -905,7 +924,7 @@ def settle_profiles(root: Path) -> tuple[list[str], list[str]]:
             (root / archived[0]).replace(path)
             restored.append(row.id)
         elif not archived and template is not None:
-            pl._write_text(path, core.profile_from_row(template, row))
+            pl._write_text(path, core.profile_from_row(template, row, core.utc_now()[:10]))
             created.append(row.id)
     return created, restored
 
@@ -1006,6 +1025,7 @@ def status(root: Path) -> Status:
 
 
 PENDING_TYPE = "people-backfill-pending"
+PENDING_SUBJECT = "people-backfill"
 # Вопросами становятся только эти два типа старых пунктов; остальные людские
 # типы механизм снял, они уходят в архив и вопросов не порождают.
 PEOPLE_ITEM_TYPES = SUPERSEDED_TYPES
@@ -1014,7 +1034,7 @@ PEOPLE_ITEM_TYPES = SUPERSEDED_TYPES
 def estimate(root: Path) -> dict:
     """What the base holds, in numbers only — no name, no quote, no identifier.
 
-    A friend runs this before updating and may forward the result to whoever
+    A user runs this before updating and may forward the result to whoever
     maintains the engine; the output has to be safe to forward, so it counts and
     says nothing about who is in there."""
     root = Path(root)
@@ -1032,7 +1052,7 @@ def estimate(root: Path) -> dict:
     if lines is not None:
         open_at, _ = core.parse_queue(lines)
         # Only what is still open: below `## Resolved Items` sit the questions the
-        # owner has already answered, and counting those would promise a friend
+        # owner has already answered, and counting those would promise a user
         # work that is behind them.
         if open_at is None:
             section = []
@@ -1087,22 +1107,21 @@ _STAGE_WORDS = {
 }
 
 
-def _pending_item(date: str, st: Status) -> list[str]:
+def _pending_item(st: Status) -> str:
     left = "; ".join(f"{_STAGE_WORDS.get(name, name)} — {counts['undone']} из {counts['total']}"
                      for name, counts in st.stages.items() if counts["undone"])
-    return [f"### {date} — {PENDING_TYPE}: история людей ещё не разобрана", "",
-            f"**Type:** {PENDING_TYPE}", "**Subject:** people-backfill",
-            "**Source:** people_backfill.py status", "**Suggested action:** run-people-backfill",
-            "**Confidence tier:** surfaced", "**Applied:** no",
-            f"**Осталось:** {left}", "",
-            "**Что это значит:** часть людей из прошлого ещё лежит в старом виде, "
-            "поэтому вопросов о них пока нет. Новые имена уже собираются по-новому; разбор "
-            "можно запустить в любой момент.", "",
-            "**Как закончить:** `/minder:mem:lint --people-backfill`", "", "---", ""]
+    return "\n".join([
+        "**Source:** people_backfill.py status", "**Suggested action:** run-people-backfill",
+        "**Confidence tier:** surfaced", "**Applied:** no",
+        f"**Осталось:** {left}", "",
+        "**Что это значит:** часть людей из прошлого ещё лежит в старом виде, "
+        "поэтому вопросов о них пока нет. Новые имена уже собираются по-новому; разбор "
+        "можно запустить в любой момент.", "",
+        "**Как закончить:** `/minder:mem:lint --people-backfill`"])
 
 
 def set_historical(root: Path, value: str) -> dict:
-    """Write the friend's answer about how completely to go through the history.
+    """Write the user's answer about how completely to go through the history.
 
     Written once: a later run never overwrites an answer already given, and a run
     with nobody to ask writes nothing at all — silence is not an answer. The key
@@ -1144,47 +1163,17 @@ def queue_item(root: Path, today: str | None = None) -> dict:
     """Write, refresh or archive the one item that says the history is not
     converted yet.
 
-    The core owns it because a friend may never run the conversion: a run that
+    The core owns it because a user may never run the conversion: a run that
     writes the item as free text adds another identical question every night,
     and a year later the queue is a wall of the same sentence. Here there is
     always exactly one, carrying today's numbers."""
     root = Path(root)
-    date = today or core.utc_now()[:10]
     st = status(root)
-    path = root / core.QUEUE_REL
-    text = pl._safe_text(root, core.QUEUE_REL) or "# Clarifications\n\n## Open Items\n\n"
-    lines = text.replace("\r\n", "\n").split("\n")
-    start = next((i for i, line in enumerate(lines)
-                  if line.startswith("### ") and f"— {PENDING_TYPE}:" in line), None)
-    end = None
-    if start is not None:
-        close = next((k for k in range(start + 1, len(lines)) if lines[k].strip() == "---"), None)
-        end = (close + 1) if close is not None else len(lines)
-
     if st.done:
-        if start is None:
-            return {"written": False, "archived": False}
-        block = [line for line in lines[start:end] if line.strip() != "---"]
-        del lines[start:end]
-        while start < len(lines) and lines[start].strip() == "":
-            del lines[start]
-        pl._write_text(path, "\n".join(lines).rstrip("\n") + "\n")
-        archive = pl._safe_text(root, core.ARCHIVE_REL) or "# Clarifications Archive\n\n## Resolved Items\n\n"
-        block = block + ["**Applied:** yes", "**Resolution-action:** backfill-done",
-                         "**Rationale:** история разобрана полностью", "", "---", ""]
-        pl._write_text(root / core.ARCHIVE_REL, archive.rstrip("\n") + "\n\n" + "\n".join(block))
-        return {"written": False, "archived": True}
-
-    block = _pending_item(date, st)
-    if start is not None:
-        lines[start:end] = block
-    else:
-        at = next((i for i, line in enumerate(lines) if line.strip() == core.OPEN_ITEMS), None)
-        if at is None:
-            lines += ["", core.OPEN_ITEMS, ""]
-            at = len(lines) - 2
-        lines[at + 1:at + 1] = [""] + block
-    pl._write_text(path, "\n".join(lines).rstrip("\n") + "\n")
+        return {"written": False, "archived": standing_items.close(
+            root, PENDING_TYPE, PENDING_SUBJECT, "история разобрана полностью", "backfill-done", owned=True)}
+    standing_items.upsert(root, PENDING_TYPE, PENDING_SUBJECT, _pending_item(st),
+                          today or core.utc_now()[:10], title="история людей ещё не разобрана", owned=True)
     return {"written": True, "archived": False}
 
 

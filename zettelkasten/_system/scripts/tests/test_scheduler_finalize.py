@@ -17,9 +17,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _fake_home import fake_home_env  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCHEDULER_DIR = REPO_ROOT / "scripts" / "scheduler"
@@ -55,7 +60,8 @@ def _run_script(cwd: Path, script: str, *args: str,
         capture_output=True,
         text=True, encoding="utf-8",
         env={
-            **os.environ,
+            # A session these tests run in is not the session of the tick.
+            **{k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"},
             "GIT_AUTHOR_NAME": "test",
             "GIT_AUTHOR_EMAIL": "test@example.com",
             "GIT_COMMITTER_NAME": "test",
@@ -176,7 +182,7 @@ def test_commits_non_ascii_filenames(repo: Path) -> None:
     octal-escapes non-ASCII bytes (a Cyrillic name becomes "…\\320\\222…").
     stage.sh must read paths with quotepath disabled, otherwise the escaped
     pathspec never matches on `git add` and the whole tick fails to commit —
-    stranding every processed record. Observed in production on a friend's
+    stranding every processed record. Observed in production on a user's
     Russian-named transcripts.
     """
     name = "20260703-встреча SPV инвестиции.md"
@@ -639,8 +645,8 @@ def test_pinning_moves_a_clean_main_forward_and_leaves_local_commits_alone(
     Removing the rebase stopped the SHA-identity wedge and also stopped the tree
     from advancing at all — so a tick with nothing of its own read yesterday's
     inbox, state and registries, and no careful delivery afterwards can undo a
-    decision taken on stale input. A clean main fast-forwards; a main carrying the
-    tick's own commits is left exactly as it is.
+    decision taken on stale input. A clean main fast-forwards; into a main carrying the
+    tick's own commits what arrived is merged, and they keep their SHAs.
     """
     work, origin = _seed_repo(tmp_path)
     _clone_and_push(tmp_path, origin, "zettelkasten/_records/arrived.md", "new\n",
@@ -662,8 +668,10 @@ def test_pinning_moves_a_clean_main_forward_and_leaves_local_commits_alone(
 
     second = _run_script(work, "pin-main.sh")
     assert second.returncode == 0, f"stdout={second.stdout}\nstderr={second.stderr}"
-    assert _git(work, "rev-parse", "HEAD").stdout.strip() == mine, (
+    assert mine in _git(work, "rev-list", "HEAD").stdout.split(), (
         "the tick's own commit must not be rewritten or dropped by pinning")
+    assert (work / "zettelkasten/_records/later.md").exists(), (
+        "a tick with commits of its own works on what arrived, too")
 
 
 def test_a_stale_tick_cannot_overwrite_what_arrived_while_it_ran(tmp_path: Path) -> None:
@@ -776,6 +784,14 @@ def test_routines_mode_gh_missing_fails_gracefully(tmp_path: Path) -> None:
                 (sandbox_bin / tool.name).symlink_to(tool)
             except FileExistsError:
                 pass  # same tool present in both dirs
+    # The tick scripts call `python3`; a Python installed outside /usr/bin
+    # (/usr/local/bin in the python Docker images) would otherwise vanish from
+    # the sandbox too, and the run would fail for that reason instead of gh.
+    for interpreter in ("python3", "python"):
+        link = sandbox_bin / interpreter
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(sys.executable)
     minimal_path = str(sandbox_bin)
 
     result = subprocess.run(
@@ -783,14 +799,13 @@ def test_routines_mode_gh_missing_fails_gracefully(tmp_path: Path) -> None:
         cwd=work,
         capture_output=True,
         text=True, encoding="utf-8",
-        env={
+        env=fake_home_env(tmp_path, {
             "PATH": minimal_path,
-            "HOME": str(tmp_path),
             "GIT_AUTHOR_NAME": "test",
             "GIT_AUTHOR_EMAIL": "test@example.com",
             "GIT_COMMITTER_NAME": "test",
             "GIT_COMMITTER_EMAIL": "test@example.com",
-        },
+        }),
     )
     assert result.returncode == 2
     assert "gh CLI not found" in result.stderr
@@ -1190,3 +1205,102 @@ def test_a_routines_squash_body_is_never_empty_when_the_helper_fails(tmp_path: P
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
     body = (tmp_path / "fake-gh-state" / "merge-body").read_text(encoding="utf-8")
     assert body.strip(), "an empty squash body lets GitHub credit the sandbox author"
+
+
+# --------------------------------------------------------------------------- #
+# a conflict nobody settled
+# --------------------------------------------------------------------------- #
+
+NOTE = "zettelkasten/_records/r1.md"
+CONFLICT = "<<<<<<< Updated upstream\ntheirs\n=======\nmine\n>>>>>>> Stashed changes\n"
+
+
+def _put(repo: Path, rel: str, text: str) -> None:
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_bytes(text.encode("utf-8"))
+
+
+def _deliver(repo: Path, rel: str, text: str) -> None:
+    _put(repo, rel, text)
+    _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "-m", "a note")
+    _git(repo, "push", "-q", "origin", "main")
+
+
+def _unsettled(repo: Path, *paths: str) -> list[str]:
+    done = subprocess.run([sys.executable, "scripts/scheduler/_resolve_conflicts.py", "unsettled"],
+                          cwd=repo, input="".join(f"{p}\n" for p in paths), capture_output=True,
+                          text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+def _stopped_autostash(repo: Path) -> None:
+    """What `sync-data --auto-stash` leaves when the pull changed the same line."""
+    _deliver(repo, NOTE, "one\n")
+    _put(repo, NOTE, "mine\n")
+    _git(repo, "stash", "push", "-q", "-u", "-m", "minder:mem:sync-data autostash")
+    _deliver(repo, NOTE, "theirs\n")
+    assert _git(repo, "stash", "pop", check=False).returncode != 0
+    assert "<<<<<<< " in (repo / NOTE).read_text(encoding="utf-8")
+
+
+def test_an_unmerged_note_is_unsettled_until_it_is_written_and_added(repo: Path) -> None:
+    _stopped_autostash(repo)
+    assert _unsettled(repo) == [NOTE]
+    _git(repo, "add", "--", NOTE)
+    assert _unsettled(repo, NOTE) == [NOTE], "added with its markers"
+    _put(repo, NOTE, "theirs\nmine\n")
+    _git(repo, "add", "--", NOTE)
+    assert _unsettled(repo, NOTE) == []
+
+
+@pytest.mark.parametrize("text", [
+    "A heading\n=======\n\ntext\n",
+    "How git shows it:\n\n```\n" + CONFLICT + "```\n",
+    "~~~~\n```\n" + CONFLICT + "~~~~\n",
+    "    " + CONFLICT.replace("\n", "\n    "),
+    ">>>>>>> a quotation of a quotation\n",
+], ids=["setext", "fence", "nested-fence", "indented", "deep-quote"])
+def test_a_note_that_quotes_a_conflict_is_no_conflict(repo: Path, text: str) -> None:
+    _deliver(repo, NOTE, "one\n")
+    _put(repo, NOTE, text)
+    assert _unsettled(repo, NOTE) == []
+
+
+def test_a_new_file_and_a_quotation_already_committed_are_no_conflict(repo: Path) -> None:
+    _deliver(repo, NOTE, CONFLICT)
+    _put(repo, NOTE, CONFLICT + "one more line\n")
+    new = "zettelkasten/_sources/inbox/notes/лог сессии.md"
+    _put(repo, new, CONFLICT)
+    assert _unsettled(repo, NOTE, new) == []
+
+
+@pytest.mark.parametrize("text", [
+    CONFLICT,
+    "<<<<<<< Updated upstream\n```\na\n=======\n```\nb\n>>>>>>> Stashed changes\n",
+    "theirs\n=======\nmine\n>>>>>>> Stashed changes\n",
+], ids=["whole", "opens-a-fence", "half-removed"])
+def test_a_tick_leaves_a_note_with_markers_out_and_says_so_once(repo: Path, text: str) -> None:
+    _deliver(repo, NOTE, "one\n")
+    _put(repo, NOTE, text)
+    _git(repo, "add", "--", NOTE)
+    _put(repo, "zettelkasten/_records/r2.md", "rec2\n")
+    for number in ("a", "b"):
+        _put(repo, "zettelkasten/_system/state/s.md", f"{number}\n")
+        done = _run_script(repo, "finalize-tick.sh", "scheduler/process")
+        assert done.returncode == 0, done.stderr
+    assert _git(repo, "show", f"origin/main:{NOTE}").stdout == "one\n"
+    assert _git(repo, "show", "origin/main:zettelkasten/_records/r2.md").stdout == "rec2\n"
+    assert (repo / NOTE).read_text(encoding="utf-8") == text, "the owner's file is touched"
+    queue = _git(repo, "show", "origin/main:zettelkasten/_system/state/CLARIFICATIONS.md").stdout
+    assert queue.count(NOTE) == 1
+
+
+def test_a_tick_does_not_start_over_a_sync_that_stopped(repo: Path) -> None:
+    _stopped_autostash(repo)
+    before = (repo / NOTE).read_text(encoding="utf-8")
+    done = _run_script(repo, "pin-main.sh")
+    assert done.returncode == 1
+    assert NOTE in done.stderr and "sync-data" in done.stderr
+    assert (repo / NOTE).read_text(encoding="utf-8") == before

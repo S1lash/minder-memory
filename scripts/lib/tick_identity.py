@@ -29,13 +29,36 @@ message survives both, provided the squash is handed it (`squash-body`).
 This module is the one home for the key names, the writer and the reader. Shell
 never spells a key.
 
+`stage.sh` says in a line of its own when the credential scan of a delivery did not
+run. A squash and a failure note that folds the commit in repeat that line too.
+
+**A third line is there only when the run left something out:**
+
+    Tick-Incomplete: <routine>/<step>, ...
+
+It repeats the verdict the closing step sealed (`tick_state.py`), or `unverified`
+when the verification itself broke. A complete run has no such line, and neither has
+a commit nobody judged: a checkpoint, a failure note, a delivery outside a tick.
+
 Usage:
   python3 scripts/lib/tick_identity.py trailers [--repo <dir>]
       print the declaration for a commit about to be made on HEAD; exit 1
       and print nothing when HEAD cannot be read
   python3 scripts/lib/tick_identity.py squash-body [--repo <dir>] [--rev <rev>]
       print the body a squash merge of <rev> (default HEAD) must carry: the
-      fixed lead line, then that commit's identity lines when it has them
+      fixed lead line, its words about a credential scan that did not run, then its
+      identity lines when it has them, and its `Tick-Incomplete` line
+  python3 scripts/lib/tick_identity.py incomplete [--repo <dir>] --tag <tag>
+      print the `Tick-Incomplete` line the open tick of <tag> owes its commit;
+      nothing when the run is complete or nobody judged it
+  python3 scripts/lib/tick_identity.py incomplete [--repo <dir>] --folded <range>
+      print the line the commits of <range> already carry, for the one commit
+      that takes their place
+  python3 scripts/lib/tick_identity.py unscanned [--repo <dir>] --folded <range>
+      the same for their words about a credential scan that did not run
+  python3 scripts/lib/tick_identity.py decision-lines [--repo <dir>] --folded <range>
+      print the commits of <range> that `record_decision_run.py` made: they add lines to
+      its own file and touch nothing else. A delivery folds them like a tick's own
 """
 
 from __future__ import annotations
@@ -55,6 +78,10 @@ from lib.portable import configure_std_streams  # noqa: E402
 
 BASE_KEY = "Minder-Tick-Base"
 RUN_KEY = "Minder-Tick-Run"
+INCOMPLETE_KEY = "Tick-Incomplete"
+# What `record_decision_run.py` commits by itself, and how its subjects begin.
+DECISION_RECORD = "_system/state/check-decision-runs.jsonl"
+DECISION_SUBJECT = "check-decision: "
 
 # The squash body's first line. It must be non-empty: left empty, GitHub composes
 # the squash message itself and appends a `Co-authored-by` trailer for the sandbox
@@ -73,6 +100,8 @@ _RUN = re.compile(r"[A-Za-z0-9._-]{1,128}")
 # message, a failure cause), and a line smuggled in there must never count.
 _LINE = re.compile(rf"^({re.escape(BASE_KEY)}|{re.escape(RUN_KEY)}):[ \t]*(.*?)[ \t]*$",
                    re.MULTILINE)
+_INCOMPLETE = re.compile(rf"^{re.escape(INCOMPLETE_KEY)}:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
+_UNSCANNED = re.compile(r"^credential scan did not run \([^\n]*\)$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -90,10 +119,13 @@ class Identity:
     reason: str = ""
 
 
+def _body(message: str) -> str:
+    return (message or "").replace("\r\n", "\n").strip("\n").partition("\n\n")[2]
+
+
 def parse(message: str) -> Identity:
     found: dict[str, set[str]] = {BASE_KEY: set(), RUN_KEY: set()}
-    _subject, _sep, body = (message or "").replace("\r\n", "\n").strip("\n").partition("\n\n")
-    for key, value in _LINE.findall(body):
+    for key, value in _LINE.findall(_body(message)):
         found[key].add(value)
     if not found[BASE_KEY] and not found[RUN_KEY]:
         return Identity("absent")
@@ -119,6 +151,43 @@ def run_id() -> str:
 
 def format_trailers(base: str, run: str) -> str:
     return f"{BASE_KEY}: {base}" + (f"\n{RUN_KEY}: {run}" if run else "")
+
+
+def incomplete_line(messages: list[str]) -> str:
+    """The `Tick-Incomplete` line these messages carry between them, or ""."""
+    steps = [step.strip() for message in messages
+             for value in _INCOMPLETE.findall(_body(message)) for step in value.split(",")]
+    named = ", ".join(dict.fromkeys(filter(None, steps)))
+    return f"{INCOMPLETE_KEY}: {named}" if named else ""
+
+
+def unscanned_lines(messages: list[str]) -> str:
+    """What these messages say of a credential scan that did not run, or ""."""
+    return "\n".join(dict.fromkeys(line for message in messages
+                                   for line in _UNSCANNED.findall(_body(message))))
+
+
+def decision_commits(repo: Path, revs: str) -> list[str]:
+    """The commits of `revs` that only add lines to the record of decision checks. A check
+    may commit its line in any clone, between two ticks too; the content is judged, for a
+    subject alone proves nothing."""
+    from lib.ownership import base_dir_name  # noqa: PLC0415
+    record = f"{base_dir_name(repo)}/{DECISION_RECORD}"
+    found = []
+    for sha in _git(repo, "log", "--no-merges", "--format=%H", f"--grep=^{DECISION_SUBJECT}", revs).stdout.split():
+        shown = _git(repo, "show", "--numstat", "--no-renames", "--format=", sha)
+        changes = [line.split("\t") for line in shown.stdout.splitlines() if line]
+        if shown.returncode == 0 and len(changes) == 1 and changes[0][1:] == ["0", record]:
+            found.append(sha)
+    return found
+
+
+def owed_incomplete_line(repo: Path, tag: str) -> str:
+    from lib import locks  # noqa: PLC0415 — only a delivery needs them
+    from scheduler import tick_state  # noqa: PLC0415
+    verdict = tick_state.live_verdict(repo, locks.this_run(tag))
+    lacks = tick_state.shortfall(verdict) if verdict else ""
+    return f"{INCOMPLETE_KEY}: {lacks}" if lacks else ""
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -147,18 +216,20 @@ def current_base(repo: Path) -> str:
 
 def squash_body(message: str) -> str:
     ident = parse(message)
-    if ident.status != "valid":
-        return SQUASH_LEAD
-    return f"{SQUASH_LEAD}\n\n{format_trailers(ident.base, ident.run)}"
+    lines = [format_trailers(ident.base, ident.run) if ident.status == "valid" else "",
+             incomplete_line([message])]
+    return "\n\n".join(filter(None, [SQUASH_LEAD, unscanned_lines([message]), "\n".join(filter(None, lines))]))
 
 
 def main(argv: list[str] | None = None) -> int:
     configure_std_streams()
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=("trailers", "squash-body"))
+    ap.add_argument("mode", choices=("trailers", "squash-body", "incomplete", "unscanned", "decision-lines"))
     ap.add_argument("--repo", default=".")
     ap.add_argument("--rev", default="HEAD")
+    ap.add_argument("--tag", default="")
+    ap.add_argument("--folded", default="")
     args = ap.parse_args(argv)
     repo = Path(args.repo)
 
@@ -168,6 +239,22 @@ def main(argv: list[str] | None = None) -> int:
             print("tick-identity: cannot read HEAD", file=sys.stderr)
             return 1
         print(format_trailers(base, run_id()))
+        return 0
+
+    if args.mode == "decision-lines":
+        for sha in decision_commits(repo, args.folded or "origin/main..HEAD"):
+            print(sha)
+        return 0
+
+    if args.mode in ("incomplete", "unscanned"):
+        if args.folded:
+            res = _git(repo, "log", "--reverse", "--format=%B%x00", args.folded)
+            carried = incomplete_line if args.mode == "incomplete" else unscanned_lines
+            line = carried([m.strip("\n") for m in res.stdout.split("\0")])
+        else:
+            line = owed_incomplete_line(repo, args.tag) if args.tag and args.mode == "incomplete" else ""
+        if line:
+            print(line)
         return 0
 
     res = _git(repo, "log", "-1", "--format=%B", args.rev)

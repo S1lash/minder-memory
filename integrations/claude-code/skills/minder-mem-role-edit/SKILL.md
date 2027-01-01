@@ -14,6 +14,14 @@ disable-model-invocation: false
 
 # /minder:mem:role:edit — Change a standing role
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 A role is a scheduled job the owner described once, in their own words.
 This skill changes it. The owner talks about what the role should do
 differently; the skill works out which part of the role that is, and
@@ -21,9 +29,6 @@ never says the mechanical word out loud.
 
 Speak the owner's language throughout — the role's own instructions are
 written in it, and the owner reads them back here.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
 
 ## When to invoke
 
@@ -200,7 +205,7 @@ The live file is never the place where an invalid role is discovered.
    ever runs if a scheduler tick fires at or after that hour, and the
    owner is the only one who knows when theirs runs.
 
-5. `"ok": true` → take `.roles.lock` (see below), write the live
+5. `"ok": true` → take the roles lock (see below), write the live
    `role.md`, release the lock, then run `validate` once more against the
    real base as confirmation.
 
@@ -279,14 +284,19 @@ with the rest.
 Read-only steps — the roster, reading `role.md`, the scratch validation
 — need no lock.
 
-Before writing the live file, create `"$BASE/_sources/.roles.lock"` — from the
-derived base, never the literal name, or on a renamed base this skill and the
-tick take DIFFERENT locks and an edit lands mid-tick
-and release it in a `finally`. If it already exists, a tick is running:
-abort and say so. The tick reads `role.md` while assembling each role's
+Before writing the live file:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for role-edit
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire roles
+```
+
+`acquire` prints a token; write, and release it in a `finally` with
+`locks.py release roles --token {token}`, called the same way. Exit 1 of either:
+another run holds the base — abort and say which. The tick reads `role.md` while assembling each role's
 prompt, so an edit landing mid-tick would hand a role half of one
-version and half of another. A lock older than two hours is surfaced as
-a warning, never silently deleted.
+version and half of another. A leftover of a crashed run is named to the owner
+and removed with `locks.py clear <skill>` only after their yes.
 
 ## What this skill does NOT do
 
@@ -305,6 +315,6 @@ a warning, never silently deleted.
 |---|---|---|
 | The reference matches nothing | The role goes by a different display name, or the spoken one is badly mangled | Show what exists; offer `/minder:mem:role:add` |
 | `validate` refuses the scratch copy | The edit broke the schedule, a write destination, or the schema | Fix with the owner and revalidate; the live file was never touched |
-| `.roles.lock` present | A tick is mid-run | Wait for it; a role's own run finishes in minutes |
+| The base is held | A tick is mid-run | Wait for it; a role's own run finishes in minutes |
 | `validate` refuses a credential just added | The declared name has no value — the store lacks the name, or does not exist yet | Put the value in the secrets store, then revalidate |
 | The roster shows a role as `unknown` | Its `role.md` is malformed | Resolve it as usual and fix it here — that is what this skill is for |

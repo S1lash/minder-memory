@@ -15,7 +15,7 @@ These tests guard the invariants that still hold:
        — adding a fourth scope or dropping one is a conscious act, not
        accidental.
 
-When multi-user scenarios land (sharing to wife / friends, MCP tokens),
+When multi-user scenarios land (sharing with other people, MCP tokens),
 this file grows to cover the re-introduced scope filter.
 """
 

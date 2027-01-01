@@ -12,7 +12,7 @@ All projects in the system. Add a row when a new project is created.
 - `Status` — `active`, `paused`, `candidate` (added by bootstrap, awaiting owner review),
   `completed` (moved to `## Completed Projects`), `archived` (dropped before completion;
   moved to `## Archived Projects` with required `Reason` per Archive Contract Form B
-  in `_system/docs/SYSTEM_CONFIG.md`).
+  in `_system/docs/lifecycle.md → Identity Contract`).
 
 ---
 
@@ -28,7 +28,7 @@ All projects in the system. Add a row when a new project is created.
 
 Long-term arcs and multi-year themes — an identity whose hub declares `hub_kind: trajectory`.
 
-**Trajectories are NOT eligible for the `projects:` membership axis.** A note that belongs to a trajectory carries `tags: [trajectory/{id}]`; only `hub_kind: project` identities are named in `projects:` (Identity Contract → `_system/docs/SYSTEM_CONFIG.md`). Moving an identity between `project` and `trajectory` is an identity change of the `reclassify` kind, not a silent edit — it moves every member note between axes.
+**Trajectories are NOT eligible for the `projects:` membership axis.** A note that belongs to a trajectory carries `tags: [trajectory/{id}]`; only `hub_kind: project` identities are named in `projects:` (Identity Contract → `_system/docs/lifecycle.md → Identity Contract`). Moving an identity between `project` and `trajectory` is an identity change of the `reclassify` kind, not a silent edit — it moves every member note between axes.
 
 **Schema:**
 - `ID` — the identity's identifier; the hub is `hub-{id}` and the tag is `trajectory/{id}`.
@@ -43,12 +43,12 @@ Long-term arcs and multi-year themes — an identity whose hub declares `hub_kin
 
 ## Retired Identifiers
 
-Identifiers from this registry — projects and trajectories alike — that are no longer valid. Per Identity Contract (`_system/docs/SYSTEM_CONFIG.md`), a retirement is atomic and leaves zero residue: every live surface naming the old identifier migrates in the same unit of work. Per Archive Contract Form B, every row carries a `Reason`.
+Identifiers from this registry — projects and trajectories alike — that are no longer valid. Per Identity Contract (`_system/docs/lifecycle.md → Identity Contract`), a retirement is atomic and leaves zero residue: every live surface naming the old identifier migrates in the same unit of work. Per Archive Contract Form B, every row carries a `Reason`.
 
 **Schema:**
 - `Old ID` — the retired identifier, exactly as it was written. Matching is exact identifier equality, never substring — a longer identifier containing this one is a different identity.
-- `Kind` — `merge` (became part of another identity), `rename` (same identity, different identifier), `void` (the identity never existed). A `reclassify` never appears here: the identity stays valid and simply lives in a different section above, and that section is the statement — see Identity Contract.
-- `Successor` — wikilink to the surviving node. **Required** for `merge` and `rename`; **empty** for `void`.
+- `Kind` — `merge` (became part of another identity), `rename` (same identity, different identifier), `split` (became several), `void` (the identity never existed). A `reclassify` never appears here: the identity stays valid and simply lives in a different section above, and that section is the statement — see Identity Contract.
+- `Successor` — wikilink to the surviving node. **Required** for `merge` and `rename`; for `split` all of them, separated by commas; **empty** for `void`.
 - `Date` — ISO date the retirement was decided.
 - `Reason` — free-form one sentence.
 
@@ -68,7 +68,7 @@ Identifiers from this registry — projects and trajectories alike — that are 
 
 ## Archived Projects
 
-Projects with `Status: archived` — dropped before completion. Per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`), every row carries a `Reason` cell — free-form one-sentence rationale. Forward-only: projects archived before contract adoption are not backfilled. (Successfully completed projects belong in `## Completed Projects` and do not require Reason.)
+Projects with `Status: archived` — dropped before completion. Per Archive Contract Form B (`_system/docs/lifecycle.md → Form by entity shape`), every row carries a `Reason` cell — free-form one-sentence rationale. Forward-only: projects archived before contract adoption are not backfilled. (Successfully completed projects belong in `## Completed Projects` and do not require Reason.)
 
 | ID | Name | Description | Folder | Scope | Status | Archived | Reason |
 |----|------|-------------|--------|-------|--------|----------|--------|
@@ -92,7 +92,7 @@ To create a new project:
 A note belongs to a project through the `projects: [{project-id}]` field in its own
 frontmatter. That is the membership axis: primary topic only, cardinality 1–2, and
 eligibility to occupy it is decided by the Identity Contract
-(`_system/docs/SYSTEM_CONFIG.md`).
+(`_system/docs/lifecycle.md → Identity Contract`).
 
 The `project/{project-id}` tag is **a second signal, not a derivative of that field.**
 The note's producer writes it, and it marks any relevance to the project — including

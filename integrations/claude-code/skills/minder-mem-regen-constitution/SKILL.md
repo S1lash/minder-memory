@@ -12,14 +12,18 @@ disable-model-invocation: false
 
 # /minder:mem:regen-constitution — Regenerate Derived Views
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Orchestrates the Python generators that produce the base's derived
 views. Deterministic, runs in ~100 ms on a small tree, and is safe
-to invoke from any environment (local Claude Code, scheduler task, friend's
+to invoke from any environment (local Claude Code, scheduler task, the user's
 clone after pip install).
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
 
 ## When to call
 
@@ -86,9 +90,32 @@ python3 _system/scripts/regen_all.py --dry-run
 python3 _system/scripts/regen_all.py --write-soul-clarification
 ```
 
+## After it — what Codex still holds (only with a person present)
+
+Claude Code reads the regenerated view through its link; where the system refuses links
+its home holds a copy, which the check below finds stale too. Codex holds the text
+itself, as it was at the last install, and sends it to its provider in every
+session. So when a person is in the session — not in a scheduler tick, not under
+`--dry-run`, not as the first step of a pipeline that has changed no principle —
+look, from the repository root:
+
+```bash
+bash integrations/claude-code/install.sh check --if-present
+```
+
+It writes nothing. Exit 0 or 3: say nothing. When it says that **Codex still gets
+the core as it was**, tell the owner so in plain words: a principle they have just
+withdrawn or reworded still reaches Codex as it was. Offer
+`bash integrations/claude-code/install.sh --if-present`, and run it only on their
+yes. Any other finding: one line, with the action it names.
+
+An unattended run skips this and writes nothing in a home; the next interactive
+`/minder:mem:sync-data` or update says it.
+
 ## Multi-environment notes
 
-- All outputs live inside the repo — the skill never writes to `$HOME`.
+- All outputs live inside the repo — the skill never writes to `$HOME`, except by the
+  installer, on the owner's yes, in the step above.
 - `MINDER_MEMORY_BASE` env var can override repo location if running from outside
   the repo's working directory.
 - PyYAML is the single external dependency
@@ -128,17 +155,11 @@ _system/views/constitution-core.md     | 2 +-  <!-- Generated: ... -->
 _system/SOUL.md                        | 2 +-  <!-- Last regenerated: ... -->
 ```
 
-This is expected, not drift. If the diff is unwanted (the regen was
-accidental, or you want the working tree to match HEAD), run:
-
-```bash
-git checkout HEAD -- \
-    zettelkasten/_system/views/CONSTITUTION_INDEX.md \
-    zettelkasten/_system/views/constitution-core.md \
-    zettelkasten/_system/views/INDEX.md \
-    zettelkasten/_system/registries/TAGS.md \
-    zettelkasten/_system/SOUL.md
-```
+This is expected, not drift, and needs no undoing: the next save takes it along. Never
+return these files to the last commit with `git checkout` or `git restore`. `SOUL.md` and
+`TAGS.md` also hold the owner's own text, and whatever of it is not committed yet would be
+gone without a word. A view that came out wrong is repaired at its source and generated
+again.
 
 Source files under `0_constitution/` are never modified by regen, so
 their state on disk is authoritative; you never need to reset them.

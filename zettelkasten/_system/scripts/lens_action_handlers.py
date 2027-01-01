@@ -44,6 +44,8 @@ from _common import (
     ACTION_HINT_REQUIRED_PARAMS,
     ACTION_HINT_TYPES,
     ALLOWED_DOMAINS,
+    read_frontmatter,
+    recompute_hub_trio,
     repo_root,
 )
 
@@ -200,8 +202,9 @@ def apply_hub_stub_create(params: dict, source_lens: str, base: Path | None = No
     Hub frontmatter uses safe defaults (`hub_kind: domain`,
     `chronological_map_mode: curated`) so the new file passes
     `lint_hub_integrity`. Body has `## Что объединяет` placeholder and
-    `## Заметки` wikilink list. Provenance: `from_lens:` field in
-    frontmatter + a trailing HTML comment.
+    `## Заметки` wikilink list. The privacy trio comes from the cited notes and
+    is the engine's (`_engine_derived`), so every later touch works it out again.
+    Provenance: `from_lens:` field in frontmatter + a trailing HTML comment.
     """
     ok, reason = validate_hub_stub_create(params, base)
     if not ok:
@@ -214,6 +217,9 @@ def apply_hub_stub_create(params: dict, source_lens: str, base: Path | None = No
     hub_rel = f"5_meta/mocs/{slug}.md"
     hub_path = _resolve(base, hub_rel)
     title_human = bare.replace("-", " ").strip().capitalize()
+    read = [read_frontmatter(_resolve(base, each)) for each in cited]
+    trio, _ = recompute_hub_trio({}, [each[0] for each in read if each])
+    sensitive = "true" if trio["is_sensitive"] else "false"
     fm = textwrap.dedent(f"""\
         ---
         id: {slug}
@@ -228,9 +234,10 @@ def apply_hub_stub_create(params: dict, source_lens: str, base: Path | None = No
         modified: '{today}'
         hub_created: {today}
         from_lens: {source_lens}
-        origin: personal
-        audience_tags: []
-        is_sensitive: false
+        origin: {trio["origin"]}
+        audience_tags: [{", ".join(trio["audience_tags"])}]
+        is_sensitive: {sensitive}
+        _engine_derived: [{", ".join(trio["_engine_derived"])}]
         ---
         """)
     body_lines: list[str] = [

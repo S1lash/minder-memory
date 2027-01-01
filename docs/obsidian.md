@@ -37,7 +37,8 @@ Then in Obsidian:
 ## What stays yours
 
 After seeding, `.obsidian/` is your config. Subsequent
-`scripts/sync_engine.sh` and `install.sh` runs leave it alone. Customise
+updates and `install.sh` runs leave it alone; only the pages under
+`5_meta/help/`, copies of the engine's docs, are refreshed by an update. Customise
 freely — themes, hotkeys, snippets, community plugins, workspace layout.
 
 To reset to engine defaults later:
@@ -117,7 +118,7 @@ third-party dependency you would have to install and keep working.
   the daily-record convention.
 - **Templater** — richer templates with variables and JS execution. The
   core Templates plugin shipped in the seed is enough for the existing
-  `5_meta/templates/` set; Templater is for friends who want to write
+  `5_meta/templates/` set; Templater is for users who want to write
   more complex ones.
 
 None of these are required by the engine — engine skills run from

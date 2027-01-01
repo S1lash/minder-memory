@@ -1,7 +1,7 @@
-"""Migration 032 — every file in a friend's clone says Minder Memory.
+"""Migration 032 — every file in a user's clone says Minder Memory.
 
 The migration runs the rename engine over the whole clone. These tests pin
-what a friend must be able to rely on: their dashboard keeps its edits under
+what a user must be able to rely on: their dashboard keeps its edits under
 the new name, their notes and state say the current name, `_sources/` is
 untouched, a base without `_system/` is refused (heal → retried), and a second
 run is a no-op.
@@ -18,6 +18,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from ._install_fixture import write
+from ._move_fixture import SHALLOW, TEMPLATE, MoveCase
 
 _THIS = Path(__file__).resolve()
 _REPO_ROOT = _THIS.parents[4]
@@ -345,6 +348,35 @@ class Migration032Tests(unittest.TestCase):
         res = _run(self.mig, cwd=self.root)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(_tree_md5(self.root), before)
+
+
+
+class EngineTextTests(MoveCase):
+    """What the installed release ships stays as it ships it: a page may name the former product
+    on purpose, and a rewritten one reads as the owner's edit from then on."""
+
+    PAGE, NOTE, EDITED = "docs/names.md", "zettelkasten/2_areas/names.md", "docs/a.md"
+    TEXT = "Once it was Minder ZTN, run by /ztn:process.\n"
+
+    def test_a_text_the_installed_release_ships_is_left_alone(self):
+        write(self.up, self.PAGE, self.TEXT)
+        self.publish("a page about the former name")
+        for kind in (self.kind, TEMPLATE, SHALLOW):
+            with self.subTest(clone=kind):
+                if kind != self.kind:
+                    self.clone = self.make(kind)
+                write(self.clone, self.NOTE, self.TEXT)
+                write(self.clone, self.EDITED, self.TEXT)
+                self.commit("a note, and an engine page with my words")
+                self.synced()
+                res = subprocess.run(["bash", f"scripts/migrations/{MIGRATION}"],
+                                     cwd=str(self.clone), capture_output=True, text=True,
+                                     encoding="utf-8", env=self.env())
+                self.assertEqual(res.returncode, 0, res.stderr)
+                renamed = "Once it was Minder Memory, run by /minder:mem:process.\n"
+                self.assertEqual(self.read(self.NOTE), renamed)
+                self.assertEqual(self.read(self.EDITED), renamed)
+                self.assertEqual(self.read(self.PAGE), self.TEXT)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,19 @@ class ApplyKnownTests(unittest.TestCase):
             self.assertIn(f"[[{FOREMAN}|Саша Бригадиров]]<!--cand:{X}-->", b.read(NOTE))
             self.assertEqual(b.check(), {})
 
+    def test_an_alias_of_three_words_attaches(self):
+        whole = "Глеб Тестович Лейкин"
+        with tempfile.TemporaryDirectory() as tmp:
+            b = PeopleBase(tmp)
+            b.set_buffer([occurrence(name_display=whole, surname_display="Лейкин", quote=f"{whole} обещал.")])
+            b.write(NOTE, note_text(f"{whole}<!--cand:{X}--> обещал.\n"))
+            path = f"3_resources/people/{FOREMAN}.md"
+            b.write(path, b.read(path).replace("aliases: []", f"aliases:\n  - {whole}"))
+            code, out = apply_known(b)
+            self.assertEqual((code, len(out["decisions"])), (0, 1), out)
+            self.assertEqual((b.journal()[-1]["target"], b.journal()[-1]["basis"]), (FOREMAN, "alias"))
+            self.assertIn(f"[[{FOREMAN}|{whole}]]", b.read(NOTE))
+
     def test_alias_respects_exclude_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             b = full_name_base(tmp)

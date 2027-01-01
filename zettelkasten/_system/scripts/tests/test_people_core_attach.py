@@ -271,6 +271,29 @@ class AttachTests(unittest.TestCase):
                                     "--by", "resolve")[0], 0)
             self.assertIn(written, b.read(profile_rel))
 
+    def test_a_line_that_says_something_of_its_own_keeps_its_words(self):
+        """The card is what the owner reads about a person: a line somebody explained is
+        marked, never replaced by the note's title, and a second one stays as it is."""
+        plain = pl.p5_line(NOTE_ID, "Встреча по ремонту", "2026-09-11")
+        for own in (f"{plain} — обещал прислать смету",
+                    f"- [[{NOTE_ID}|Смета на кухню, спор о сроках]] — 2026-09-11",
+                    f"- [[{NOTE_ID}]] — вёл переговоры с бригадой"):
+            for second in (None, plain, f"{plain} — просил аванс"):
+                with self.subTest(own=own, second=second), tempfile.TemporaryDirectory() as tmp:
+                    b = PeopleBase(tmp)
+                    rel = f"3_resources/people/{FOREMAN}.md"
+                    written = "\n".join(line for line in (own, second) if line)
+                    b.write(rel, b.read(rel).replace("## Упоминания\n", f"## Упоминания\n{written}\n", 1))
+                    before = b.read(rel)
+                    self.assertEqual(attach(b)[0], 0)
+                    mentions = [line for line in b.read(rel).split("\n") if line.startswith(f"- [[{NOTE_ID}")]
+                    kept = [second] if second and second != plain else []
+                    self.assertEqual(mentions, [own + pl.marker(X), *kept])
+                    self.assertEqual(b.check(), {})
+                    self.assertEqual(b.core("detach", "--lock", "resolve", "--candidate", X,
+                                            "--by", "resolve")[0], 0)
+                    self.assertEqual(b.read(rel), before)
+
     def test_the_persons_own_name_never_becomes_their_alias(self):
         """An alias is another way of saying a name. The person's own name is
         not one, and recorded as an alias it would make the registry claim a

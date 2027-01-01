@@ -1,7 +1,7 @@
 {
   "batch_id": "20260601-094500",
   "timestamp": "2026-06-01T09:45:00Z",
-  "format_version": "2.5",
+  "format_version": "2.6",
   "processor": "minder:mem:process",
   "sources_processed": [
     {

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Name the harness entries this clone's installer removes, for a shell caller.
 
-`install.sh` decides what it may remove from `~/.claude/` by asking the ownership
-module, not by restating the rule in bash: `lib.ownership` is the one home of
-«did the engine ship this harness entry», and the post-update check decides by
-the same function — so the check never asks for a re-run that cannot change
-anything, and bash never has to resolve a link's spelling on its own.
+`lib.ownership` is the one home of «did the engine ship this harness entry»; the
+installer and the post-update check import it, and this prints its answer, so a
+shell never restates the rule or resolves a link's spelling on its own.
+
+Nothing here calls it: it stays while 1.7.0 is a supported start (`dev/users.md`).
 
 Output is one path per line, LF-terminated on every platform
 (`lib.portable.emit_lines`).

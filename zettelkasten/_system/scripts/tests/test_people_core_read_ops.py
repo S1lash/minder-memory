@@ -83,10 +83,11 @@ class RecognizeCandidateIdTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             b = PeopleBase(tmp)
             self.assertEqual(b.core("recognize", "--name-display", "Саша", "--surname", "Прорабов", "--json"),
-                             (0, {"exact": [FOREMAN], "compatible": [FOREMAN, FRONTEND], "dismissed_repeat": False}))
+                             (0, {"exact": [FOREMAN], "compatible": [FOREMAN, FRONTEND],
+                                  "dismissed_repeat": False, "ask": []}))
             self.assertEqual(b.core("recognize", "--name-display", "Саша", "--json")[1]["exact"], [])
             self.assertEqual(b.core("recognize", "--name-display", "Ivan", "--surname", "Owner", "--json"),
-                             (0, {"exact": [], "compatible": [], "dismissed_repeat": False}))
+                             (0, {"exact": [], "compatible": [], "dismissed_repeat": False, "ask": []}))
 
     def test_candidate_id_command(self):
         with tempfile.TemporaryDirectory() as tmp:

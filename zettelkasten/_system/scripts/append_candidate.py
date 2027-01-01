@@ -57,6 +57,7 @@ from _common import (
     ConstitutionError,
     die,
     normalize_concept_list,
+    require_base,
     state_dir,
     today_iso,
     configure_std_streams,
@@ -240,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\n")
         return 0
 
+    if args.buffer is None:
+        require_base()
     buffer_path = args.buffer or (state_dir() / BUFFER_FILENAME)
     append_atomic(entry, buffer_path)
     print(f"appended candidate to {buffer_path} (origin={entry['origin']})")

@@ -172,6 +172,7 @@ class B1Tests(unittest.TestCase):
     def test_owner_identified_dismissal_attaches(self):
         with tempfile.TemporaryDirectory() as tmp:
             b = BackfillBase(tmp)
+            b.write(DERIVED, b.read(DERIVED).replace("Петя", "Саша"))  # a note is linked where it names the person
             known = legacy_line(name="Саша", cid="cand-20260911-sasha-01", quote="Саша проверил.",
                                 dismissal_reason=f"merged-into:{FOREMAN} (owner-confirmed — same person)")
             unknown = legacy_line(cid="cand-20260911-petya-03",
@@ -191,6 +192,7 @@ class B1Tests(unittest.TestCase):
     def test_rows_of_older_shapes_move_by_their_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             b = BackfillBase(tmp)
+            b.write(DERIVED, b.read(DERIVED).replace("Петя привозит", "Петя и Вася привозят"))
             by_note = {"date": "2026-09-11", "name": "Петя", "note_id": NOTE_ID, "quote": "Петя привёз плитку.",
                        "role_hint": None, "source": SOURCE}
             by_transcript = {"batch": "20260911-230000", "context": "Обсуждали, что Вася заедет.",
@@ -398,7 +400,7 @@ class B4Tests(unittest.TestCase):
 
     def test_an_item_outside_the_two_sections_is_left_alone(self):
         """Above `## Open Items` a queue file holds its own explanation, and a
-        friend may keep notes of their own there. Cutting an item out of it and
+        user may keep notes of their own there. Cutting an item out of it and
         filing it in the archive with no reason breaks the Archive Contract and
         takes text that was never a question."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -834,7 +836,7 @@ class OwnerInHistoryTests(unittest.TestCase):
 class BackfillItemTests(unittest.TestCase):
     """The «history is not converted» item belongs to the core.
 
-    A friend may never run the conversion: the base has to live calmly for as
+    A user may never run the conversion: the base has to live calmly for as
     long as they like, and the nightly run must not add one more identical
     question every night."""
 
@@ -903,13 +905,13 @@ class BackfillItemTests(unittest.TestCase):
 
 
 class EstimateTests(unittest.TestCase):
-    """What a friend runs before updating: counts only, no names, no quotes.
+    """What a user runs before updating: counts only, no names, no quotes.
 
     They must be able to forward the output to the engine's author without
     forwarding their own base."""
 
     def test_recurring_is_counted_in_the_unit_the_queue_asks_in(self):
-        """The friend picks a policy by these two numbers, so they have to be
+        """The user picks a policy by these two numbers, so they have to be
         the numbers the queue will produce: it asks per name, and «Саша Иванов»
         and «Саша» are one name — while the recorded spellings stay two, so the
         `all` number is unchanged."""
@@ -926,7 +928,7 @@ class EstimateTests(unittest.TestCase):
 
     def test_the_forecast_carries_the_numbers_it_forecasts(self):
         """The two words «all» and «recurring» are in the sentence whatever the
-        counts are; what the friend decides on is the figures beside them."""
+        counts are; what the user decides on is the figures beside them."""
         with tempfile.TemporaryDirectory() as tmp:
             b = BackfillBase(tmp)
             b.legacy_buffer([legacy_line(), legacy_line(name="Саша", cid="cand-20260911-sasha-99",
@@ -951,7 +953,7 @@ class EstimateTests(unittest.TestCase):
             self.assertEqual((out["open_items"], out["open_people_items"]), (1, 1))
 
     def test_a_mention_that_only_the_weekly_archives_still_hold_is_counted(self):
-        """The conversion reads the archives too, so a friend told «about this
+        """The conversion reads the archives too, so a user told «about this
         many questions» must be told about those as well."""
         with tempfile.TemporaryDirectory() as tmp:
             b = BackfillBase(tmp)
@@ -1020,7 +1022,7 @@ class PendingItemWordsTests(unittest.TestCase):
 
 
 class HistoricalAnswerTests(unittest.TestCase):
-    """The friend's answer to «ask about everyone?» is written once, by the core.
+    """The user's answer to «ask about everyone?» is written once, by the core.
 
     A run that has nobody to ask must not answer for them, and an answer already
     given must not be overwritten by a later run."""
@@ -1035,7 +1037,7 @@ class HistoricalAnswerTests(unittest.TestCase):
             self.assertIn("historical: all", b.read(self.CONFIG))
 
     def test_the_answer_is_written_on_a_base_seeded_from_the_template(self):
-        """The friend's config is the shipped template, copied on their first
+        """The user's config is the shipped template, copied on their first
         resolve run. If the template already fills the key, their answer lands
         nowhere and the question is never asked again."""
         template = (Path(__file__).resolve().parents[4]
@@ -1057,7 +1059,7 @@ class HistoricalAnswerTests(unittest.TestCase):
 
     def test_a_historical_key_of_another_section_is_not_this_answer(self):
         """The file holds other sections, and a key of the same name there
-        belongs to them. Read as an answer, it would swallow the friend's."""
+        belongs to them. Read as an answer, it would swallow the user's."""
         with tempfile.TemporaryDirectory() as tmp:
             b = BackfillBase(tmp)
             b.write(self.CONFIG, "classes:\n  historical: never-auto\npeople:\n  create: auto\n")

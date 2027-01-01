@@ -1,4 +1,4 @@
-# scheduler-prompts/
+# scheduler/
 
 The tick contracts for the autonomous Minder Memory loop. Each `.md` file in this
 directory contains **only** the prompt — no headers, no meta, no fences — so a
@@ -141,7 +141,8 @@ process, which delivers twice: its records before maintain, the rest after.
   `docs/scheduling.md` → «A tick cannot end undelivered».
 - `scripts/scheduler/finalize-tick.sh <tag>` — single commit + delivery
   (LOCAL: direct push, ROUTINES: push-to-sandbox + PR + squash-merge).
-  Folds any unpushed `[scheduled]` commits from a previous partial tick.
+  Folds any unpushed `[scheduled]` commits from a previous partial tick, and
+  the lines `/minder:mem:check-decision` committed.
   Refuses to rewrite history if owner has manual non-scheduled commits
   ahead of `origin/main` (no force-push, ever).
 

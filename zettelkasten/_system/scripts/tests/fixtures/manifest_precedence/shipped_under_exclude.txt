@@ -1,0 +1,28 @@
+# Shipped files (`engine:` / `template:` entries) that sit under an `exclude:`
+# directory entry. Release has always shipped them; before PR1-D3 the gates'
+# `scan_targets` subtracted them and never scanned them (PRE-FLIGHT P1).
+# Derived with `lib.manifest.expand_paths(engine + template) ∩
+# expand_paths(exclude)` over the authoring tree (suffixes=None): 4 engine + 18
+# template = 22. Read by `test_manifest_classify.py`.
+zettelkasten/1_projects/PROJECTS.template.md
+zettelkasten/1_projects/README.md
+zettelkasten/2_areas/README.md
+zettelkasten/3_resources/people/PEOPLE.template.md
+zettelkasten/5_meta/mocs/hub-cognitive-model.template.md
+zettelkasten/_sources/inbox/describe-me/PROFILE.template.md
+zettelkasten/_system/state/BATCH_LOG.template.md
+zettelkasten/_system/state/CLARIFICATIONS.template.md
+zettelkasten/_system/state/OPEN_THREADS.template.md
+zettelkasten/_system/state/PROCESSED.template.md
+zettelkasten/_system/state/batches/README.md
+zettelkasten/_system/state/content-pipeline-state.template.json
+zettelkasten/_system/state/insights-config.yaml.template
+zettelkasten/_system/state/log_agent_lens.template.md
+zettelkasten/_system/state/log_lint.template.md
+zettelkasten/_system/state/log_maintenance.template.md
+zettelkasten/_system/state/log_process.template.md
+zettelkasten/_system/views/CONTENT_MAP.template.md
+zettelkasten/_system/views/CURRENT_CONTEXT.template.md
+zettelkasten/_system/views/HUB_INDEX.template.md
+zettelkasten/_system/views/INDEX.template.md
+zettelkasten/_system/views/constitution-core.template.md

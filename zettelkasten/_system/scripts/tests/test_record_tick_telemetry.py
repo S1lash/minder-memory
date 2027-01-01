@@ -485,5 +485,46 @@ class OutputFormatTest(unittest.TestCase):
             self.assertTrue(line["measured_through"].endswith("Z"))
 
 
+class RoleAttributionGrammarTest(unittest.TestCase):
+    """The role id the attribution reads is exactly a role id (PRE-FLIGHT
+    PR1-D11, PR1-F18): `ROLE_PROMPT_RE`'s id group equals `roles_config`'s id
+    grammar, pinned by pattern text because the tick script stays
+    dependency-free and cannot import it."""
+
+    def test_id_group_equals_the_role_id_grammar(self):
+        import re  # noqa: PLC0415
+        sys.path.insert(0, str(_REPO / "zettelkasten" / "_system" / "scripts"))
+        import roles_config  # type: ignore  # noqa: PLC0415
+        group = re.fullmatch(r"prompt-\((.*)\)\\\.md", rt.ROLE_PROMPT_RE.pattern)
+        self.assertIsNotNone(group, rt.ROLE_PROMPT_RE.pattern)
+        grammar = roles_config._ID_RE.pattern
+        self.assertTrue(grammar.startswith("^") and grammar.endswith("$"), grammar)
+        self.assertEqual(group.group(1), grammar[1:-1])
+
+    def _label(self, first_user: str) -> set:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Tree(Path(tmp))
+            tree.write_main([assistant("m1", output=1)])
+            tree.add_subagent(
+                "agent-ddd", [assistant("s1", output=3)],
+                {"agentType": "minder-mem-role", "description": "a run"},
+                first_user=first_user,
+            )
+            got = rt.collect(SESSION, tree.root)
+            return {b["agent"] for b in got["by_agent"]}
+
+    def test_a_name_outside_the_grammar_is_not_attributed(self):
+        for name in ("Minder.PM", "minder_pm", "MinderPm"):
+            labels = self._label(f"Read /tmp/minder-mem-roles-x/prompt-{name}.md in full.")
+            self.assertIn("role:unattributed", labels, name)
+            self.assertFalse(any(label.startswith("role:") and label != "role:unattributed"
+                                 for label in labels), labels)
+
+    def test_a_grammar_id_is_attributed(self):
+        """SIBLING: digits and hyphens are role-id characters."""
+        labels = self._label("Read /tmp/minder-mem-roles-x/prompt-3ds-check-v2.md in full.")
+        self.assertIn("role:3ds-check-v2", labels)
+
+
 if __name__ == "__main__":
     unittest.main()

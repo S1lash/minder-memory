@@ -17,7 +17,10 @@ Sources (every active knowledge / synthesis / values entry, one line each):
                                     («Контекст», «Мои наблюдения»), while
                                     PEOPLE.md is a roster of ids and counts, so
                                     the registry is not this catalog's twin.
-    4_archive/**/*.md             — Archive (rendered with `[archived]` marker)
+    4_archive/**/*.md             — Archive (rendered with `[archived]` marker),
+                                    without the cards of people the registry
+                                    merged away or renamed: the person is listed
+                                    once, under the id that stands
     0_constitution/{axiom,principle,rule}/**/*.md
                                   — Constitution (rendered with `tier N`)
     5_meta/mocs/*.md              — Hubs (rendered with inbound count)
@@ -48,10 +51,12 @@ from datetime import date, datetime
 from pathlib import Path
 
 from _common import (
-    ALLOWED_DOMAINS,
+    accepted_domains,
     constitution_root,
     iter_principles,
     now_iso_utc,
+    parse_people_registry,
+    read_extensions,
     read_frontmatter,
     repo_root,
     views_dir,
@@ -217,12 +222,19 @@ def _scan_para(base: Path, rel: str) -> list[Entry]:
     return out
 
 
+def _is_person_card(fm: dict, inside: tuple[str, ...]) -> bool:
+    """By the layer it names; a card that names none, by the folder it lies in."""
+    return fm["layer"] == "person" if fm.get("layer") else "people" in inside
+
+
 def _scan_archive(base: Path) -> list[Entry]:
     """Scan 4_archive/ — same shape as PARA, marked separately."""
     out: list[Entry] = []
     root = base / ARCHIVE_ROOT
     if not root.is_dir():
         return out
+    succeeded = {pid for pid, entry in parse_people_registry(base).items()
+                 if entry.category == "consolidated" and entry.kind in ("merge", "rename")}
     for path in sorted(root.rglob("*.md")):
         if _is_excluded_file(path):
             continue
@@ -230,8 +242,11 @@ def _scan_archive(base: Path) -> list[Entry]:
         if parsed is None:
             continue
         fm, body = parsed
+        entry_id = _entry_id(fm, path)
+        if entry_id in succeeded and _is_person_card(fm, path.relative_to(root).parent.parts):
+            continue
         out.append(Entry(
-            id=_entry_id(fm, path),
+            id=entry_id,
             title=str(fm.get("title") or path.stem),
             summary=_summary(fm, body),
             domains=_domains_list(fm),
@@ -292,7 +307,7 @@ def _build_inbound_index(base: Path) -> dict[str, int]:
         if any(rel.startswith(d + "/") or rel == d for d in INBOUND_EXCLUDE_DIRS):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         for m in WIKILINK_RE.finditer(text):
@@ -393,27 +408,32 @@ def _sort_modified_desc(entries: list[Entry]) -> list[Entry]:
     return sorted(entries, key=lambda e: (e.modified, e.id), reverse=True)
 
 
-def _by_domain(entries: list[Entry]) -> dict[str, list[Entry]]:
-    """Group catalog-eligible entries by domain.
+def _shown_domains(base: Path, entries: list[Entry]) -> dict[int, list[str]]:
+    """The labels each entry is listed under, by `id()` of the entry.
 
-    Only domains in ALLOWED_DOMAINS contribute to facet headers;
-    entries with no domains land under UNSCOPED_BUCKET. Unknown
-    domains (drift) are silently skipped — surfaced via lint, not
-    INDEX.
-    """
+    The accepted ones: a label nobody knows is lint's to settle. With a registry
+    that cannot be relied on nobody can say which those are, so every label a note
+    has counts."""
+    _, problem = read_extensions(base / "_system" / "registries" / "DOMAINS.md")
+    accepted = accepted_domains(base)
+    return {id(e): [d for d in e.domains if problem or d in accepted] for e in entries}
+
+
+def _by_domain(entries: list[Entry], shown: dict[int, list[str]]) -> dict[str, list[Entry]]:
+    """Group catalog-eligible entries by domain; an entry with none lands under
+    UNSCOPED_BUCKET."""
     buckets: dict[str, list[Entry]] = defaultdict(list)
     for e in entries:
         if not e.domains:
             buckets[UNSCOPED_BUCKET].append(e)
             continue
-        for d in e.domains:
-            if d in ALLOWED_DOMAINS:
-                buckets[d].append(e)
+        for d in shown[id(e)]:
+            buckets[d].append(e)
     return buckets
 
 
-def _cross_domain(entries: list[Entry]) -> list[Entry]:
-    return [e for e in entries if len([d for d in e.domains if d in ALLOWED_DOMAINS]) >= 2]
+def _cross_domain(entries: list[Entry], shown: dict[int, list[str]]) -> list[Entry]:
+    return [e for e in entries if len(shown[id(e)]) >= 2]
 
 
 def _render_section(title: str, entries: list[Entry], row_fn,
@@ -447,15 +467,15 @@ def render_index(base: Path) -> str:
     # By Domain / Cross-domain pull from knowledge + archive + constitution
     # (NOT hubs — hubs have their own section + dedicated HUB_INDEX).
     domain_eligible = knowledge + archive + constitution
-    by_domain = _by_domain(domain_eligible)
-    cross = _cross_domain(domain_eligible)
+    shown = _shown_domains(base, domain_eligible)
+    by_domain = _by_domain(domain_eligible, shown)
+    cross = _cross_domain(domain_eligible, shown)
 
     note_count = len(knowledge)
     archive_count = len(archive)
     constitution_count = len(constitution)
     hub_count = len(hubs)
-    domain_count = len(set(d for e in domain_eligible for d in e.domains
-                           if d in ALLOWED_DOMAINS))
+    domain_count = len({d for labels in shown.values() for d in labels})
 
     lines: list[str] = []
     lines.append("---")
@@ -574,7 +594,7 @@ def render_index(base: Path) -> str:
     lines.append(f"## Cross-domain (≥ 2 domains, {len(cross)})")
     lines.append("")
     lines.append(
-        "Notes whose `domains:` list contains 2+ canonical values. The "
+        "Notes whose `domains:` list contains 2+ accepted values. The "
         "highest-leverage class per engine doctrine §1 — work↔personal "
         "bridges already crystallised in the catalog."
     )
@@ -584,7 +604,7 @@ def render_index(base: Path) -> str:
         lines.append("")
     else:
         for e in _sort_modified_desc(cross):
-            lines.append(_row_domain(e) + f" · {_domains_md([d for d in e.domains if d in ALLOWED_DOMAINS])} · {e.modified}")
+            lines.append(_row_domain(e) + f" · {_domains_md(shown[id(e)])} · {e.modified}")
         lines.append("")
 
     lines.append("---")

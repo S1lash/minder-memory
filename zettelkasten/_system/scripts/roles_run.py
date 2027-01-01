@@ -18,6 +18,7 @@ a diff would be a second home for a fact one of those modules owns.
     roles_run.py log        --base B --role ID --outcome O --ms N
                             [--writes N] [--note TEXT] [--ts ISO]
                             [--reverted JSON] [--reported-only JSON]
+                            also keeps the role's standing question
     roles_run.py validate   --base B --repo R [--role ID]
                             → {"ok":bool,"findings":[...],"notes":[...]}
 
@@ -34,6 +35,17 @@ becomes a tick reporting «no roles due» every night with every surface green.
 `due: false` with the error as its reason: the tick surfaces it and carries
 on, because one broken role must never abort a tick.
 
+`log` keeps one question per role in the clarifications queue: raised when the
+last two lines have the same bad outcome, brought up to date while it lasts,
+closed by the next good run. One bad night is a hiccup; two alike are a limit
+the role keeps running into, and its output looks healthy meanwhile.
+
+`role-begin` refuses a role that is not `active`, due or not.
+
+A role that `role-begin` or `context` refuses never runs and gets no run line,
+so the verb leaves the reason beside the step ledger of the tick: a due role
+with neither would read as one the tick forgot.
+
 Snapshots live in a per-tick directory under the OS temp directory, whose
 name is derived from the repository path — so `check` finds the role
 snapshot by convention, and nothing about them lands in the repo. `check`
@@ -49,6 +61,11 @@ missing entirely, because a clean result is the concierge's gate and a
 silence here becomes a role that reports success while doing nothing. A role
 declaring no secrets on a base with no secrets file is clean — the rule is
 about a declared name having no value, never about the file's existence.
+
+`validate` is also where a reserved role id (`roles_config.RESERVED_ROLE_IDS`)
+is refused, as a finding naming the rename: it is the gate a new role passes
+before it exists. `due` still lists a role that already carries such an id, so
+one created before the reservation keeps running.
 
 `validate` separates blockers from notes. `findings` are blockers and `ok` is
 `not findings`, unchanged; `notes` is advisory and never moves `ok`. The one
@@ -79,11 +96,15 @@ import roles_context
 import roles_guard
 import roles_log
 import roles_secrets
+import standing_items
 
 SNAPSHOT_DIR_PREFIX = "minder-mem-roles-"
 SNAPSHOT_DIR_KEY_LENGTH = 8
 TICK_BASELINE_NAME = "tick.json"
 ROLE_SNAPSHOT_NAME = "role-{role_id}.json"
+STEP_LEDGERS = Path(".scheduler-state") / "steps"
+BEFORE_DISPATCH = ("role-begin", "context")
+REPEATED = {"error": "role-repeated-error", "degraded": "role-repeated-degradation"}
 
 STATUS_UNKNOWN = "unknown"
 EXIT_OK = 0
@@ -255,12 +276,12 @@ def _emit(payload) -> None:
 # verbs
 # --------------------------------------------------------------------------
 
-def cmd_due(args) -> int:
-    now = _resolve_now(args.now)
+def due_rows(base: Path, now: datetime) -> list:
+    """Every role with whether it is due at `now`, and why."""
     rows = []
-    for role_dir in roles_config.discover_roles(args.base):
+    for role_dir in roles_config.discover_roles(base):
         try:
-            cfg = _load_role(args.base, role_dir.name)
+            cfg = _load_role(base, role_dir.name)
         except roles_config.RoleConfigError as exc:
             rows.append({
                 "id": role_dir.name,
@@ -283,7 +304,11 @@ def cmd_due(args) -> int:
             "reason": reason,
             "status": cfg.status,
         })
-    _emit(rows)
+    return rows
+
+
+def cmd_due(args) -> int:
+    _emit(due_rows(args.base, _resolve_now(args.now)))
     return EXIT_OK
 
 
@@ -312,6 +337,10 @@ def cmd_tick_begin(args) -> int:
 
 def cmd_role_begin(args) -> int:
     cfg = _load_role(args.base, args.role)
+    # The list of due roles is as old as the runs before this one; a role paused
+    # meanwhile, or asked for by name, stops here.
+    if cfg.status != roles_config.STATUSES[0]:
+        raise UsageError(f"role {cfg.id} is not run: its status is {cfg.status}")
     snapshot = roles_guard.capture_snapshot(
         args.repo, roles_config.secrets_file(args.base)
     )
@@ -348,9 +377,10 @@ def cmd_log(args) -> int:
     """
     cfg = _load_role(args.base, args.role)
     values = _secret_values(args.base)
+    ts = _resolve_now(args.ts)
     roles_log.append_run(
         cfg,
-        ts=_resolve_now(args.ts),
+        ts=ts,
         outcome=args.outcome,
         writes=args.writes,
         reverted=roles_guard.redact_paths(
@@ -360,7 +390,45 @@ def cmd_log(args) -> int:
         ms=args.ms,
         note=roles_guard.redact(args.note, values) if args.note else args.note,
     )
+    try:
+        _keep_question(args.base, cfg, roles_log.format_ts(ts)[:10])
+    except Exception as exc:  # noqa: BLE001 — the line is written; the question is not worth its loss
+        print(f"roles_run: the question about {cfg.id} was not updated "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
     return EXIT_OK
+
+
+def _keep_question(base: Path, cfg, day: str) -> None:
+    """Raise, refresh or close the one question about how this role's runs end."""
+    runs = roles_log.runs(cfg)
+    outcome = runs[-1]["outcome"] if runs else None
+    if outcome not in REPEATED:
+        for kind in REPEATED.values() if runs else ():
+            standing_items.close(base, kind, cfg.id,
+                                 f"The run of {runs[-1]['ts']} ended `{outcome}`.", "closed by a good run")
+        return
+    streak = []
+    for run in reversed(runs):
+        if run["outcome"] != outcome:
+            break
+        streak.insert(0, run)
+    if len(streak) < 2:
+        return
+    limit = ("The role runs and delivers; the part it could not reach has been missing in every one of "
+             "these runs, so this is a standing limit and not a bad night. What can be changed: the quota "
+             "it runs into, how much it covers, or when it wakes."
+             if outcome == "degraded" else
+             "None of these runs ended as it should, so what they were asked for may be missing.")
+    standing_items.upsert(base, REPEATED[outcome], cfg.id, "\n".join([
+        f"**Source:** roles/{cfg.id} {streak[-1]['ts']}",
+        "**Suggested action:** fix-role",
+        "**Confidence tier:** surfaced",
+        "",
+        f"**Context:** The role `{cfg.id}` ({cfg.name}) has ended `{outcome}` {len(streak)} times in a row, "
+        f"since {streak[0]['ts'][:10]}. {limit} The last two runs said:",
+        "",
+        *(f"- {run['ts']}: {' '.join(str(run.get('note') or 'no note').split())}" for run in streak[-2:]),
+    ]), day)
 
 
 def _secret_findings(cfg, values, secrets_path: Path) -> list:
@@ -479,6 +547,9 @@ def cmd_validate(args) -> int:
         except roles_config.RoleConfigError as exc:
             findings.append({"role": role_dir.name, "issue": str(exc)})
             continue
+        reserved = roles_config.reserved_id_issue(cfg.id)
+        if reserved is not None:
+            findings.append({"role": cfg.id, "issue": reserved})
         declared_any = declared_any or bool(cfg.secrets)
         note = roles_cadence.anchor_note(roles_cadence.parse_cadence(cfg.cadence))
         if note is not None:
@@ -560,6 +631,20 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _leave_reason(repo: Path, role_id: str, reason: str) -> None:
+    """Say beside the tick's step ledger why this role was never sent."""
+    try:
+        ledger = json.loads((repo / STEP_LEDGERS / "roles.json").read_text(encoding="utf-8"))
+        path = repo / STEP_LEDGERS / "roles" / Path(ledger["run_id"]).name / f"{Path(role_id).name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((json.dumps({"role": role_id, "reason": reason}, ensure_ascii=False) + "\n")
+                         .encode("utf-8"))
+    except FileNotFoundError:
+        pass    # a role looked at by hand, outside a tick
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"roles_run: the reason was not kept ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def main(argv: list | None = None) -> int:
     # Owner text is not ASCII; std streams must not use the platform default.
     configure_std_streams()
@@ -578,6 +663,8 @@ def main(argv: list | None = None) -> int:
     except (UsageError, roles_config.RoleConfigError, roles_cadence.CadenceError,
             roles_secrets.SecretError, roles_guard.SnapshotError,
             OSError, RuntimeError) as exc:
+        if args.verb in BEFORE_DISPATCH:
+            _leave_reason(args.repo, args.role, f"{args.verb}: {exc}")
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 

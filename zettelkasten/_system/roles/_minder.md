@@ -62,8 +62,7 @@ Resolve through the registry every time. Never infer an id from a name you read
 in a transcript: speech-to-text garbles names, and two spellings of one person
 are the norm. No matching row means the base does not know that person or
 project — say so; do not create one. A person enters the base only from a
-candidate, through the people core (`_system/docs/SYSTEM_CONFIG.md` →
-`## People Lifecycle`); a name in a note you leave in the inbox becomes such a
+candidate, through the people core (`_system/docs/people.md → Invariants`); a name in a note you leave in the inbox becomes such a
 candidate when `/minder:mem:process` reads it.
 
 ---

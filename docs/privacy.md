@@ -8,10 +8,8 @@ before deciding to put anything sensitive into Minder Memory.
 - **Your records, knowledge, constitution, registries** are text files
   in your git repo. They live on your machine (the working tree),
   plus the local `.git/` history, plus wherever you push the repo —
-  typically a private GitHub repo you control. Pushes happen only
-  when you ask for them: `/minder:mem:save` with your confirmation, a
-  manual push, or a scheduled routine you set up (each tick pushes its
-  own commit to `origin`). Nothing else exfiltrates them — with one exception you
+  typically a private GitHub repo you control (what pushes, and when:
+  «Who pushes» below). Nothing else exfiltrates them — with one exception you
   create deliberately: a **role** you set up to reach an outside
   service will send it what its assignment says to send. See «Roles»
   below before you create one.
@@ -19,19 +17,22 @@ before deciding to put anything sensitive into Minder Memory.
   drop them in. **The source you used to record** (Plaud, voice memos,
   etc.) had its own data path before the file got to your inbox; Minder Memory
   starts where the file lands.
-- **Claude Code agent calls** — text content is sent to Anthropic's
-  API per their terms. This is how the engine "thinks". You consent
+- **Agent calls** — text content is sent to the provider of the agent
+  you work in: Anthropic for Claude Code, OpenAI for Codex, each per
+  its terms. This is how the engine "thinks". You consent
   per-skill-invocation; nothing fires without your action or a
-  scheduler you set up.
-- **Git pushes** — only when you push, `/minder:mem:save` pushes with
-  your confirmation, or a scheduled routine you set up delivers its
-  tick. All of them go to `origin` (a private repo you control). Nothing
-  ever pushes to `upstream` (the public skeleton).
+  scheduler you set up. The rules and principles of your core go along
+  in every session, in any folder. See «Codex» below for what Codex gets
+  and how you decide it.
+- **Git pushes** — see «Who pushes» below.
 
 If you stop running skills and stop pushing, the system is fully
 quiescent — markdown files on disk, nothing else.
 
 ## Data layers and where they live
+
+From here on «Anthropic API» stands for the provider of the agent you work in:
+in a Codex session it is OpenAI.
 
 | Layer | Location | Travels where |
 |---|---|---|
@@ -48,31 +49,83 @@ quiescent — markdown files on disk, nothing else.
 ## What "Anthropic API" means in practice
 
 Every time you run `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:agent-lens`, or
-any other skill, Claude Code:
+any other skill, the agent:
 
 1. Loads relevant Minder Memory files into the prompt context (records, system
    state, constitution, transcripts being processed).
-2. Sends that prompt to Anthropic's API.
+2. Sends that prompt to its provider's API.
 3. Receives the model's response.
 4. Writes the response back to your filesystem (new records, updated
    indexes, etc.).
 
-Anthropic's data handling for API calls is governed by their
+Anthropic's data handling for API calls is governed by its
 [commercial terms](https://www.anthropic.com/legal/commercial-terms)
-and their data retention policy. By default, prompts and completions
-are not used for training. Confirm the current policy before sending
-anything you would regret.
+and its data retention policy; for Codex, OpenAI's terms apply. What a
+provider keeps, and whether it trains on it, depends on your plan and
+settings. Confirm the current policy before sending anything you would
+regret.
 
 The engine does **not**:
 
-- Send data to any other service (OpenAI, Google, etc.)
-- Make outbound HTTP calls outside Anthropic's API and your configured
-  git remote
+- Send data to a service other than the provider of the agent you work in
+- Make outbound HTTP calls of its own outside your configured git remotes
 - Run telemetry or analytics
 - Have any "phone home" mechanism
 
 The pipeline scripts under `zettelkasten/_system/scripts/` are pure
 Python on your machine — no network calls.
+
+## Codex
+
+**Codex gets nothing until you say yes.** If the machine has a Codex home
+(`~/.codex`, or `CODEX_HOME`), the installer asks, and writes nothing there
+without an answer. That holds for the first install, for an update and for a
+run of `install.sh` by hand; only a Codex whose `AGENTS.md` holds our block
+already is refreshed without a question. If you have linked
+Claude Code's `CLAUDE.md` or `skills/` to those of Codex yourself, they are one
+file or folder, and Codex sees what Claude Code gets there.
+
+- **Yes:** `bash integrations/claude-code/install.sh --with codex`
+- **No:** `bash integrations/claude-code/install.sh --without codex`
+
+Your agent has to ask you and wait; it does not answer for you. Until you
+answer, every update asks again and is complete without it. Your answer is
+remembered. `--yes`, which you can give `/minder:mem:update`, counts as a yes
+unless you have said no before; the update then says that Codex is connected.
+
+After a yes the installer puts the text of your core into the `AGENTS.md` of that
+home, and Codex sends that file to its provider, OpenAI, in **every session, in
+any folder**. It holds the rules on
+when to use your notes, how to present and weigh things, the path of your base,
+and your core principles: the same ones Claude Code gets.
+
+**That includes principles with `scope: sensitive`.** The mark says that a principle
+is not for other people. It hides nothing from you or from your own agents, whatever
+model they run on. If you do not want OpenAI to receive them, say no.
+To see the text an install would write now:
+`bash integrations/claude-code/install.sh print --core`.
+
+**What Codex gets is the text of the last install.** When you reword a
+principle or withdraw it, Codex goes on getting the old text until the
+installer has run again: `bash integrations/claude-code/install.sh
+--if-present`. `/minder:mem:regen-constitution` and `/minder:mem:sync-data`
+look, tell you when the two differ, and refresh on your yes; `install.sh check`
+says it any time. A scheduled run changes nothing outside the base, so after
+one that changed a principle the old text stays until one of these.
+
+A Codex session that works inside your base can also read any file there, as any
+agent can, and what it reads goes to OpenAI too.
+
+The installer refuses to write the text into a file that is a link or that git
+tracks, so it does not travel with your dotfiles.
+
+**You can change your mind.** A no after a yes takes our part out of that home, and
+later installs and updates keep it out until you say yes. You can answer before
+Codex is on the machine. An installer older than 1.9.0 does not know these words
+and does not say so; it gives Codex nothing either. `uninstall.sh` forgets a yes and
+keeps a no, in a small file it leaves for that: `minder-memory/.wiring.json` in the
+Codex home, or in Claude Code's when there was no Codex home yet. Deleting that file
+forgets it. What earlier sessions sent stays with the provider.
 
 ## Git remotes — what gets pushed where
 
@@ -84,20 +137,29 @@ Your repo can have two remotes:
   Read-only direction: you pull engine updates *from* upstream, never
   push to it.
 
-`/minder:mem:save`, `/minder:mem:sync-data` and the scheduled routines push to
-`origin` only — a routine either to `main` or to its own result branch that
-it merges (`docs/scheduling.md`). Nothing touches `upstream`. If you have
-private records you don't want on a remote at all, don't push and don't
-schedule routines — the system works fully offline.
+### Who pushes
+
+- **Interactive skills never push**, with one exception:
+  `/minder:mem:save` pushes to `origin` after your confirmation
+  (`--no-push` commits without pushing). `/minder:mem:sync-data` only
+  pulls.
+- **Scheduled routines you set up are the standing exception.** Each tick
+  commits the owner data it produced and pushes that commit to `origin` —
+  either to `main` or to its own result branch that it merges
+  (`docs/scheduling.md`). A tick never commits engine files.
+- **Your own `git push`** goes wherever you send it.
+- **Nothing pushes to `upstream`** (the public skeleton).
+
+If you have private records you don't want on a remote at all, don't push
+and don't schedule routines — the system works fully offline.
 
 ## Sensitivity flags — what they do today
 
 Every note's frontmatter carries a privacy trio:
 
 - `origin: personal | work | external`
-- `audience_tags` — any subset of the canonical five (`family`,
-  `friends`, `work`, `professional-network`, `world`) plus whatever you
-  add to the Extensions table in
+- `audience_tags` — any subset of the canonical tags plus whatever you add to the
+  Extensions table, both in
   `_system/registries/AUDIENCES.md`. Empty (the default) means
   owner-only.
 - `is_sensitive: true | false`
@@ -111,7 +173,7 @@ Today these are **advisory metadata**:
 
 What they do **not** do today:
 
-- Automatically redact sensitive content from prompts sent to Anthropic.
+- Automatically redact sensitive content from prompts sent to the provider.
 - Block git push of sensitive notes.
 - Encrypt sensitive content at rest.
 
@@ -123,8 +185,8 @@ compose cleanly with the markdown layout.
 
 ## Roles — the one path that can send your notes to a third party
 
-Every other part of Minder Memory talks to exactly two places: Anthropic's API and your
-own git remote. A **role** can talk to a third — but only one you set up
+Every other part of Minder Memory talks to exactly two places: the provider of the agent
+you work in and your own git remote. A **role** can talk to a third — but only one you set up
 yourself, in the conversation where you created it. Worth knowing before you
 create one:
 
@@ -199,10 +261,9 @@ repo on disk.
    The git history still has it. Use `git filter-repo` or
    `git rebase -i` + force-push to remove from history (destructive;
    confirm carefully).
-2. **In Anthropic's logs:** Anthropic retains API logs per their
-   policy (currently 30 days for abuse monitoring, no training use
-   on commercial accounts). You cannot delete from their logs; you
-   can only stop sending more.
+2. **In the provider's logs:** Anthropic, or OpenAI for Codex, retains
+   what it received per its policy. You cannot delete from its logs
+   through Minder Memory; you can only stop sending more.
 3. **In your records pipeline:** if `/minder:mem:process` already wrote a
    record citing the regrettable content, edit the record, run
    `/minder:mem:save`. The engine never auto-rewrites your edits.
@@ -233,11 +294,9 @@ active platform-wide.
   them. `is_sensitive` is advisory only (see above) — it does not redact. If a
   derived inference feels too personal to live in your git history, delete the
   lens output + candidate line and run `/minder:mem:save`.
-- **Turn it off:** set the lens row to `status: draft` in
-  `_system/registries/AGENT_LENSES.md`. It stops immediately; existing outputs
-  stay until you delete them. Note the opt-out is not durable across updates — a
-  later `/minder:mem:update` re-applies the platform default of `active`, so re-set it
-  after updating if you want it permanently off.
+- **Turn it off:** `/minder:mem:agent-lens --switch cognitive-model paused`. It
+  stops immediately and stays off through every update; existing outputs stay
+  until you delete them.
 
 The guard against this becoming a profiler that flatters you is the
 no-sycophancy rule (in `communication-baseline`, reinforced by
@@ -294,12 +353,16 @@ engine line changes, so it cannot quietly outlive what it excused.
 
 ## Engine boundaries — what the engine is not allowed to do
 
-Codified in `zettelkasten/_system/docs/ENGINE_DOCTRINE.md` (loaded into
-every Claude Code session started at this repository's root or under
-`zettelkasten/`). The contract:
+Codified in `zettelkasten/_system/docs/ENGINE_DOCTRINE.md` (the
+repository's `AGENTS.md` points every session at it before work that writes
+owner data, runs a pipeline skill or decides for the owner in an unattended
+run, and the pipeline skills read it in their first step). The contract:
 
-- Never auto-create a knowledge profile in `3_resources/people/<id>.md`
-  without surfacing the threshold-crossing → CLARIFICATION first.
+- A person enters your base only from a name your own material holds, and only
+  through one program, which records each decision so that it can be taken
+  back. The nightly check adds somebody without asking only where the rule in
+  `people.md → Automatic creation` is met; merging, renaming, splitting
+  and forgetting people wait for you.
 - Never auto-promote a principle candidate to constitution. Owner gates.
 - Never overwrite owner edits to SOUL.md / PEOPLE.md / PROJECTS.md /
   hub files. Re-runs add or surface, never rewrite.

@@ -92,7 +92,27 @@ STATUSES = ("active", "paused")
 SUGAR_STATE = "state"
 SUGAR_INBOX = "inbox"
 
+# The role id grammar. `scripts/scheduler/record_tick_telemetry.py` recognises
+# a role run by this exact id group in its `ROLE_PROMPT_RE` — it stays
+# dependency-free and cannot import this module, so the two pattern strings are
+# pinned equal by `scripts/check_registries.py --rule telemetry-ids`.
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# Ids no new role may take: `unattributed` is the tick telemetry's sentinel for
+# a role run whose id could not be recovered (`role:unattributed`), so a role of
+# that name would be indistinguishable from a lost attribution. The refusal sits
+# at creation (`roles_run.py validate`, the role-add gate); a role that already
+# carries such an id still loads and runs, and the post-update check warns with
+# the rename remedy (`reserved_id_issue`).
+RESERVED_ROLE_IDS = frozenset({"unattributed"})
+
+
+def reserved_id_issue(role_id: str) -> str | None:
+    """Why `role_id` cannot be a new role's id, with the remedy; None when it can."""
+    if role_id not in RESERVED_ROLE_IDS:
+        return None
+    return (f"role id {role_id!r} is reserved — the tick telemetry records a role run whose id "
+            "it cannot recover under that name, so this role's runs are indistinguishable from "
+            "a lost attribution; rename the role (a new `id` and its directory to match)")
 _SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SECRETS_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*\n(.*)\Z", re.DOTALL)
@@ -587,6 +607,8 @@ def _governing_surface(base: Path, anchor: str) -> str | None:
         f"{prefix}_system/roles/_run-frame.md": "the run frame every role is handed",
         f"{prefix}_system/roles/_minder.md": "the base conventions every role is handed",
         ".claude": "the subagent definition and the tool allowlist",
+        "dev": "the author canon, which decides how every engine part, roles included, "
+               "is built and judged",
         "scripts": "the scheduler helpers that stage and deliver",
         "integrations": "the skills, including the tick that runs roles",
         ".github/workflows": "CI, which can run anything",

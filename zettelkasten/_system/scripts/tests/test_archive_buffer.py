@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from tests._fixture import clear_minder_memory_env, make_fixture  # type: ignore
@@ -113,6 +113,37 @@ class ArchiveBufferTests(unittest.TestCase):
             finally:
                 ab.archive_and_clear = orig
         clear_minder_memory_env()
+
+    def test_a_second_batch_of_the_week_joins_the_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            buf, arch = Path(tmp) / "principle-candidates.jsonl", Path(tmp) / "weekly"
+            argv = ["--buffer", str(buf), "--archive-dir", str(arch), "--week", "2026-W17"]
+            path = arch / "2026-W17-principle-candidates-archived.jsonl"
+
+            def held():
+                return [json.loads(line)["session_id"] for line in path.read_text(encoding="utf-8").splitlines()]
+
+            _write_buffer(buf, [{"session_id": "s1"}, {"session_id": "s2"}])
+            self.assertEqual(a.main(argv), 0)
+            _write_buffer(buf, [{"session_id": "с3"}])
+            self.assertEqual(a.main(argv), 0)
+            self.assertEqual((held(), buf.read_bytes()), (["s1", "s2", "с3"], b""))
+            # A run stopped between the archive and the clearing left the buffer full.
+            _write_buffer(buf, [{"session_id": "с3"}, {"session_id": "s4"}])
+            self.assertEqual(a.main(argv), 0)
+            self.assertEqual((held(), buf.read_bytes()), (["s1", "s2", "с3", "s4"], b""))
+        clear_minder_memory_env()
+
+    def test_the_week_is_the_one_the_nightly_check_asks_about(self):
+        """Sunday evening west of UTC is Monday there: the gate counts in UTC."""
+        import lint_scans_rules  # type: ignore
+        from unittest import mock
+        for hour, week in ((23, "2026-W17"), (24, "2026-W18")):
+            moment = datetime(2026, 4, 26, tzinfo=timezone.utc) + timedelta(hours=hour)
+            with mock.patch.object(a, "datetime") as clock:
+                clock.now.side_effect = lambda tz=None: moment.astimezone(tz)
+                self.assertEqual(a.iso_week_tag(), week)
+            self.assertEqual(lint_scans_rules._week(mock.Mock(today=moment.date())), week)
 
     def test_iso_week_tag_format(self):
         self.assertRegex(a.iso_week_tag(date(2026, 4, 20)), r"^2026-W\d{2}$")

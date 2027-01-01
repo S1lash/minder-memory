@@ -164,7 +164,7 @@ hatch только для разбора одного конкретного и�
 ## Cross-reference с biometric (n=1 caveats — load-bearing)
 
 Когда `_records/biometric/{source}/` непуст, проверяй co-occurrence rhythm-сдвига
-с телом той же/следующей ночи. Per biometric-lens-protocol §n=1:
+с телом той же/следующей ночи. Per biometric-lens-protocol «n=1 caveats»:
 - Фразируй «activitywatch reports high late-night work, и Oura/Garmin reports
   low readiness ту же неделю», never «ночная работа ухудшила восстановление».
 - Эффект-сайзы калиброваны под n=1; одна неделя co-occurrence — гипотеза, не

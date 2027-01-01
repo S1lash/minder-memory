@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from tests._fixture import clear_minder_memory_env  # type: ignore
 import emit_batch_manifest as e  # type: ignore
+from _common import ALLOWED_DOMAINS, AUDIENCE_CANONICAL  # type: ignore
 
 
 def _audiences_file(root: Path, extensions: list[str] | None = None) -> Path:
@@ -376,8 +378,8 @@ class ManifestContractValidationTests(unittest.TestCase):
         clear_minder_memory_env()
 
     def test_minor_version_drift_accepted(self):
-        # 2.9 still major-2 → accepted (forward-compat per ARCHITECTURE
-        # §8.12.2)
+        # 2.9 still major-2 → accepted: a MINOR bump is additive
+        # (`manifest-schema/README.md → Evolution rules (SemVer)`)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             audiences = _audiences_file(tmp)
@@ -744,43 +746,136 @@ class AtomicWriteTests(unittest.TestCase):
         clear_minder_memory_env()
 
 
+_SOURCES_TEMPLATE = (
+    Path(__file__).resolve().parents[2] / "registries" / "SOURCES.template.md"
+)
+
+
+def _template_source_ids() -> list[str]:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+    import release_engine  # type: ignore  # noqa: PLC0415
+    ids = release_engine.parse_source_ids_from_template(_SOURCES_TEMPLATE)
+    assert ids, "no source ids parsed from SOURCES.template.md"
+    return ids
+
+
+def _base_with_sources(root: Path, sources_text: str | None = None) -> Path:
+    """A base whose `_system/registries/SOURCES.md` is the clone's registry."""
+    import os as _os
+    base = root / "base"
+    registries = base / "_system" / "registries"
+    registries.mkdir(parents=True)
+    (registries / "SOURCES.md").write_text(
+        sources_text if sources_text is not None
+        else _SOURCES_TEMPLATE.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    _os.environ["MINDER_MEMORY_BASE"] = str(base)
+    return base
+
+
 class SourcesProcessedCoercionTests(unittest.TestCase):
-    """Producer-side coercion: bare-string entries in `sources_processed[]`
-    are wrapped as structured `source_entry` objects with inferred
-    source_type per SOURCE_TYPE_PREFIX_MAP.
+    """`sources_processed[].source_type` is a `SOURCES.md` id or `unknown`
+    (PRE-FLIGHT PR1-D11, PR1-F17): the `_sources/processed/<id>/` segment when
+    `<id>` is an ID in the clone's own SOURCES.md, else `unknown`. A bare string
+    is wrapped; a dict entry whose path resolves gets the same value — the
+    producer reconciling its own output.
     """
 
-    def test_sources_processed_bare_string_coerced(self):
+    def tearDown(self):
+        clear_minder_memory_env()
+
+    def _emit(self, tmp: Path, entries: list) -> tuple[list, dict, str]:
+        audiences = _audiences_file(tmp)
+        data = _minimal_manifest()
+        data["sources_processed"] = entries
+        rc, _, err = _run(data, tmp / "out.json", audiences)
+        self.assertEqual(rc, 0, err)
+        written = json.loads((tmp / "out.json").read_text(encoding="utf-8"))
+        return written["sources_processed"], written["stats"], err
+
+    def test_source_type_is_registry_id(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            audiences = _audiences_file(tmp)
-            data = _minimal_manifest()
-            data["sources_processed"] = [
-                "_sources/processed/garmin/2026-05-17/metrics.md",
-                "_sources/processed/plaud/2026-05-18T08:00:00Z/transcript.md",
+            _base_with_sources(tmp)
+            sources, stats, err = self._emit(tmp, [
+                "_sources/processed/garmin/2026-05-17.md",
+                "_sources/processed/plaud/2026-05-18T08-00-00Z/transcript.md",
                 "_sources/processed/claude-sessions/2026-05-18-session.md",
                 "_sources/processed/unknown-folder/foo.md",
-                {"path": "_sources/processed/plaud/already-structured.md",
+                {"path": "_sources/processed/plaud/already-structured/transcript.md",
                  "source_type": "plaud-transcript"},
-            ]
-            rc, _, err = _run(data, tmp / "out.json", audiences)
-            self.assertEqual(rc, 0)
-            written = json.loads((tmp / "out.json").read_text(encoding="utf-8"))
-            sources = written["sources_processed"]
+            ])
             self.assertEqual(len(sources), 5)
             for entry in sources:
                 self.assertIsInstance(entry, dict)
                 self.assertIn("path", entry)
-            self.assertEqual(sources[0]["source_type"], "garmin-daily")
-            self.assertEqual(sources[1]["source_type"], "plaud-transcript")
-            self.assertEqual(sources[2]["source_type"], "claude-session")
-            self.assertEqual(sources[3]["source_type"], "unknown")
-            self.assertEqual(sources[4]["source_type"], "plaud-transcript")
-            self.assertEqual(
-                written["stats"].get("source_type_inferred_unknown"), 1,
-            )
+            self.assertEqual([s["source_type"] for s in sources],
+                             ["garmin", "plaud", "claude-sessions", "unknown", "plaud"])
+            self.assertEqual(stats.get("source_type_inferred_unknown"), 1)
             self.assertIn("sources-processed-coerce-autofix", err)
-        clear_minder_memory_env()
+
+    def test_infer_source_type_outputs_are_registry_ids(self):
+        """Every template id resolves to itself; anything else is `unknown`."""
+        ids = _template_source_ids()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _base_with_sources(tmp)
+            entries = [f"_sources/processed/{sid}/item/transcript.md" for sid in ids]
+            entries += ["_sources/processed/not-a-source/x.md",
+                        "_sources/inbox/plaud/not-yet-processed.md",
+                        "notes/elsewhere.md"]
+            sources, _, _ = self._emit(tmp, entries)
+            got = [s["source_type"] for s in sources]
+            self.assertEqual(got[:len(ids)], ids)
+            self.assertEqual(got[len(ids):], ["unknown", "unknown", "unknown"])
+            self.assertLessEqual(set(got), set(ids) | {"unknown"})
+
+    def test_the_clones_own_registry_decides(self):
+        """An id the owner added resolves; a template id this clone lacks does not."""
+        template = _SOURCES_TEMPLATE.read_text(encoding="utf-8")
+        notes_row = next(line for line in template.splitlines()
+                         if line.startswith("| notes |"))
+        owner_row = notes_row.replace("| notes |", "| dji-recorder |", 1).replace(
+            "_sources/inbox/notes/", "_sources/inbox/dji-recorder/")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _base_with_sources(tmp, template.replace(notes_row, owner_row))
+            sources, _, _ = self._emit(tmp, [
+                "_sources/processed/dji-recorder/2026-06-01T10-00-00Z/transcript.md",
+                "_sources/processed/notes/a-note.md",
+            ])
+            self.assertEqual([s["source_type"] for s in sources],
+                             ["dji-recorder", "unknown"])
+
+    def test_a_deprecated_id_still_resolves(self):
+        """History stays valid: a source moved to `## Deprecated Sources` keeps
+        its id; an id in neither table is `unknown`."""
+        import re as _re
+        template = _SOURCES_TEMPLATE.read_text(encoding="utf-8")
+        heading = _re.search(r"^## Deprecated Sources[ \t]*$", template, _re.MULTILINE)
+        self.assertIsNotNone(heading, "SOURCES.template.md has a `## Deprecated Sources` heading")
+        head = heading.end()
+        next_heading = _re.compile(r"^#{1,2} ", _re.MULTILINE).search(template, head)
+        separator = template.index("\n|---", head) + 1
+        self.assertTrue(next_heading is None or separator < next_heading.start(),
+                        "the deprecated table sits under its own heading")
+        line_end = template.index("\n", separator) + 1
+        row = ("| old-recorder | `_sources/inbox/old-recorder/` | transcript | flat-md "
+               "| auto | — | A retired recorder. | deprecated | replaced by plaud |\n")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _base_with_sources(tmp, template[:line_end] + row + template[line_end:])
+            sources, _, _ = self._emit(tmp, [
+                "_sources/processed/old-recorder/2025-01-01/transcript.md",
+                "_sources/processed/never-registered/x.md",
+            ])
+            self.assertEqual([s["source_type"] for s in sources],
+                             ["old-recorder", "unknown"])
+
+    def test_no_prefix_map_restates_the_registry(self):
+        self.assertFalse(hasattr(e, "SOURCE_TYPE_PREFIX_MAP"))
 
 
 class Tier1NonEmptyArrayCoercionTests(unittest.TestCase):
@@ -1566,8 +1661,8 @@ class DegenerateTaskIdTests(unittest.TestCase):
 
 
 class _NormaliserHelper:
-    AUD = set(e.AUDIENCE_CANONICAL)
-    DOM = set(e.ALLOWED_DOMAINS)
+    AUD = set(AUDIENCE_CANONICAL)
+    DOM = set(ALLOWED_DOMAINS)
 
     @staticmethod
     def walk(node):
@@ -1793,6 +1888,62 @@ class DeepValidationGateTests(unittest.TestCase):
             self.assertEqual(entry["origin"], "personal")
             self.assertIn("audience_tags", entry)
             self.assertIn("is_sensitive", entry)
+
+
+
+class SourceTypeVocabularyVersionTests(unittest.TestCase):
+    """Review-fix round M (opus 16): `sources_processed[].source_type` moved
+    from the emitter's own names to `SOURCES.md` ids. Old and new manifests
+    carry different words for the same field, so the change is versioned —
+    schema MINOR 2.6 — and the schema README maps every old value to its id."""
+
+    REPO = Path(__file__).resolve().parents[4]
+    SCHEMA_DIR = REPO / "zettelkasten" / "_system" / "docs" / "manifest-schema"
+    PROCESS_SKILL = REPO / "integrations" / "claude-code" / "skills" / "minder-mem-process" / "SKILL.md"
+    SOURCES_TEMPLATE = REPO / "zettelkasten" / "_system" / "registries" / "SOURCES.template.md"
+    ALIASES = {"plaud-transcript": "plaud", "claude-session": "claude-sessions",
+               "garmin-daily": "garmin"}
+
+    def _readme(self) -> str:
+        return (self.SCHEMA_DIR / "README.md").read_text(encoding="utf-8")
+
+    def test_schema_id_names_the_minor_bump(self):
+        schema = json.loads((self.SCHEMA_DIR / "v2.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["$id"], "urn:minder-memory:manifest-schema:v2.6")
+
+    def test_semver_log_records_2_6_for_source_type(self):
+        rows = [ln for ln in self._readme().splitlines()
+                if ln.startswith("|") and ln.split("|")[1].strip() == "2.6"]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("source_type", rows[0])
+
+    def test_no_evolution_rule_bumps_nothing(self):
+        bumps = [ln for ln in self._readme().splitlines()
+                 if ln.startswith("|") and len(ln.split("|")) > 3
+                 and ln.split("|")[2].strip().lower() == "none"]
+        self.assertEqual(bumps, [], "a producer-vocabulary change is not a no-bump change")
+
+    def test_readme_maps_every_old_value_to_a_registry_id(self):
+        sys_path = str(self.REPO / "scripts")
+        import sys  # noqa: PLC0415
+        if sys_path not in sys.path:
+            sys.path.insert(0, sys_path)
+        from release_engine import parse_source_ids_from_template  # noqa: PLC0415
+        ids = set(parse_source_ids_from_template(self.SOURCES_TEMPLATE))
+        rows = [ln for ln in self._readme().splitlines() if ln.startswith("|")]
+        for old, new in self.ALIASES.items():
+            mapped = []
+            for row in rows:
+                ticks = re.findall(r"`([^`]+)`", row)
+                if len(ticks) >= 2 and ticks[0] == old:
+                    mapped.append(ticks[1])
+            self.assertEqual(mapped, [new], f"alias row for {old!r}: {mapped}")
+            self.assertIn(new, ids, f"{new!r} is not a SOURCES.template.md id")
+
+    def test_the_process_skill_emits_the_new_minor(self):
+        text = self.PROCESS_SKILL.read_text(encoding="utf-8")
+        versions = set(re.findall(r"format_version\W{0,10}(2\.\d+)", text))
+        self.assertEqual(versions, {"2.6"}, versions)
 
 
 if __name__ == "__main__":

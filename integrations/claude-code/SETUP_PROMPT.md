@@ -1,107 +1,65 @@
-# Claude Code — Setup Prompt for minder-memory
+# Set up Minder Memory on this computer
 
-Скорми этот документ своему Claude Code вместе с путём до клона
-`minder-memory`. CC выполнит установку одной командой и отчитается.
+Give this page to your Claude Code together with the path of your copy of Minder Memory. It installs the
+integration with one command and reports.
 
-Установка полностью автоматизирована: `install.sh` рендерит шаблоны,
-делает симлинки в `~/.claude/{minder-memory,commands,skills,agents}/` и сам подключает
-нужные `@`-импорты в `~/.claude/CLAUDE.md` через managed block (с
-бэкапом). Идемпотентно — повторный запуск после `git pull` обновляет
-блок на месте.
+The rest is written for the agent.
 
----
+## Input
 
-## Вход
+`<MINDER_MEMORY_PATH>` — the absolute path of the user's copy of the repository. If you were not given
+one, ask for it and stop.
 
-`<MINDER_MEMORY_PATH>` — абсолютный путь до клона репозитория `minder-memory`
-(содержит `zettelkasten/`, `integrations/claude-code/`, `scripts/`).
+If the computer has a Codex home (`~/.codex`, or `CODEX_HOME`), the installer asks about Codex and writes
+nothing there without an answer. The answer is the user's: step 3 says how you ask.
 
-Если не передан — спроси и остановись.
+## Steps
 
----
+1. **Check the copy.** The path is a git repository and holds
+   `integrations/claude-code/install.sh` and `zettelkasten/_system/`. If not, say what is missing and
+   stop.
+2. **Run the installer**, show its output, and go by its exit code:
 
-## Что сделать
-
-1. **Проверить клон.** Убедиться, что `<MINDER_MEMORY_PATH>` существует и
-   это git-репозиторий с `integrations/claude-code/install.sh` и
-   `zettelkasten/_system/`. Если нет — остановиться, сообщить.
-
-2. **Запустить установщик:**
    ```bash
    bash <MINDER_MEMORY_PATH>/integrations/claude-code/install.sh
    ```
-   Показать вывод пользователю. Если упал — отдать stderr, не чинить
-   вслепую.
 
-3. **Smoke test** — кратко выполнить и сообщить:
-   - `ls -la ~/.claude/minder-memory/ ~/.claude/skills/minder-mem-process` — проверить, что симлинки живые.
-   - `git -C <MINDER_MEMORY_PATH> pull --rebase --autostash` — убедиться, что pull работает (если remote настроен).
-   - Проверить, что в `~/.claude/CLAUDE.md` появился managed block с `<!-- MINDER-MEMORY BEGIN ... -->`.
+   | Exit | Meaning | What you do |
+   |---|---|---|
+   | 0 | done | go on |
+   | 1 | it stopped half-way | show the reason; the same command goes on from there |
+   | 2 | it refused for Claude Code or for Codex and changed nothing there; the other one is wired when the output says so | the output names the reason and what to do about it; ask before you change a file of the user's |
+   | 3 | another copy owns this machine, or this copy is not one to wire; nothing changed | tell the user which copy it named, and ask before you run it with `--take-over` or `--force-clone` |
 
-4. **Финальный отчёт:**
-   - Что установилось, где бэкап (если был).
-   - Подсказать пользователю **перезапустить Claude Code / открыть новую сессию**, чтобы правила подхватились.
-   - Если SOUL.md или другие derived views ещё не сгенерены — упомянуть, что после первого batch стоит прогнать `/minder:mem:regen-constitution`.
-   - **Если пользователь планирует автоматический шедулер** (Claude Code
-     `/schedule`, cron, GitHub Actions): напомнить включить в GitHub repo
-     **Settings → General → Pull Requests → ☑ Automatically delete head
-     branches**. Без этой галки в Cloud Routines режиме каждый tick
-     оставляет sandbox-ветку на origin — proxy блокирует
-     `git push origin --delete`, MCP сервер не имеет `delete_branch`,
-     удаление делегировано самому GitHub. Подробности — `docs/scheduling.md`
-     раздел «Required repo setting».
+3. **Ask about Codex**, when the output says that it is not connected. Tell the user: connected, Codex
+   works by their rules and core principles, and sends that text, sensitive principles included, to OpenAI
+   in every session (`docs/privacy.md → Codex`). Ask, **wait for their answer, and do not choose for them**. Then run it:
 
----
+   ```bash
+   bash <MINDER_MEMORY_PATH>/integrations/claude-code/install.sh --with codex      # yes
+   bash <MINDER_MEMORY_PATH>/integrations/claude-code/install.sh --without codex   # no
+   ```
 
-## Что устанавливается (для информации, не делать руками)
+   Without an answer run neither: the installation is complete, and the next update asks again.
+4. **Check the result**; this writes nothing, and 0 means that everything is in place:
 
-`install.sh` создаёт в `~/.claude/`:
+   ```bash
+   bash <MINDER_MEMORY_PATH>/integrations/claude-code/install.sh check
+   ```
 
-**Глобальные файлы** — симлинки в `~/.claude/minder-memory/`, каждый подключён
-`@`-импортом из managed block в `~/.claude/CLAUDE.md` (сама папка не
-автозагружается; в `~/.claude/rules/` движок ничего не кладёт):
-- `minder-memory.md` — search triggers (reactive + narrow proactive) + `/minder:mem:check-decision` discovery
-- `constitution-capture.md` — глобальный capture-hook (4 узких триггера)
-- `communication-baseline.md` — как подавать результат
-- `advisory-baseline.md` — как к результату приходить
-- `constitution-core.md` — derived view конституции (аксиомы / принципы / правила)
+5. **Report**: what was installed and for which agent, what of theirs was moved aside and where to, and
+   that a **new session** reads the rules. Then name the next step: in a base that is still empty,
+   `/minder:mem:bootstrap` in a session opened in the copy (`docs/onboarding.md`).
 
-**Доктрина движка** (`zettelkasten/_system/docs/ENGINE_DOCTRINE.md`) — не
-глобальная: её импортирует `.claude/CLAUDE.md` репозитория, она грузится только
-в сессиях, открытых в репо.
+If the user wants scheduled runs, `docs/scheduling.md` is the page to follow, starting with
+«Before the first routine».
 
-**Commands:** `minder:mem:search`, `minder:mem:recap`
+## When something goes wrong
 
-**Skills:** `minder:mem:agent-lens-add`, `minder:mem:agent-lens`, `minder:mem:bootstrap`,
-`minder:mem:capture-candidate`, `minder:mem:content`, `minder:mem:check-decision`,
-`minder:mem:lint`, `minder:mem:maintain`, `minder:mem:process`, `minder:mem:regen-constitution`,
-`minder:mem:resolve-clarifications`, `minder:mem:role:add`, `minder:mem:role:ask`,
-`minder:mem:role:edit`, `minder:mem:role:list`, `minder:mem:roles`, `minder:mem:save`,
-`minder:mem:source-add`, `minder:mem:sync-data`, `minder:mem:update`
+- A skill `/minder:mem:…` is not found: `install.sh check` names what is missing and `install.sh` puts
+  it there; then open a new session.
+- To take everything out: `bash <MINDER_MEMORY_PATH>/integrations/claude-code/uninstall.sh`. It returns
+  the user's files and names what it could not return.
 
----
-
-## Откат
-
-```bash
-bash <MINDER_MEMORY_PATH>/integrations/claude-code/uninstall.sh
-```
-
-Снимает только то, что поставил `install.sh`: симлинки, указывающие в
-этот репозиторий, и managed block в `~/.claude/CLAUDE.md`. Бэкапы под
-`~/.claude/.minder-memory-backup-*` сохраняются.
-
----
-
-## Если что-то идёт не так
-
-- Установка упала → показать stderr, проверить права на `~/.claude/`
-  и `<MINDER_MEMORY_PATH>`. Не запускать повторно вслепую.
-- Симлинки не подхватились → перезапустить CC.
-- Скилл `/minder:mem:*` не находится → проверить `ls ~/.claude/skills/`. Если
-  пусто — `install.sh` упал молча, перезапустить через `bash -x`.
-- `git pull` ругается на divergent branches → не чинить, отдать
-  пользователю.
-
-Никаких деструктивных действий без подтверждения: `rm -rf`, `git reset
---hard`, `--force` push, удаление бэкапов.
+Delete nothing, and use no `--force`, `git reset --hard` or `rm -rf`, without the user's yes. What the
+installer puts on a machine is listed in `docs/integrating.md`.

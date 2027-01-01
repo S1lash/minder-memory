@@ -27,10 +27,10 @@ Pointer card. The full tick contract lives in the installed skill, not here.
   `validate` is not one of them — it belongs to role creation and
   editing.
 - **Scheduler-prompt body:**
-  `integrations/claude-code/scheduler-prompts/roles-nightly.md`
+  `integrations/scheduler/roles-nightly.md`
   (daily tick at 07:00 — after lint, ahead of the morning process run, so
   an inbox note a role leaves is folded in the same morning).
-- **Lock matrix + CLARIFICATION types:** `_system/docs/SYSTEM_CONFIG.md`.
+- **Locks, and the types of questions:** `_system/docs/locks.md`, `_system/docs/clarifications.md → Types`.
 - **Full orientation card:** [[CLAUDE_MINDER_MEMORY]].
 
 ## What it does (one paragraph)

@@ -25,10 +25,10 @@ Two events, one file:
       wakes it when the work reports back;
     * up to MAX_NUDGES times, refuse and tell it exactly what is left to do;
     * after that, close the tick itself, and let the run end:
-        - work finished (no pipeline lock held) → deliver it as the closing
+        - work finished (this run holds no pipeline lock) → deliver it as the closing
           step would, settling any conflict the tick left open by main's
           version for those files only;
-        - work interrupted (a lock still held, so a skill is mid-flight) →
+        - work interrupted (it still holds one, so a skill is mid-flight) →
           deliver a failure note and NOTHING of the half-done work: the next
           tick redoes it whole from the inbox, and half of it delivered now is
           what would turn that redo into duplicates.
@@ -58,6 +58,9 @@ _DEADLINE = [time.monotonic() + BUDGET_S]
 # Background work is trusted for this long after the tick opened. It bounds
 # what a late stop means; it cannot wake a run whose work never reports.
 BACKGROUND_GRACE_S = 3 * 3600
+# A record is its session's own for this long. A session somebody opens again the next
+# day is no tick any more, and what it changed is not the tick's work to deliver.
+OWN_FOR_S = 8 * 3600
 
 _NOTICE = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
 _NOTICE_ID = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
@@ -255,17 +258,24 @@ def _waiting_on_background(payload: dict, record: dict) -> list[str]:
         return []
 
 
-def _locks_held(root: Path) -> bool:
-    """A pipeline lock still present means a skill did not reach its end."""
-    for lock in root.glob("*/_sources/.*.lock"):
-        if lock.is_file():
-            return True
-    return False
+def _locks_held(root: Path, record: dict) -> bool:
+    """A pipeline lock of this very run means a skill did not reach its end. Another
+    run's lock says nothing about this one, and its files are not ours to put away."""
+    from lib import locks  # noqa: PLC0415 — `_tick_state` put scripts/ on the path
+    return locks.run_holds_a_lock(root, locks.this_run(record.get("tag", "")), record)
 
 
 def _prompt_path(tag: str) -> str:
     name = PROMPTS.get(tag, "")
-    return f"integrations/claude-code/scheduler-prompts/{name}" if name else "the scheduler prompt"
+    if not name:
+        return "the scheduler prompt"
+    path = f"integrations/scheduler/{name}"
+    try:    # a clone whose update has not finished may still hold it under its older name
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+        from lib import ownership  # noqa: PLC0415
+        return ownership.resolve(Path("."), path)
+    except Exception:
+        return path
 
 
 def reason_for(record: dict) -> str:
@@ -331,7 +341,7 @@ def auto_close(root: Path, record: dict, ts) -> None:
     name = tag.split("/", 1)[-1]
     state = record.get("state", "open")
     note = ["bash", "scripts/scheduler/ship-failure-note.sh"]
-    if state == "open" and _locks_held(root):
+    if state == "open" and _locks_held(root, record):
         _run(root, *note, "--note-only",
              "run ended in the middle of its work; the unfinished part was not "
              "delivered and the next run redoes it", name)
@@ -349,7 +359,7 @@ def auto_close(root: Path, record: dict, ts) -> None:
                               f"delivery failed too (exit {rc})", name)
         return
     if state == "needs-mcp" and _delivered_by_mcp(root, record):
-        ts.cmd_set("closed", "delivered through the connector")
+        ts.cmd_set("closed", "delivered through the connector", ts.this_run(record.get("tag", "")))
         return
     _run(root, *note, f"run ended without delivering ({record.get('detail') or state})", name)
 
@@ -361,25 +371,25 @@ def on_stop(payload: dict) -> dict | None:
     os.chdir(root)
     ts = _tick_state(root)
     record = ts.read(root)
-    if not record or record.get("state") == "closed" or ts.is_stale(record):
+    if not record or record.get("state") == "closed":
         return None
     if not record.get("session_id") or record.get("session_id") != payload.get("session_id"):
         return None
+    if time.time() - ts.opened(record, root) > OWN_FOR_S:
+        return None
+    # The scripts started here ask the environment whose locks these are.
+    os.environ[ts.SESSION_ENV] = record["session_id"]
     if record.get("state") == "needs-mcp" and _delivered_by_mcp(root, record):
-        ts.cmd_set("closed", "delivered through the connector")
+        ts.cmd_set("closed", "delivered through the connector", ts.this_run(record.get("tag", "")))
         return None
     waiting = _waiting_on_background(payload, record)
     if waiting:
-        record["waiting_on"] = waiting
-        record["waiting_since"] = record.get("waiting_since") or time.time()
-        ts.write(record, root)
+        ts.amend(record, {"waiting_on": waiting,
+                          "waiting_since": record.get("waiting_since") or time.time()}, root)
         return None
-    record.pop("waiting_on", None)
-    record.pop("waiting_since", None)
     nudges = int(record.get("nudges", 0))
     if nudges < MAX_NUDGES:
-        record["nudges"] = nudges + 1
-        ts.write(record, root)
+        ts.amend(record, {"nudges": nudges + 1, "waiting_on": None, "waiting_since": None}, root)
         return {"decision": "block", "reason": reason_for(record)}
     auto_close(root, record, ts)
     return None

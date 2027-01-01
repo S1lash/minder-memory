@@ -3,7 +3,7 @@
 The defect these pin: `sync_engine.sh` used to run each migration under
 `set -e` and record its name only AFTER success, so a failing migration both
 aborted the update AND stayed unrecorded — every future `/minder:mem:update` re-ran it
-and re-aborted at the same point. A friend's clone was stuck that way for weeks
+and re-aborted at the same point. A user's clone was stuck that way for weeks
 on `007`, a best-effort repair of historical data that can legitimately fail.
 
 A repair of old data must never be able to block a future engine update. These
@@ -193,6 +193,64 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertIn("pending", payload)
+
+
+class ThrownAwayUpdateTests(unittest.TestCase):
+    """An update undone before its commit takes its work back and leaves an untracked ledger."""
+
+    def setUp(self):
+        import tempfile
+
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name)
+        self.git("init", "-q", "-b", "main")
+        self.version("1.0.0")
+        self.migrations = self.root / "migrations"
+        _write(self.migrations, "001-a.sh", HEAL)
+        self.commit()
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t",
+                        "-c", "user.email=t@example.invalid", *args], check=True, capture_output=True)
+
+    def commit(self, *paths):
+        self.git("add", *(paths or ("-A",)))
+        self.git("commit", "-qm", "x")
+
+    def version(self, text):
+        (self.root / "integrations").mkdir(exist_ok=True)
+        (self.root / "integrations/VERSION").write_text(text + "\n", encoding="utf-8")
+
+    def ran(self) -> list:
+        return [e["name"] for e in runner.run(self.root, self.migrations, dry_run=False)["ran"]]
+
+    def test_its_migrations_run_again(self):
+        self.version("2.0.0")
+        self.assertEqual(self.ran(), ["001-a.sh"])
+        self.git("restore", "--staged", "--worktree", ".")
+        self.assertTrue((self.root / m.LEDGER_FILENAME).is_file(), "git leaves an untracked file")
+        self.version("2.0.0")
+        self.assertEqual(self.ran(), ["001-a.sh"])
+        self.commit()
+        self.assertEqual(self.ran(), [])
+
+    def test_a_ledger_the_owner_left_out_of_the_commit_still_counts(self):
+        self.version("2.0.0")
+        self.ran()
+        self.commit("integrations")
+        self.assertEqual(self.ran(), [])
+        self.version("3.0.0")
+        self.assertEqual(self.ran(), [])
+
+    def test_a_line_that_names_no_release_counts(self):
+        m.record_attempt(self.root, name="001-a.sh", kind="heal", rc=0, outcome="applied", ts="t")
+        ledger = self.root / m.LEDGER_FILENAME
+        entry = json.loads(ledger.read_text(encoding="utf-8"))
+        del entry["engine"]
+        ledger.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+        self.version("2.0.0")
+        self.assertEqual(self.ran(), [])
 
 
 if __name__ == "__main__":

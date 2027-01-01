@@ -26,7 +26,7 @@ Outputs JSONL on stdout, one event per line:
     {"kind": "skipped-pre-baseline", "batch": "<filename>",
      "baseline": "<iso ts>"}
 
-Each non-`ok` line is the payload `/minder:mem:lint` Scan G converts into a
+Each non-`ok` line is the payload `/minder:mem:lint` Scan H converts into a
 CLARIFICATION (`manifest-schema-violation: <batch_id>`,
 `manifest-schema-unknown-version: <batch_id>`, or
 `validator-internal-error: <batch_id>`).

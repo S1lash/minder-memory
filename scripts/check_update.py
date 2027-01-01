@@ -18,12 +18,14 @@ Each probe answers one question and reports `{probe, status, evidence}`:
 
   ok    — the answer is what it must be
   fail  — it is not, and that is actionable
+  warn  — it is not, and a later step closes it (the evidence names which);
+          reported every run, never a failed update
   skip  — the question could not be asked here (no remote ref fetched, no
           harness home, no roles configured). A skip is never a pass in
           disguise: it says so, with the reason.
 
-Exit codes: 0 every probe ok or skipped · 1 at least one failed · 2 the check
-could not run at all (not a repository, no `integrations/VERSION`).
+Exit codes: 0 no probe failed (ok, warn or skipped) · 1 at least one failed ·
+2 the check could not run at all (not a repository, no `integrations/VERSION`).
 
 Usage:
   python3 scripts/check_update.py
@@ -34,17 +36,32 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
 import subprocess
 import time
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import ownership  # noqa: E402
+import retire_paths  # noqa: E402
+from install import ancestors  # noqa: E402
+from lib import landing, ownership  # noqa: E402
+from lib import retired_docs  # noqa: E402
+from lib import spec_sections  # noqa: E402
+from lib.manifest import (  # noqa: E402
+    SKILLS_SOURCE_REL,
+    TEXT_SUFFIXES,
+    ManifestTieError,
+    classify,
+    is_authoring_tree,
+    is_build_artifact,
+    read_section_lite,
+)
 from lib.portable import configure_std_streams  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -55,29 +72,21 @@ LEGACY_TOKEN = "ztn"
 LEGACY_MARKER = "MINDER-ZTN"
 CURRENT_MARKER = "MINDER-MEMORY BEGIN"
 
+# The skills an update must leave linked are the ones this clone ships: one
+# directory per skill under `SKILLS_SOURCE_REL`, every one of which the
+# installer links into the harness home. Derived, never counted — a count is
+# wrong the day a release adds or retires a skill, and it stays silent when one
+# link is missing and a foreign one makes up the number.
 SKILL_PREFIX = "minder-mem-"
-SKILL_COUNT = 21
 
-# The harness paths an update must leave resolving: the global files the managed
-# block imports — read from the installer's own table, the one list
-# (`ownership.engine_global_files`), of the engine this check ships with — plus
-# the agent and the commands. The engine doctrine is not among them: it loads
-# inside the repository only, through `.claude/CLAUDE.md`, and nothing of the
-# engine's belongs in `rules/` (see `probe_rules_dir_clean`).
+# What must stand in the Claude Code home, and whether it does, is the installer's own
+# answer (`install.sh check`): content and targets, by the same tables it wires from.
+# The engine doctrine is not part of it: it loads inside the repository only, and
+# nothing of the engine's belongs in `rules/` (see `probe_rules_dir_clean`).
 HOT_DIR = "minder-memory"
 _ENGINE_ROOT = Path(__file__).resolve().parents[1]
-OTHER_HARNESS_PATHS: tuple[str, ...] = (
-    "agents/minder-mem-role.md",
-    "commands/minder/mem/recap.md",
-    "commands/minder/mem/search.md",
-)
-
-
-def required_harness_paths(engine_root: Path = _ENGINE_ROOT) -> list[str]:
-    """Raises `ownership.GlobalFilesUnreadable` — a probe must fail, not pass, on it."""
-    return ([f"{HOT_DIR}/{name}" for name, _ in ownership.engine_global_files(engine_root)]
-            + list(OTHER_HARNESS_PATHS))
-
+INSTALLER_CLI = "scripts/install/cli.py"
+INSTALL_COMMAND = "bash integrations/claude-code/install.sh"
 
 HARNESS_SUBDIRS: tuple[str, ...] = ("skills", "rules", HOT_DIR, "commands", "agents")
 
@@ -88,7 +97,17 @@ LEDGER = ".engine-migrations.jsonl"
 CLARIFICATIONS = "zettelkasten/_system/state/CLARIFICATIONS.md"
 SECRETS = "zettelkasten/_system/state/secrets.enc.json"
 ROLES_RUNNER = "zettelkasten/_system/scripts/roles_run.py"
+ROLES_DIR = "zettelkasten/_system/roles"
 BASE_DIR = "zettelkasten"
+
+# The author canon. It ships read-only: the engine's own rules for changing the
+# engine, overwritten by every update. A clone on an old update route can lack
+# it — the route lands no engine entry its manifest adds (the declared gap class
+# `new-engine-entries`; the update that reads the upstream manifest closes it).
+DEV_DIR = "dev"
+DEV_GAP_CLASS = "new-engine-entries"
+CANON_CHECK = "scripts/check_canon.py"
+CANON_CHECK_TIMEOUT = 600
 
 # The one place `_sources/` legitimately moves on an update: the template the
 # engine ships there. Anything else under it is the owner's recording.
@@ -101,6 +120,10 @@ SOURCES_ENGINE_PREFIX = "zettelkasten/_sources/inbox/describe-me/"
 RESIDUE_EXCLUDE: tuple[str, ...] = (
     ":!zettelkasten/_sources",
     ":!docs/CHANGELOG.md",
+    # The decision log records the rename itself (ADR-029). It is kept at both
+    # paths: `dev/decisions.md` is where it lives, and a clone that ran
+    # "[m] migrations only" or kept a local copy still holds the former path.
+    ":!dev/decisions.md",
     ":!zettelkasten/5_meta/DECISION_LOG.md",
     ":!scripts/migrations",
     ":!scripts/check_update.py",
@@ -165,16 +188,13 @@ MIGRATIONS_REQUIRED: tuple[str, ...] = (
     "032-minder-memory-owner-surfaces.sh",
 )
 
-OK, FAIL, SKIP = "ok", "fail", "skip"
+OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
+MANIFEST = ".engine-manifest.yml"
 
 
 # --------------------------------------------------------------------------- #
 # plumbing
 # --------------------------------------------------------------------------- #
-
-def claude_home() -> Path:
-    return Path(os.environ.get("CLAUDE_HOME") or (Path.home() / ".claude"))
-
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -205,7 +225,42 @@ def _semver(text: str) -> tuple[int, ...] | None:
         return None
 
 
-def probe_version(repo: Path, remote: str, branch: str) -> dict:
+def fetch_probe_ref(repo: Path, remote: str, branch: str) -> str | None:
+    """Fetch `remote`'s `branch` into a ref only this run uses; None when the
+    remote cannot be reached.
+
+    Neither a custom fetch mapping nor anything else fetching meanwhile (which
+    rewrites FETCH_HEAD) can change what the probes compare. One fetch serves
+    every probe of a run; the caller removes the ref with `drop_probe_ref`
+    whatever happens.
+    """
+    if not remote:
+        return None
+    probe_ref = f"refs/minder-check/{os.getpid()}-{time.time_ns()}"
+    try:
+        reached = subprocess.run(
+            ["git", "-C", str(repo), "fetch", "--quiet", remote,
+             f"+refs/heads/{branch}:{probe_ref}"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=60,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        reached = False
+    if not reached:
+        drop_probe_ref(repo, probe_ref)
+        return None
+    return probe_ref
+
+
+def drop_probe_ref(repo: Path, probe_ref: str | None) -> None:
+    if probe_ref:
+        _git(repo, "update-ref", "-d", probe_ref)
+
+
+_NOT_FETCHED = object()
+
+
+def probe_version(repo: Path, remote: str, branch: str, fetched=_NOT_FETCHED) -> dict:
     """Did the update land what upstream ships?
 
     Asked of the remote itself: the remote-tracking ref is whatever the last
@@ -213,28 +268,21 @@ def probe_version(repo: Path, remote: str, branch: str) -> dict:
     a release long gone. Only BEHIND is a failed update. AHEAD is the authoring
     clone carrying the next version before it is released — what the check
     cannot tell apart from a hand-edited VERSION, so it says which it saw.
+
+    `fetched` is the run's probe ref (`fetch_probe_ref`), or None when the
+    remote could not be reached; when omitted, the probe fetches and removes
+    its own.
     """
     local = _read(repo / VERSION_FILE).strip()
-    # The fetch lands in a ref only this run uses, so neither a custom fetch
-    # mapping nor anything else fetching meanwhile (which rewrites FETCH_HEAD)
-    # can change what is compared. The ref is removed whatever happens.
-    probe_ref = f"refs/minder-check/{os.getpid()}-{time.time_ns()}"
-    reached = False
+    own = fetched is _NOT_FETCHED
+    probe_ref = fetch_probe_ref(repo, remote, branch) if own else fetched
+    reached = probe_ref is not None
     try:
-        if remote:
-            try:
-                reached = subprocess.run(
-                    ["git", "-C", str(repo), "fetch", "--quiet", remote,
-                     f"+refs/heads/{branch}:{probe_ref}"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=60,
-                ).returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                reached = False
         shown = _git(repo, "show", f"{probe_ref}:{VERSION_FILE}") if reached else \
             _git(repo, "show", f"{remote}/{branch}:{VERSION_FILE}")
     finally:
-        _git(repo, "update-ref", "-d", probe_ref)
+        if own:
+            drop_probe_ref(repo, probe_ref)
     if not reached:
         last = (f"; the last fetched ref says {shown.stdout.strip()}, which proves nothing about now"
                 if shown.returncode == 0 else "")
@@ -255,6 +303,331 @@ def probe_version(repo: Path, remote: str, branch: str) -> dict:
     return _result("version", FAIL,
                    f"{VERSION_FILE} is {local}, behind {remote}/{branch} ({upstream}) — "
                    f"the update did not land what upstream ships{stale}")
+
+
+def probe_registry_spec(repo: Path, fetched: str | None, remote: str, branch: str) -> dict:
+    """Do the spec sections of each spec-bearing live registry equal the engine's?
+
+    A spec-bearing registry (`AUDIENCES.md`, `DOMAINS.md`: owner files whose
+    template header declares `spec_sections:`) carries engine text that update
+    never writes; its one writer is `scripts/lib/spec_sections.py`. This probe
+    reports — it writes nothing. The engine's text is the template in the
+    working tree where one exists (the authoring clone), else the live path at
+    the ref this run fetched. A lagging file is `warn` with the command that
+    reconciles it; an owner-edited spec section is `warn` with the writer's
+    refusal remedy. It never fails: a clone without `.engine-manifest.yml`
+    cannot say which of its files carry engine text, and a released clone
+    without the shipped spec-section history cannot tell the engine's versions
+    from the owner's text — each is `skip`, naming the file and the remedy.
+    """
+    if not (repo / MANIFEST).is_file():
+        return _result("registry-spec", SKIP,
+                       f"{MANIFEST} is missing — the clone cannot say which registries carry "
+                       "engine spec; re-run the update to restore the engine files")
+    try:
+        try:
+            pairs = spec_sections.find_pairs(repo)
+            authoring = True
+        except spec_sections.CannotRun:
+            if fetched is None:
+                return _result("registry-spec", SKIP,
+                               f"could not reach {remote or 'upstream'} — the engine's registry "
+                               "text cannot be read here, so the spec sections cannot be compared")
+            pairs = spec_sections.find_pairs(repo, template_ref=fetched)
+            authoring = False
+        if not pairs:
+            return _result("registry-spec", OK, "no spec-bearing registry declared")
+        lines = []
+        for pair in pairs:
+            outcome = spec_sections.assess(repo, pair)
+            if outcome.status == spec_sections.REFUSED:
+                lines.append(outcome.reason)
+            elif outcome.status == spec_sections.REWRITTEN:
+                command = ("python3 scripts/lib/spec_sections.py --apply " + pair.live_rel
+                           if authoring else
+                           f"git fetch {remote} && python3 scripts/lib/spec_sections.py --apply "
+                           f"--template-ref {remote}/{branch} {pair.live_rel}")
+                lines.append(f"{pair.live_rel}: spec section(s) {', '.join(outcome.lagging)} lag "
+                             "the engine's text — the next update reconciles it (now: "
+                             f"`{command}`)")
+    except (spec_sections.CannotRun, spec_sections.SpecSectionError) as exc:
+        return _result("registry-spec", SKIP, f"the spec sections cannot be compared here: {exc}")
+    if lines:
+        return _result("registry-spec", WARN, "; ".join(lines))
+    return _result("registry-spec", OK,
+                   f"{len(pairs)} spec-bearing registr{'y' if len(pairs) == 1 else 'ies'} carry "
+                   "the engine's spec text: " + ", ".join(p.live_rel for p in pairs))
+
+
+def _dev_absent(repo: Path) -> str | None:
+    """Why this clone has no `dev/` to ask about, or None when it has one."""
+    root = repo / DEV_DIR
+    if root.is_dir() and any(p.is_file() for p in root.rglob("*")):
+        return None
+    listed = (repo / MANIFEST).is_file() and \
+        f"{DEV_DIR}/" in read_section_lite(repo / MANIFEST, "engine")
+    shape = ("its manifest ships `dev/`, but the update route it came through did not land it"
+             if listed else
+             "its manifest predates `dev/`; the update route it came through kept the old one")
+    return (f"this clone has no `{DEV_DIR}/` — {shape} (the declared gap `{DEV_GAP_CLASS}`: an "
+            "old update text on a clone whose ledger already holds the migrations, an \"[m] "
+            "migrations only\" run, or no sync remote); the next update that reads the upstream "
+            "manifest lands it")
+
+
+def _is_authoring(repo: Path) -> bool:
+    return (repo / MANIFEST).is_file() and is_authoring_tree(
+        repo, {name: read_section_lite(repo / MANIFEST, name) for name in ("template", "seed_skill")})
+
+
+@lru_cache(maxsize=1)
+def _plan(repo: Path, fetched: str | None, remote: str, branch: str) -> landing.Plan | None:
+    """What an update would answer for each engine file here; None where it cannot be asked."""
+    ref = fetched or f"refs/remotes/{remote}/{branch}"
+    try:
+        return landing.Plan(repo, landing.Git(repo).out(
+            "rev-parse", "--verify", "--quiet", ref + "^{commit}").strip(), remote)
+    except (landing.LandingError, OSError):
+        return None
+
+
+def _is_owners(plan: landing.Plan | None, path: str) -> bool:
+    return plan is not None and (plan.answers.get(path) in (landing.OWNER, landing.COLLISION)
+                                 or (landing.OPEN, path) in plan.notes)
+
+
+def _waiting_documents(repo: Path) -> dict[str, str]:
+    """Retired engine documents that still stand here because their new home does not, and why.
+    The entry's old copy holds nothing of the canon; the installer answers for it."""
+    found = {}
+    for path in retired_docs.retired_documents(repo / MANIFEST):
+        if path == ancestors.COPY_REL:
+            continue
+        kept = (repo / path).is_file() and retire_paths._without_home(repo, path)
+        if kept:
+            found[path] = kept.reason
+    return found
+
+
+def probe_dev_canon(repo: Path, fetched: str | None, remote: str, branch: str) -> dict:
+    """Does the author canon this clone holds pass the rules shipped with it?
+
+    Runs the clone's own `scripts/check_canon.py` — every active rule, each of
+    which knows whether it applies in a released tree. Red is `fail`, naming the
+    rule: the canon arrived broken. It is `warn` where every red rule names a file
+    the owner changed or keeps at an engine path, or a retired document that still
+    stands here, and while such documents wait for their new home. A rule that
+    could not run is `skip` with its reason, never a pass.
+    """
+    waits = {} if _is_authoring(repo) else _waiting_documents(repo)
+    if waits:
+        return _result("dev-canon", WARN,
+                       "retired document(s) still stand here until the text that replaces them "
+                       "does: " + "; ".join(f"{p} ({why})" for p, why in waits.items()) +
+                       f". The next `bash scripts/sync_engine.sh` brings `{DEV_DIR}/`; a file of "
+                       "your own in its way has to move first")
+    absent = _dev_absent(repo)
+    if absent:
+        return _result("dev-canon", SKIP, absent)
+    script = repo / CANON_CHECK
+    if not script.is_file():
+        return _result("dev-canon", SKIP,
+                       f"{CANON_CHECK} is missing — the canon rules cannot be run here; re-run "
+                       "the update to restore the engine files")
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--root", str(repo)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=CANON_CHECK_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _result("dev-canon", SKIP, f"{CANON_CHECK} could not run: {exc}")
+    red = re.findall(r"^([a-z][a-z0-9-]*): RED — (.*)$", proc.stdout, re.M)
+    if proc.returncode == 1 and red:
+        named = "; ".join(f"{rule} — {reason}" for rule, reason in red)
+        theirs = _owners_in_each_red_rule(repo, proc.stdout, fetched, remote, branch)
+        if theirs:
+            return _result("dev-canon", WARN,
+                           f"canon rule(s) red over file(s) that are yours: {', '.join(theirs)} "
+                           f"({named}). An update keeps them; nothing of the engine's is broken")
+        return _result("dev-canon", FAIL,
+                       f"canon rule(s) red: {named}; `python3 {CANON_CHECK}` lists each finding")
+    if proc.returncode == 0:
+        green = re.findall(r"^([a-z][a-z0-9-]*): ok$", proc.stdout, re.M)
+        return _result("dev-canon", OK,
+                       f"{len(green)} canon rule(s) green" + (f": {', '.join(green)}" if green else ""))
+    reason = " ".join((proc.stderr or proc.stdout).split())[:400] or f"exit {proc.returncode}"
+    return _result("dev-canon", SKIP, f"{CANON_CHECK} could not reach a verdict: {reason}")
+
+
+def _owners_in_each_red_rule(repo: Path, said: str, fetched: str | None, remote: str,
+                             branch: str) -> list[str]:
+    """The owner's files the red rules name; empty when one of the rules names none."""
+    if _is_authoring(repo):
+        return []
+    plan = _plan(repo, fetched, remote, branch)
+    mine = [p for p in (plan.engine if plan else ()) if _is_owners(plan, p)]
+    mine += [p for p in retired_docs.retired_documents(repo / MANIFEST) if (repo / p).is_file()]
+    found: list[str] = []
+    for rule in re.split(r"^(?=[a-z][a-z0-9-]*: (?:RED|ok|skip))", said, flags=re.M):
+        if re.match(r"[a-z0-9-]+: RED", rule):
+            named = [p for p in mine if p in rule]
+            if not named:
+                return []
+            found += named
+    return sorted(set(found))
+
+
+_DIFF_KIND = {"A": "added", "D": "removed", "M": "modified", "T": "modified"}
+
+
+def probe_dev_divergence(repo: Path, fetched: str | None, remote: str, branch: str) -> dict:
+    """Is `dev/` what upstream ships?
+
+    `dev/` is the engine's own canon; a user's rules belong in `AGENTS.local.md`.
+    Every path that differs from the ref this run fetched — modified, added or
+    removed, committed or not — is named, and whose the difference is: an edit of
+    the owner's stays through every update, an older text of the engine's is
+    followed by the next one. A `warn`, never a `fail`. Line endings alone are no
+    difference (git normalises them, `.gitattributes`). Writes nothing.
+    """
+    absent = _dev_absent(repo)
+    if absent:
+        return _result("dev-divergence", SKIP, absent)
+    if _is_authoring(repo):
+        return _result("dev-divergence", SKIP,
+                       "this is the authoring clone — `dev/` is written here, not received")
+    if fetched is None:
+        return _result("dev-divergence", SKIP,
+                       f"could not reach {remote or 'upstream'} — `{DEV_DIR}/` cannot be compared "
+                       "with what upstream ships")
+    diff = _git(repo, "diff", "--name-status", "--no-renames", "-z", fetched, "--", f"{DEV_DIR}/")
+    others = _git(repo, "ls-files", "--others", "--exclude-standard", "-z", "--", f"{DEV_DIR}/")
+    if diff.returncode != 0 or others.returncode != 0:
+        reason = " ".join((diff.stderr or others.stderr).split())
+        return _result("dev-divergence", SKIP,
+                       f"`{DEV_DIR}/` cannot be compared with {remote}/{branch}: {reason}")
+    fields = diff.stdout.split("\0")
+    changes: dict[str, str] = {}
+    for code, path in zip(fields[0::2], fields[1::2]):
+        if code and path:
+            changes[path] = _DIFF_KIND.get(code[0], "changed")
+    for path in others.stdout.split("\0"):
+        if path:
+            changes.setdefault(path, "added")
+    if not changes:
+        return _result("dev-divergence", OK,
+                       f"`{DEV_DIR}/` is what {remote}/{branch} ships")
+    plan = _plan(repo, fetched, remote, branch)
+    behind = sorted(p for p in changes if plan and plan.answers.get(p) in landing.LANDS)
+    said = [] if not behind else [
+        f"older text(s) of the engine's, which the next update follows: {', '.join(behind)}"]
+    yours = ", ".join(f"{kind} {path}" for path, kind in sorted(changes.items()) if path not in behind)
+    if yours:
+        said.append(f"{yours} — `{DEV_DIR}/` is the engine's own canon; an update keeps what you "
+                    "changed there, and you no longer get its text of that file. Put your own "
+                    "rules in `AGENTS.local.md`, and propose a change meant for every user "
+                    "upstream (`CONTRIBUTING.md`)")
+    return _result("dev-divergence", WARN,
+                   f"`{DEV_DIR}/` differs from {remote}/{branch}: " + "; ".join(said))
+
+
+def _retired_doc_patterns(repo: Path) -> list[tuple[str, re.Pattern]]:
+    """(retired document, a pattern for every spelling a file may name it by):
+    repository-relative, and base-relative for a document inside the base. A path in a
+    runtime's home is another file."""
+    out = []
+    for entry in retired_docs.retired_documents(repo / MANIFEST):
+        spellings = [entry]
+        inside = retired_docs.base_relative(entry)
+        if inside is not None:
+            spellings.append(inside)
+        alternatives = "|".join(re.escape(s) for s in spellings)
+        before = r"(?<![\w./~-])" if entry.startswith(".") else r"(?<![\w.-])"
+        out.append((entry, re.compile(rf"{before}(?:{alternatives})(?![\w-])")))
+    return out
+
+
+def probe_kept_local_retired_docs(repo: Path, fetched: str | None, remote: str,
+                                  branch: str) -> dict:
+    """Does an engine file the user kept local still send a session to a retired doc?
+
+    The update's `[k] keep local` on a divergence (and `--yes`, which defaults to
+    it) leaves an engine file as the user had it; nothing on disk records that
+    choice. What the clone can prove is the result: an engine-classed path whose
+    content differs from the ref this run fetched never received the release's
+    rewrite, so it can still name a document the release retired. Each such file
+    is named with the retired document and its homes from `dev/map.md → Retired
+    engine documents`. A `warn`, never a `fail`: the file is the user's choice.
+    The remedy leaves that file as it is — it holds the user's own work — and
+    names the exact commit this run fetched, because the remote-tracking branch
+    may still hold an older release and the probe's private ref is gone once the
+    run ends. An engine file equal to upstream is not kept local whatever it names, and an
+    owner file is not this probe's business. The manifest and the homes table
+    name retired paths because recording them is their job. Writes nothing.
+    """
+    name = "kept-local-retired-docs"
+    if fetched is None:
+        return _result(name, SKIP,
+                       f"could not reach {remote or 'upstream'} — a kept-local engine file "
+                       "cannot be told apart from what upstream ships")
+    if not (repo / MANIFEST).is_file():
+        return _result(name, SKIP,
+                       f"{MANIFEST} is missing — the clone cannot say which files are engine "
+                       "files or which documents retired; re-run the update to restore it")
+    patterns = _retired_doc_patterns(repo)
+    if not patterns:
+        return _result(name, OK, f"{MANIFEST} retires no document")
+    resolved = _git(repo, "rev-parse", "--verify", "--quiet", f"{fetched}^{{commit}}")
+    commit = resolved.stdout.strip()
+    diff = _git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z", fetched)
+    if resolved.returncode != 0 or not commit or diff.returncode != 0:
+        reason = " ".join((diff.stderr or resolved.stderr).split()) or "the fetched commit " \
+            "cannot be read"
+        return _result(name, SKIP,
+                       f"the clone cannot be compared with {remote}/{branch}: {reason}")
+    short = commit[:12]
+    sections = {s: read_section_lite(repo / MANIFEST, s) for s in ("engine", "template", "exclude")}
+    record_files = {MANIFEST, retired_docs.TABLE_FILE_REL}
+    try:
+        homes, unreadable = retired_docs.homes_by_document(repo), None
+    except retired_docs.TableUnreadable as exc:
+        homes, unreadable = {}, str(exc)
+    differing = 0
+    lines = []
+    for rel in sorted(p for p in diff.stdout.split("\0") if p):
+        if rel in record_files or Path(rel).suffix not in TEXT_SUFFIXES:
+            continue
+        try:
+            found = classify(rel, sections)
+        except ManifestTieError:
+            continue
+        if found is None or found[0] != "engine":
+            continue
+        differing += 1
+        text = _read(repo / rel)
+        for entry, pattern in patterns:
+            if pattern.search(text):
+                named = homes.get(entry) or []
+                if unreadable:
+                    where = f"its home cannot be named: {unreadable}"
+                elif named:
+                    where = "now " + "; ".join(f"`{h}`" for h in named)
+                else:
+                    where = f"no home recorded in {retired_docs.TABLE_FILE_REL}"
+                lines.append(f"{rel} names {entry} ({where})")
+    if lines:
+        return _result(name, WARN,
+                       "kept-local engine file(s) still name a retired document: "
+                       + "; ".join(lines) + f" — each differs from upstream's {branch} at "
+                       f"commit {short}, so it never received the release's rewrite. Your "
+                       "file is left as it is: from the repository root, write upstream's "
+                       f"copy beside it (`git show {short}:<file> > <file>.upstream`), carry "
+                       "your own edit into that copy by hand, then replace your file with the "
+                       "result and delete the copy — or point your file at the new home")
+    return _result(name, OK,
+                   f"no kept-local engine file names a retired document ({differing} engine "
+                   f"file(s) differ from upstream's {branch} at commit {short})")
 
 
 def probe_conflict_markers(repo: Path) -> dict:
@@ -341,7 +714,7 @@ def probe_clone_residue(repo: Path) -> dict:
 def rename_point(repo: Path) -> str | None:
     """The commit at which the rename landed in this clone, or None when nothing dates it.
 
-    A friend's clone dates it by the ledger: the first commit carrying 032. The
+    A user's clone dates it by the ledger: the first commit carrying 032. The
     authoring clone ran the rename itself and has no ledger; there the commit
     that introduced the renamed dashboard dates it.
     """
@@ -709,7 +1082,8 @@ def probe_sources(repo: Path) -> dict:
         return _result("sources-untouched", SKIP, "git status could not run")
     stray = []
     for line in status.stdout.splitlines():
-        if len(line) < 4:
+        # A recording that has just arrived is no commit's yet, and nobody changed it.
+        if len(line) < 4 or line[:2] in ("??", "A "):
             continue
         path = line[3:].strip().strip('"')
         if not path.startswith(SOURCES_ENGINE_PREFIX):
@@ -767,6 +1141,53 @@ def probe_roles(repo: Path, before: str | None) -> dict:
     if nameless:
         return _result("roles", FAIL, f"{len(nameless)} role(s) reported without a status")
     return _result("roles", OK, f"{len(rows)} role(s) listed with a status")
+
+
+def _reserved_role_ids(engine_root: Path) -> frozenset:
+    """`roles_config.RESERVED_ROLE_IDS`, read from the engine's own source — the
+    one home of the reservation — without importing it (it needs PyYAML, this
+    check needs nothing)."""
+    source = engine_root / Path(ROLES_RUNNER).parent / "roles_config.py"
+    try:
+        module = ast.parse(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        raise ValueError(f"{source} cannot be read: {exc}") from exc
+    for node in module.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "RESERVED_ROLE_IDS" for t in node.targets)
+                and isinstance(node.value, ast.Call) and len(node.value.args) == 1):
+            return frozenset(ast.literal_eval(node.value.args[0]))
+    raise ValueError(f"{source} declares no RESERVED_ROLE_IDS = frozenset(<literal>)")
+
+
+def probe_reserved_role_ids(repo: Path, engine_root: Path = _ENGINE_ROOT) -> dict:
+    """Does a role carry an id the engine reserves? Such a role was created before
+    the reservation existed: it still loads and runs, so this warns — with the
+    rename — and never fails; a new role cannot take the id at all."""
+    roles_dir = repo / ROLES_DIR
+    if not roles_dir.is_dir():
+        return _result("reserved-role-ids", SKIP, "no roles directory in this clone")
+    try:
+        reserved = _reserved_role_ids(engine_root)
+    except ValueError as exc:
+        return _result("reserved-role-ids", SKIP, f"the reserved ids cannot be read: {exc}")
+    found = []
+    for role_dir in sorted(p for p in roles_dir.iterdir() if p.is_dir()):
+        declared = None
+        role_file = role_dir / "role.md"
+        if role_file.is_file():
+            match = re.search(r"(?m)^id:\s*['\"]?([^'\"\s#]+)",
+                              role_file.read_text(encoding="utf-8", errors="replace"))
+            declared = match.group(1) if match else None
+        hits = sorted({name for name in (role_dir.name, declared) if name in reserved})
+        found += [(role_dir.name, name) for name in hits]
+    if not found:
+        return _result("reserved-role-ids", OK, "no role carries an id the engine reserves")
+    return _result("reserved-role-ids", WARN, "; ".join(
+        f"{ROLES_DIR}/{directory}: role id {name!r} is reserved — the tick telemetry records a "
+        "role run whose id it cannot recover under that name, so this role's runs read as a "
+        "lost attribution; it keeps running, and the fix is to rename the role (a new `id:` "
+        "and its directory to match)" for directory, name in found))
 
 
 def _store_identity_note(repo: Path, before: str | None) -> str:
@@ -839,44 +1260,92 @@ def probe_credential_store(repo: Path, before: str | None) -> dict:
 # probes — the harness home
 # --------------------------------------------------------------------------- #
 
-def probe_managed_block(home: Path, engine_root: Path = _ENGINE_ROOT) -> dict:
-    claude_md = home / "CLAUDE.md"
-    if not claude_md.is_file():
-        return _result("managed-block", SKIP, f"no {claude_md}")
-    text = _read(claude_md)
-    current = text.count(CURRENT_MARKER)
-    legacy = text.count(LEGACY_MARKER)
-    if current == 1 and legacy == 0:
-        block = _managed_block(text) or ""
-        try:
-            wanted = [rel for rel in required_harness_paths(engine_root) if rel.startswith(HOT_DIR + "/")]
-        except ownership.GlobalFilesUnreadable as exc:
-            return _result("managed-block", FAIL,
-                           f"cannot tell which global files the block must import — {exc}")
-        missing = [rel for rel in wanted if f"@~/.claude/{rel}" not in block]
-        if missing:
-            return _result("managed-block", FAIL,
-                           "the block does not import " + ", ".join(missing)
-                           + " — nothing loads them; re-run bash integrations/claude-code/install.sh")
-        return _result("managed-block", OK,
-                       f"exactly one current block, importing all {len(wanted)} global files")
-    return _result("managed-block", FAIL,
-                   f"{current} current block marker(s) and {legacy} former marker(s) "
-                   f"in {claude_md}")
+def ask_installer(repo: Path) -> dict:
+    """`install.sh check --json` of the clone under check; `{"broken": why}` when it cannot answer.
 
-
-def probe_harness_paths(home: Path, engine_root: Path = _ENGINE_ROOT) -> dict:
-    if not home.is_dir():
-        return _result("harness-paths", SKIP, f"no harness home at {home}")
+    A process of its own: a table the installer cannot read must fail the probes, not this check.
+    """
+    cli = repo / INSTALLER_CLI
+    if not cli.is_file():
+        return {"broken": f"this clone has no {INSTALLER_CLI} — run /minder:mem:update"}
+    ran = subprocess.run([sys.executable, str(cli), "check", "--json", "--if-present"],
+                         cwd=str(repo), capture_output=True, text=True, encoding="utf-8",
+                         errors="replace")
     try:
-        required = required_harness_paths(engine_root)
-    except ownership.GlobalFilesUnreadable as exc:
-        return _result("harness-paths", FAIL, f"cannot tell which global files must resolve — {exc}")
-    missing = [rel for rel in required if not (home / rel).exists()]
-    if not missing:
-        return _result("harness-paths", OK,
-                       f"all {len(required)} global-file / command / agent paths resolve")
-    return _result("harness-paths", FAIL, "does not resolve: " + ", ".join(missing))
+        return json.loads(ran.stdout)
+    except json.JSONDecodeError:
+        last = (ran.stderr.strip().splitlines() or ["no output"])[-1]
+        return {"broken": f"{INSTALL_COMMAND} check could not answer: {last}"}
+
+
+def _wired(answer: dict, runtime: str = "claude-code") -> dict:
+    """What the installer says of one program's home."""
+    return answer.get("runtimes", {}).get(runtime, {})
+
+
+def _rows(answer: dict) -> list[dict]:
+    return _wired(answer).get("rows", [])
+
+
+def _on_older_name(answer: dict) -> list[str]:
+    """The entries whose link leads to the older name of the same skill, where its text can be
+    read: the installer has not run since the commit that brought the new one. They load."""
+    return [row["entry"] for row in _rows(answer) if row["status"] == "older"]
+
+
+def _wiring_probe(probe: str, answer: dict, mine, extra: list[str], fine: str) -> dict:
+    """One probe over the installer's answer: the rows `mine` picks, and `extra` findings."""
+    if "broken" in answer:
+        return _result(probe, FAIL, answer["broken"])
+    here = _wired(answer)
+    if here["status"] in ("skipped", "absent"):
+        return _result(probe, SKIP, "; ".join(here["actions"] + here["notes"]))
+    if here["status"] == "refused":
+        return _result(probe, FAIL, "the installer refuses this home: " + "; ".join(here["actions"]))
+    rows = [row for row in _rows(answer) if mine(row["entry"])]
+    waiting = [f"{row['entry']} {row['detail']}" for row in rows if row["status"] == "waiting"]
+    found = [f"{row['entry']}: {row['detail']}" for row in rows
+             if row["status"] not in ("ok", "older", "waiting")] + extra
+    if found:
+        return _result(probe, FAIL, "; ".join(found) + f" — re-run {INSTALL_COMMAND}")
+    if waiting:
+        return _result(probe, WARN, "; ".join(waiting))
+    return _result(probe, OK, f"{len(rows)} {fine}")
+
+
+def probe_managed_block(home: Path, answer: dict) -> dict:
+    former = _read(home / "CLAUDE.md").count(LEGACY_MARKER)
+    extra = [f"{former} former marker(s) in {home / 'CLAUDE.md'}"] if former else []
+    return _wiring_probe("managed-block", answer, lambda entry: entry == "CLAUDE.md", extra,
+                         "current block, importing every global file")
+
+
+def probe_harness_paths(answer: dict) -> dict:
+    return _wiring_probe("harness-paths", answer,
+                         lambda entry: entry.startswith((HOT_DIR + "/", "commands/", "agents/")), [],
+                         "global files, commands and agents come from this clone")
+
+
+def probe_codex_wiring(answer: dict) -> dict:
+    """The Codex home: the core as text in its `AGENTS.md` and the skills it gets."""
+    name = "codex-wiring"
+    if "broken" in answer:
+        return _result(name, FAIL, answer["broken"])
+    codex = _wired(answer, "codex")
+    status, rows = codex["status"], codex["rows"]
+    notes = "".join(f"; {note}" for note in codex["notes"])
+    if status in ("skipped", "absent", "declined", "unanswered"):
+        return _result(name, SKIP, "; ".join(codex["actions"] + codex["notes"]))
+    if status == "refused":
+        return _result(name, FAIL, "the installer refuses this home: " + "; ".join(codex["actions"]))
+    if status == "stale":
+        return _result(name, FAIL, "; ".join(f"{row['entry']}: {row['detail']}" for row in rows
+                                             if row["status"] not in ("ok", "waiting"))
+                       + f" — re-run {INSTALL_COMMAND}" + notes)
+    waiting = [f"{row['entry']} {row['detail']}" for row in rows if row["status"] == "waiting"]
+    if waiting:
+        return _result(name, WARN, "; ".join(waiting) + notes)
+    return _result(name, OK, f"the core and {len(rows) - 1} skills stand in {codex['home']}" + notes)
 
 
 def _managed_block(text: str) -> str | None:
@@ -910,7 +1379,7 @@ def probe_rules_dir_clean(home: Path, repo: Path) -> dict:
         block = _managed_block(text)
         if block is not None and "~/.claude/rules/" in block:
             problems.append(f"the managed block in {claude_md} still imports from ~/.claude/rules/")
-        # Older setup docs had friends add some of these imports by hand,
+        # Older setup docs had users add some of these imports by hand,
         # outside the block. Nothing of theirs is rewritten; the check names
         # the line, which now imports a link that no longer exists.
         # A former-name block is the managed-block probe's finding, not this one's.
@@ -946,15 +1415,83 @@ def probe_rules_dir_clean(home: Path, repo: Path) -> dict:
                    "no engine link in ~/.claude/rules/ and the block imports none from it" + note)
 
 
-def probe_skill_count(home: Path) -> dict:
-    d = home / "skills"
-    if not d.is_dir():
-        return _result("skill-count", SKIP, f"no {d}")
-    found = sorted(p.name for p in d.iterdir() if p.name.startswith(SKILL_PREFIX))
-    if len(found) == SKILL_COUNT:
-        return _result("skill-count", OK, f"{SKILL_COUNT} skills linked")
-    return _result("skill-count", FAIL,
-                   f"{len(found)} skills linked, expected {SKILL_COUNT}")
+def shipped_skill_names(repo: Path) -> list[str] | None:
+    """The engine skills this clone ships, by directory name; None without a skill source."""
+    found = ownership.skill_sources(repo)
+    return sorted(name for name in found if name.startswith(SKILL_PREFIX)) if found else None
+
+
+def probe_skill_count(home: Path, repo: Path, answer: dict) -> dict:
+    """The engine skills in the harness home are exactly the ones this clone ships, and are its own.
+
+    Compared as sets: one link missing and one foreign link add up to the right
+    number and are still two defects. An owner's own skill (any name outside
+    the engine's prefix) is not the engine's to compare. A link to the older name of the
+    same skill works and counts; `moved-paths` says that the installer has yet to run.
+    """
+    expected = shipped_skill_names(repo)
+    if expected is None:
+        return _result("skill-count", FAIL,
+                       f"this clone holds no skill source at {SKILLS_SOURCE_REL}/, so no "
+                       "skill can resolve — run /minder:mem:update (or `bash scripts/"
+                       "sync_engine.sh`) to restore the engine files, then re-run this check")
+    folder = home / "skills"
+    present = [p.name for p in folder.iterdir()] if folder.is_dir() else []
+    foreign = sorted(name for name in present
+                     if name.startswith(SKILL_PREFIX) and name not in expected)
+    extra = ["not shipped by this clone: " + ", ".join(foreign)] if foreign else []
+    return _wiring_probe("skill-count", answer,
+                         lambda entry: entry.startswith("skills/")
+                         and entry[len("skills/"):] in expected, extra,
+                         "skills — every skill this clone ships")
+
+
+def _texts_below(path: Path) -> dict[str, bytes]:
+    """What a skill folder or a prompt file holds, line endings aside; build artifacts are no text."""
+    files = [path] if path.is_file() else \
+        [p for p in path.rglob("*") if p.is_file() and not is_build_artifact(p.relative_to(path).as_posix())]
+    return {p.relative_to(path).as_posix(): p.read_bytes().replace(b"\r\n", b"\n") for p in files}
+
+
+def probe_moved_paths(home: Path, repo: Path, answer: dict) -> dict:
+    """Does the copy at a published older name still hold the text the engine runs, and has
+    this machine followed the move?
+
+    An edit at an old name changes nothing that runs from the new one, and nothing else says
+    so. `warn`, never `fail`: the edit is the owner's. In the source an old name is a link to
+    the new place and always equal. Writes nothing.
+    """
+    name = "moved-paths"
+    pairs = [(old, new) for old, new in ownership.MOVED.items()
+             if (repo / old).exists() and (repo / new).exists()]
+    if not pairs:
+        return _result(name, SKIP, "this clone holds no path at both its older and its new name")
+    found = []
+    for old, new in pairs:
+        if (repo / old).resolve() == (repo / new).resolve():
+            continue
+        try:
+            if _texts_below(repo / old) == _texts_below(repo / new):
+                continue
+        except OSError as exc:
+            found.append(f"{old}: could not be compared with {new}: {exc}")
+            continue
+        said = f"{old} differs from {new}, the one the engine runs"
+        link = home / "skills" / Path(old).name
+        if link.is_symlink() and link.resolve() == (repo / old).resolve():
+            said += f"; {link} still leads to the older one"
+        elif old.endswith(".md"):
+            said += "; a loader line saved in your scheduler may still read the older one"
+        found.append(said)
+    said = ["; ".join(found) + ". Carry your change over to the new path, or take the release's "
+            "text at the older one"] if found else []
+    behind = _on_older_name(answer)
+    if behind:
+        said.append(f"{len(behind)} skill link(s) of this machine lead to the older name and work; "
+                    f"the installer has not run since the move was committed — run {INSTALL_COMMAND}")
+    if said:
+        return _result(name, WARN, ". ".join(said))
+    return _result(name, OK, f"{len(pairs)} older name(s) hold the text of the new place")
 
 
 def probe_legacy_harness_entries(home: Path) -> dict:
@@ -1029,8 +1566,22 @@ def probe_foreign_dangling(home: Path, repo: Path) -> dict:
 # --------------------------------------------------------------------------- #
 
 def run(repo: Path, home: Path, *, remote: str, branch: str, before: str | None) -> list[dict]:
+    fetched = fetch_probe_ref(repo, remote, branch)
+    try:
+        return _run_probes(repo, home, fetched, remote=remote, branch=branch, before=before)
+    finally:
+        drop_probe_ref(repo, fetched)
+
+
+def _run_probes(repo: Path, home: Path, fetched: str | None, *, remote: str, branch: str,
+                before: str | None) -> list[dict]:
+    wiring = ask_installer(repo)
     return [
-        probe_version(repo, remote, branch),
+        probe_version(repo, remote, branch, fetched),
+        probe_registry_spec(repo, fetched, remote, branch),
+        probe_dev_canon(repo, fetched, remote, branch),
+        probe_dev_divergence(repo, fetched, remote, branch),
+        probe_kept_local_retired_docs(repo, fetched, remote, branch),
         probe_conflict_markers(repo),
         probe_clone_residue(repo),
         probe_own_name_damage(repo),
@@ -1038,11 +1589,14 @@ def run(repo: Path, home: Path, *, remote: str, branch: str, before: str | None)
         probe_sources(repo),
         probe_ledger(repo),
         probe_roles(repo, before),
+        probe_reserved_role_ids(repo),
         probe_credential_store(repo, before),
-        probe_managed_block(home),
-        probe_harness_paths(home),
+        probe_managed_block(home, wiring),
+        probe_harness_paths(wiring),
+        probe_codex_wiring(wiring),
         probe_rules_dir_clean(home, repo),
-        probe_skill_count(home),
+        probe_skill_count(home, repo, wiring),
+        probe_moved_paths(home, repo, wiring),
         probe_legacy_harness_entries(home),
         probe_foreign_dangling(home, repo),
     ]
@@ -1051,13 +1605,18 @@ def run(repo: Path, home: Path, *, remote: str, branch: str, before: str | None)
 def render(results: list[dict], repo: Path, home: Path) -> str:
     lines = [f"post-update check — clone {repo}, harness home {home}", ""]
     for r in results:
-        mark = {OK: "ok  ", FAIL: "FAIL", SKIP: "skip"}[r["status"]]
+        mark = {OK: "ok  ", FAIL: "FAIL", WARN: "warn", SKIP: "skip"}[r["status"]]
         lines.append(f"  [{mark}] {r['probe']}: {r['evidence']}")
     failed = [r["probe"] for r in results if r["status"] == FAIL]
+    warned = [r["probe"] for r in results if r["status"] == WARN]
     skipped = [r["probe"] for r in results if r["status"] == SKIP]
     lines.append("")
     if failed:
         lines.append(f"{len(failed)} probe(s) failed: " + ", ".join(failed))
+    elif warned:
+        lines.append(f"no probe failed; {len(warned)} warning(s), each closed by the step it "
+                     "names: " + ", ".join(warned)
+                     + (f"; {len(skipped)} not applicable here" if skipped else ""))
     else:
         lines.append("every probe that could be asked came back right"
                      + (f"; {len(skipped)} not applicable here" if skipped else ""))
@@ -1088,7 +1647,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    home = claude_home()
+    home = ownership.claude_home()
     results = run(repo, home, remote=args.remote, branch=args.branch, before=args.before)
     if args.json:
         print(json.dumps({"repo": str(repo), "home": str(home), "probes": results},

@@ -1,62 +1,60 @@
 # Contributing
 
-Engine improvements — skills, slash commands, scripts, system docs —
+Engine improvements — skills, scripts, system docs —
 are welcome. Personal data layers are not.
 
 ## What is "engine"
 
 `.engine-manifest.yml` at the repo root is the source of truth. The
 `engine:` and `template:` sections list every path that ships from the
-upstream skeleton to friend clones. Anything outside those sections is
-your own data and stays in your repo.
+upstream skeleton to user clones. Inside your base (`zettelkasten/`),
+anything those sections do not ship is your own data and stays in your
+repo. Outside the base, what is yours is what the engine declares as
+yours in `scripts/lib/ownership.py` — `upstream-notes/`, where your agent
+drafts contribution notes — plus your own `AGENTS.local.md`; any other
+path there is treated as the engine's.
 
-What each main engine path is for: `zettelkasten/_system/docs/ENGINE_MAP.md
-→ Engine paths`.
+What each kind of engine path is for: `dev/map.md → Part kinds`.
 
-Notably **not** engine: `.github/workflows/` is owner-only CI (a
-friend's clone stays CI-free by design — engine quality is upstream's
+Notably **not** engine: `.github/` is owner-only CI (the
+user's clone stays CI-free by design — engine quality is upstream's
 concern), and the repo root `README.md` is the maintainer's own; the
 public one ships from `README.template.md`.
 
-Before opening an engine PR, read `.claude/CLAUDE.md` — it codifies
-the boundary between engine paths and owner-data paths, the
-documentation conventions enforced on every doc edit, and the
-verification commands (linter, pytest, release dry-run) that gate
-engine changes.
+Tell your agent once that this copy is a fork, or write it into `AGENTS.local.md`; `AGENTS.md` says
+the rest.
 
 ## Workflow
 
-1. Fork the upstream skeleton (the public `minder-memory` repo).
+1. Fork the upstream skeleton (the public `minder-memory` repo) and work
+   in that fork — never in the clone that holds your base, where a file
+   you change stops receiving the engine's updates. An agent that meets an engine
+   defect in your base drafts a contribution note in `upstream-notes/`
+   for you to forward, and edits nothing
+   (`docs/upstream-sync.md → While an engine fix is pending`).
 2. Branch off `main` (`feat/<short-slug>` or `fix/<short-slug>`).
 3. Make engine changes only — never touch a path outside the manifest.
    A `template:` path is edited **only** for its spec portion (a
    canonical set, a format rule, an example value), never for the
    owner-mutable rows beside it; when a template has a live sibling in
    this repo, both move in the same change or neither does.
-4. Run every gate before opening a PR. Your fork has no CI — the
-   checks run on your machine, and the maintainer runs them again before
-   merging. The commands, with what each one guards,
-   are in `.claude/CLAUDE.md → Verification`: the portability, personal-data,
-   seed-contract, migration-coverage and retirement gates, plus the pytest
-   suite. `release_engine.py` repeats the personal-data, portability,
-   retirement and migration-coverage gates before it copies anything, and
-   the seed-contract gate against the assembled skeleton afterwards.
-
-   The portability gate is the one most likely to stop you, and it is the
-   one worth reading the output of: it names the construct, why it breaks,
-   and what to write instead. Every rule it enforces already existed in
-   `ENGINE_DOCTRINE §3.9` — the gate only makes it executable, because a
-   rule enforced by memory alone reaches a friend's Windows machine broken.
-5. Bump `integrations/VERSION` (semver). Add a migration under
-   `scripts/migrations/NNN-short-slug.sh` if your change is
-   breaking — see `scripts/migrations/README.md`, and declare its
-   `# migration-kind:` (`structural` or `heal`) in the header.
-6. Open a pull request describing the user-visible behaviour change
-   and the migration story.
+4. Run every check before you open the pull request:
+   `python3 scripts/verify.py`. Your fork has no CI, so the checks run on your
+   machine, and the maintainer runs them again before merging. `--list` names
+   what each one guards. The one most likely to stop you is portability: it
+   names the construct, why it breaks on another system, and what to write
+   instead (`dev/scripts.md → Portability`).
+5. Leave `integrations/VERSION` alone; the maintainer sets it at release. Write
+   what a user will notice under `Unreleased` in `docs/CHANGELOG.md`. A change
+   that needs more than new files on a user's machine brings a migration
+   (`scripts/migrations/README.md`).
+6. Open a pull request against `main`. Say what a user will see and how you
+   proved it, and end the text with the lines of
+   `dev/closure.md → The change description`.
 
 ## Style
 
-- Engine docs follow `_system/docs/CONVENTIONS.md` — describe current
+- Engine docs follow `dev/writing.md` — describe current
   behaviour, no version refs / phase narratives / rename history.
 - Engine prompts never hardcode a person's name. When personal
   attribution is needed, read `_system/SOUL.md` `## Identity` `Name:`
@@ -73,10 +71,8 @@ engine changes.
 - Your migration ledger (`.engine-migrations.jsonl`, and the older flat
   `.engine-migrations-applied` if your clone still carries one).
 
-## Release process (maintainer)
+## How a change reaches users
 
-The upstream maintainer authors engine changes in their personal
-instance, then runs `scripts/release_engine.py --target <skeleton-tree>`
-to publish to the public skeleton. Friends pick up the change via
-`/minder:mem:update` (interactive Claude skill — default) or
-`scripts/sync_engine.sh` (non-interactive shell, CI / power users).
+The maintainer merges it into the source repository and publishes a release
+(`dev/release.md`). Users receive it with their next update
+(`docs/upstream-sync.md`).

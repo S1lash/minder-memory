@@ -49,6 +49,18 @@ coalescing:
   # deterministic threshold — it is signal to the curator prompt.
   similarity_threshold: 0.6
 
+# Which lenses are on. An entry here stands above everything the engine ships
+# and no update changes it; a lens without one follows its own prompt. `status`:
+# active, paused or draft. Anything but active needs a `reason`.
+# `/minder:mem:agent-lens --switch <id> paused` writes it for you.
+# An entry with another status keeps that lens from running. While this file is
+# not valid YAML, no lens runs.
+# lenses:
+#   stalled-thread:
+#     status: paused
+#     reason: "I keep my own list for this"
+#     since: 2026-01-31
+
 # Biometric pipeline overrides.
 biometric:
   # Anti-DDoS — max biometric-origin action hints surfaced to the
@@ -66,7 +78,7 @@ biometric:
     - threshold_tune_proposal
 
 # People automation. `create`: lint turns a candidate into a person when the
-# rule in SYSTEM_CONFIG → People Lifecycle holds (`auto`) or only proposes it
+# rule in _system/docs/people.md → Automatic creation holds (`auto`) or only proposes it
 # (`journal`). `attach_context`: a candidate identified from context, not from
 # an exact name, is linked automatically (`auto`) or proposed and asked
 # (`journal`). `historical`: which clusters from the history reach the queue —

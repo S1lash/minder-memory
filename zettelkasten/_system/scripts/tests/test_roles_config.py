@@ -1598,5 +1598,33 @@ class WritesCannotCoverTheOwnersKnowledgeTreeTests(unittest.TestCase):
             self.assertTrue(self._try(base, "zettelkasten/2_areas/board"))
 
 
+class ReservedIdTests(unittest.TestCase):
+    """`unattributed` is the tick telemetry's sentinel for a role run whose id
+    could not be recovered (`role:unattributed`), so no NEW role may carry it
+    (PRE-FLIGHT PR1-D11, PR1-F18). A role created under that id before the
+    reservation existed still loads (review-fix round I, opus 14): refusing it
+    at load would stop it at its next tick with no migration. The refusal
+    lives at creation — `roles_run.py validate`, the role-add gate
+    (`test_roles_run.ReservedIdValidateTests`) — and `check_update` warns."""
+
+    def test_an_existing_role_under_the_reserved_id_still_loads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_base(Path(tmp))
+            cfg = _load(base, "unattributed", role_id="unattributed")
+            self.assertEqual(cfg.id, "unattributed")
+
+    def test_the_reserved_ids_stay_declared(self):
+        """The reservation is still the one constant the creation gate reads."""
+        self.assertIn("unattributed", rc.RESERVED_ROLE_IDS)
+
+    def test_accepts_an_id_that_only_contains_the_reserved_word(self):
+        """SIBLING — only the exact sentinel is reserved."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_base(Path(tmp))
+            self.assertEqual(
+                _load(base, "unattributed-notes", role_id="unattributed-notes").id,
+                "unattributed-notes")
+
+
 if __name__ == "__main__":
     unittest.main()

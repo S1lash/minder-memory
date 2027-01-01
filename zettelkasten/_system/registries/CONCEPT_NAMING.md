@@ -39,7 +39,7 @@ Each concept carries five attributes:
 | Attribute | What it is | Where it lives |
 |---|---|---|
 | `name` | The canonical identifier — the handle this file specifies | `concepts:` frontmatter; `concepts.upserts[].name` in manifest |
-| `type` | One of a fixed enum of categories (theme, person, project, tool, decision, idea, event, organization, skill, location, emotion, goal, value, preference, constraint, algorithm, fact, other) | `concepts.upserts[].type` in manifest only — never embedded in `name` (rule 5) |
+| `type` | One of the concept types in `CONCEPT_TYPES.md` (a manifest carries only the types marked emitted there) | `concepts.upserts[].type` in manifest only — never embedded in `name` (rule 5) |
 | `subtype` | Optional finer category within a type (e.g. type `tool` + subtype `database`) | `concepts.upserts[].subtype` in manifest only — never embedded in `name` |
 | `related_concepts` | Names of other concepts this one is meaningfully connected to (peer relation, not subordinate) | `concepts.upserts[].related_concepts[]` in manifest only |
 | `previous_slugs` | Past names this concept has been known by — alias chain for renames (rule 9) | `concepts.upserts[].previous_slugs[]` in manifest only |

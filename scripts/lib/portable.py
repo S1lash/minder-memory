@@ -145,3 +145,32 @@ def write_text_utf8(path, text: str) -> None:
     # only exists from Python 3.10, and the engine runs on 3.9.
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
+
+
+def write_bytes_atomic(path, data: bytes) -> None:
+    """Replace a file whole: a temporary file beside it, then one rename.
+
+    A reader never sees half a file, and a write that fails leaves the old one as it
+    was. The mode of the file is kept; a new file gets the ordinary one, not the
+    private one a temporary file is born with.
+    """
+    import os
+    import tempfile
+    from pathlib import Path
+
+    path = Path(path)
+    handle, temp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        try:
+            os.chmod(temp, path.stat().st_mode & 0o7777)
+        except FileNotFoundError:
+            os.chmod(temp, 0o644)
+        except OSError:
+            pass
+        os.replace(temp, str(path))
+    except BaseException:
+        if os.path.exists(temp):
+            os.unlink(temp)
+        raise

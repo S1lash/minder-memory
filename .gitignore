@@ -30,9 +30,8 @@ integrations/claude-code/built.old.*/
 # The seven cross-skill pipeline locks. `_sources/` doubles as their home, and
 # it is owner data, so without this rule a crashed tick's lock is staged,
 # committed and pushed — and then every fresh clone materialises it with an
-# mtime of the checkout, so `lock-check.sh` never ages it past the 2h stale
-# threshold. One crashed roles tick would permanently block all five scheduled
-# ticks on any ephemeral-clone runner.
+# holder nobody can ask. One crashed roles tick would hold up scheduled ticks on
+# every machine that pulls it.
 */_sources/.*.lock
 
 

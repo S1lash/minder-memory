@@ -69,12 +69,17 @@ def _open_tick(work: Path, tag: str = "scheduler/lint", session: str = "S1") -> 
                   "tool_input": {"command": f"bash scripts/scheduler/pin-main.sh {tag}"}})
 
 
+def _no_session() -> dict:
+    """The session these tests may run in is nobody's session here."""
+    return {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+
+
 def _guard(work: Path, payload: dict) -> str:
     payload.setdefault("cwd", str(work))
     res = subprocess.run([sys.executable, str(work / ".claude/hooks/tick_guard.py")],
                          input=json.dumps(payload), cwd=work, capture_output=True,
                          text=True, encoding="utf-8",
-                         env={**os.environ, **ENV, "CLAUDE_PROJECT_DIR": str(work)})
+                         env={**_no_session(), **ENV, "CLAUDE_PROJECT_DIR": str(work)})
     assert res.returncode == 0, res.stderr
     return res.stdout
 
@@ -220,13 +225,13 @@ def test_binding_happens_only_after_pin_main(tmp_path: Path) -> None:
     assert _stop(work) is None, "an unbound record holds nobody"
 
 
-def test_a_stale_record_is_ignored(tmp_path: Path) -> None:
+def test_a_tick_of_almost_eight_hours_is_still_held_to_its_close(tmp_path: Path) -> None:
     work, _ = _seed(tmp_path)
     _open_tick(work)
     record = _state(work)
-    record["opened_at"] = time.time() - 9 * 3600
+    record["opened_at"] = time.time() - 8 * 3600 + 60
     (work / ".scheduler-state/tick.json").write_text(json.dumps(record), encoding="utf-8")
-    assert _stop(work) is None
+    assert _stop(work)["decision"] == "block", "its own record does not grow old"
 
 
 def test_the_guard_nudges_twice_then_delivers_the_tick_itself(tmp_path: Path) -> None:
@@ -687,7 +692,8 @@ def test_a_second_pipeline_in_the_same_clone_leaves_the_first_ones_record(
         tmp_path: Path) -> None:
     work, _ = _seed(tmp_path)
     _open_tick(work, "scheduler/process", "PROC")
-    _open_tick(work, "scheduler/lint", "LINT")
+    second = tsf._run_script(work, "pin-main.sh", "scheduler/lint", env={"CLAUDE_CODE_SESSION_ID": "LINT"})
+    assert second.returncode == 4, second.stdout + second.stderr
     record = _state(work)
     assert record["tag"] == "scheduler/process" and record["session_id"] == "PROC"
     assert _stop(work, "LINT") is None
@@ -710,13 +716,188 @@ def test_abandoned_work_is_set_aside_not_left_for_the_next_tick(tmp_path: Path) 
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.write_text("running\n", encoding="utf-8")
     (work / "zettelkasten/_records/half-done.md").write_text("half\n", encoding="utf-8")
+    kept = {work / "AGENTS.local.md": "my rules\n", work / "upstream-notes/idea.md": "a draft\n"}
+    for path, text in kept.items():
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
     for _ in range(3):
         _stop(work)
     assert not (work / "zettelkasten/_records/half-done.md").exists()
+    assert {path: path.read_text(encoding="utf-8") if path.exists() else "" for path in kept} == kept, \
+        "what is the owner's outside the base is no tick's work"
     assert "minder: unfinished" in tsf._git(work, "stash", "list").stdout
     assert "git stash" in _show(origin, "zettelkasten/_system/state/CLARIFICATIONS.md")
-    lock.unlink()
+    # Whether a close frees a lock that names no session is left open.
+    lock.unlink(missing_ok=True)
     _open_tick(work, tag="scheduler/lint")
     (work / "zettelkasten/_system/state/log_lint.md").write_text("ran\n", encoding="utf-8")
     assert tsf._run_script(work, "close-tick.sh", "scheduler/lint").returncode == 0
     assert _show(origin, "zettelkasten/_records/half-done.md") == ""
+
+
+# --- a clone that persists between ticks -------------------------------------------------
+
+STATE = "zettelkasten/_system/state"
+DECISIONS = f"{STATE}/check-decision-runs.jsonl"
+
+
+def _write(work: Path, rel: str, text: str) -> None:
+    path = work / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+
+
+def _undelivered(work: Path, origin: Path, tag: str, rel: str, text: str) -> str:
+    """A tick that did its work while the remote could not be reached for writing."""
+    _open_tick(work, tag=tag, session="S0")
+    _write(work, rel, text)
+    tsf._git(work, "remote", "set-url", "--push", "origin", str(origin) + ".gone")
+    assert tsf._run_script(work, "close-tick.sh", tag).returncode == 2
+    tsf._run_script(work, "ship-failure-note.sh", "finalize-tick failed", tag.split("/")[1])
+    tsf._git(work, "remote", "set-url", "--push", "origin", str(origin))
+    assert _show(origin, rel) == ""
+    return tsf._git(work, "rev-parse", "HEAD").stdout.strip()
+
+
+def _role_commit(work: Path, name: str) -> None:
+    """What `/minder:mem:roles` Step 2.8 does after a role."""
+    rel = f"{STATE}/{name}.md"
+    _write(work, rel, "a role wrote this\n")
+    tsf._git(work, "add", "--", rel)
+    with open(work / ".scheduler-state/staged-paths", "a", encoding="utf-8") as handle:
+        handle.write(rel + "\n")
+    tsf._git(work, "commit", "-q", "-m", f"roles: {name} — ok, 1 write(s) [scheduled]")
+    with open(work / ".scheduler-state/authored-shas", "a", encoding="utf-8") as handle:
+        handle.write(tsf._git(work, "rev-parse", "HEAD").stdout)
+
+
+@pytest.mark.parametrize("first,second", [
+    ("scheduler/roles", "scheduler/roles"), ("scheduler/roles", "scheduler/lint"),
+    ("scheduler/process", "scheduler/roles"), ("scheduler/process", "scheduler/lint")])
+@pytest.mark.parametrize("moved", [True, False])
+def test_what_a_tick_could_not_deliver_leaves_with_the_next(tmp_path: Path, first, second, moved) -> None:
+    work, origin = _seed(tmp_path)
+    if first == "scheduler/roles":
+        assert tsf._run_script(work, "pin-main.sh", first).returncode == 0
+        _role_commit(work, "one")
+    left = _undelivered(work, origin, first, f"{STATE}/first.md", "of the first night\n")
+    if moved:
+        tsf._clone_and_push(tmp_path, origin, "zettelkasten/_records/arrived.md", "new\n",
+                            "scheduler/process: 1 record(s) updated [scheduled]")
+    _open_tick(work, tag=second)
+    assert left in tsf._git(work, "rev-list", "HEAD").stdout.split(), "never rewritten"
+    assert (work / "zettelkasten/_records/arrived.md").exists() is moved
+    assert tsf._git(work, "rev-list", "--count", "HEAD..origin/main").stdout.strip() == "0", \
+        "the sync that follows has nothing to rebase"
+    if second == "scheduler/roles":
+        _role_commit(work, "two")
+        listed = (work / ".scheduler-state/authored-shas").read_text(encoding="utf-8").split()
+        ahead = tsf._git(work, "rev-list", "origin/main..HEAD").stdout.split()
+        assert set(ahead) <= set(listed), "a roles tick would disown what is not listed"
+    _write(work, f"{STATE}/second.md", "of the second night\n")
+    done = tsf._run_script(work, "close-tick.sh", second)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _show(origin, f"{STATE}/first.md") and _show(origin, f"{STATE}/second.md")
+    assert bool(_show(origin, "zettelkasten/_records/arrived.md")) is moved
+    assert len(tsf._git(work, "rev-list", "--merges", "HEAD").stdout.split()) == 0
+
+
+def test_commits_that_do_not_join_with_main_are_left_to_the_delivery(tmp_path: Path) -> None:
+    work, origin = _seed(tmp_path)
+    rel = f"{STATE}/shared.md"
+    _write(work, rel, "status: one\n")
+    tsf._git(work, "add", "-A")
+    tsf._git(work, "commit", "-q", "-m", "seed")
+    tsf._git(work, "push", "-q", "origin", "main")
+    _open_tick(work)
+    _write(work, rel, "status: ours\n")
+    tsf._git(work, "add", "-A")
+    tsf._git(work, "commit", "-q", "-m", "scheduler/lint: 1 file [scheduled]")
+    _write(work, ".scheduler-state/staged-paths", rel + "\n")
+    left = tsf._git(work, "rev-parse", "HEAD").stdout.strip()
+    tsf._clone_and_push(tmp_path, origin, rel, "status: theirs\n", "elsewhere")
+    pinned = tsf._run_script(work, "pin-main.sh", "scheduler/lint")
+    assert pinned.returncode == 0, pinned.stderr
+    assert tsf._git(work, "rev-parse", "HEAD").stdout.strip() == left
+    assert tsf._git(work, "status", "--porcelain", "-uno").stdout == "", "no half of a merge"
+    assert tsf._run_script(work, "close-tick.sh", "scheduler/lint").returncode == 3
+    _write(work, rel, "status: both\n")
+    assert tsf._run_script(work, "close-tick.sh", "scheduler/lint").returncode == 0
+    assert _show(origin, rel) == "status: both\n"
+
+
+def test_pinning_does_not_make_an_owners_commit_the_ticks(tmp_path: Path) -> None:
+    work, origin = _seed(tmp_path)
+    _write(work, "zettelkasten/_records/mine.md", "by hand\n")
+    tsf._git(work, "add", "-A")
+    tsf._git(work, "commit", "-q", "-m", "my own note")
+    tsf._clone_and_push(tmp_path, origin, "zettelkasten/_records/arrived.md", "new\n", "elsewhere")
+    _open_tick(work)
+    _write(work, f"{STATE}/log_lint.md", "ran\n")
+    assert tsf._run_script(work, "close-tick.sh", "scheduler/lint").returncode == 2
+    assert _show(origin, "zettelkasten/_records/mine.md") == ""
+
+
+def test_a_note_kept_here_leaves_once_the_owners_commit_has(tmp_path: Path) -> None:
+    """The local note is a commit like any other to a delivery that goes by the list."""
+    work, origin = _seed(tmp_path)
+    assert tsf._run_script(work, "pin-main.sh", "scheduler/roles").returncode == 0
+    _write(work, "zettelkasten/_records/mine.md", "by hand\n")
+    tsf._git(work, "add", "-A")
+    tsf._git(work, "commit", "-q", "-m", "my own note")
+    owners = tsf._git(work, "rev-parse", "HEAD").stdout.strip()
+    _role_commit(work, "one")
+    assert "locally" in tsf._run_script(work, "ship-failure-note.sh", "foreign-commit", "roles").stdout
+    tsf._git(work, "push", "-q", "origin", f"{owners}:main")
+    _open_tick(work, tag="scheduler/roles")
+    done = tsf._run_script(work, "close-tick.sh", "scheduler/roles")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "foreign-commit" in _show(origin, f"{STATE}/CLARIFICATIONS.md")
+
+
+# --- the line a decision check commits -----------------------------------------------------
+
+
+def _decision(work: Path, text: str = '{"kind": "run"}\n', *also: str, append: bool = True,
+              subject: str = "check-decision: telemetry 2026-12-01T10:00:00Z-aaaaaaaa") -> None:
+    path = work / DECISIONS
+    before = path.read_text(encoding="utf-8") if append and path.exists() else ""
+    _write(work, DECISIONS, before + text)
+    for rel in also:
+        _write(work, rel, "beside it\n")
+    tsf._git(work, "add", "--", DECISIONS, *also)
+    tsf._git(work, "commit", "-q", "-m", subject)
+
+
+@pytest.mark.parametrize("tag", ["scheduler/lint", "scheduler/roles"])
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_decision_check_between_two_ticks_leaves_with_the_next(tmp_path: Path, tag, moved) -> None:
+    work, origin = _seed(tmp_path)
+    _decision(work)
+    _decision(work, subject="check-decision: followup 2026-12-01T10:00:00Z-aaaaaaaa")
+    if moved:
+        tsf._clone_and_push(tmp_path, origin, "zettelkasten/_records/arrived.md", "new\n", "elsewhere")
+    _open_tick(work, tag=tag)
+    if tag == "scheduler/roles":
+        _role_commit(work, "one")
+    _write(work, f"{STATE}/log.md", "ran\n")
+    done = tsf._run_script(work, "close-tick.sh", tag)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(_show(origin, DECISIONS).splitlines()) == 2
+    assert _show(origin, f"{STATE}/log.md") == "ran\n"
+
+
+@pytest.mark.parametrize("commit", [
+    lambda work: _decision(work, '{"kind": "run"}\n', "zettelkasten/_records/mine.md"),
+    lambda work: _decision(work, '{"kind": "other"}\n', append=False),
+    lambda work: _decision(work, subject="my own words about it"),
+], ids=["another-file-too", "a-line-rewritten", "another-subject"])
+def test_a_commit_that_does_more_than_a_decision_check_is_the_owners(tmp_path: Path, commit) -> None:
+    work, origin = _seed(tmp_path)
+    _decision(work)
+    tsf._git(work, "push", "-q", "origin", "main")
+    commit(work)
+    _open_tick(work)
+    _write(work, f"{STATE}/log_lint.md", "ran\n")
+    assert tsf._run_script(work, "close-tick.sh", "scheduler/lint").returncode == 2
+    assert len(_show(origin, DECISIONS).splitlines()) == 1

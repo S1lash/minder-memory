@@ -115,25 +115,30 @@ def append_run(
         handle.write(line + "\n")
 
 
-def last_run(cfg) -> dict | None:
-    """The most recent parseable run line, or `None`.
+def runs(cfg) -> list:
+    """Every parseable run line, oldest first.
 
-    Scans backwards and skips anything unparseable. A corrupt trailing line
-    must never make a role undue forever, so corruption costs the tick one
-    line of history and nothing more.
+    Skips anything unparseable. A corrupt trailing line must never make a role
+    undue forever, so corruption costs the tick one line of history and nothing
+    more.
     """
     path: Path = cfg.log_path
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return None
-    for line in reversed(text.splitlines()):
-        if not line.strip():
-            continue
+        return []
+    found = []
+    for line in text.splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
             continue
         if isinstance(entry, dict) and all(key in entry for key in REQUIRED_FIELDS):
-            return entry
-    return None
+            found.append(entry)
+    return found
+
+
+def last_run(cfg) -> dict | None:
+    """The most recent parseable run line, or `None`."""
+    found = runs(cfg)
+    return found[-1] if found else None

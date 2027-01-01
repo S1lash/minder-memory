@@ -33,6 +33,14 @@ yet, and a second commit to add them is forbidden by the single-commit
 guarantee. `measured_through` marks the horizon, and the undercount is a
 handful of messages out of dozens.
 
+**It also seals the run's verdict.** This is the first thing the closing step
+does, so it is where `run_steps.py seal` is asked whether every mandatory step of
+the tick left its proof. The answer goes into the line (`steps_*`), into the tick's
+record — from which the commit and the final status repeat it — and, when no gate
+raised it before, into the standing question. A run that skipped its gate cannot
+skip this. It is a verdict and not a gate: whatever breaks here makes the run
+incomplete, never undelivered.
+
 Usage:
   python3 scripts/scheduler/record_tick_telemetry.py <tick>
   python3 scripts/scheduler/record_tick_telemetry.py process --dry-run
@@ -45,12 +53,14 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lib.ownership import base_dir_name  # noqa: E402
 from lib.portable import emit_lines  # noqa: E402
 
 FORMAT_VERSION = "1.0"
@@ -74,8 +84,17 @@ COUNTERS = (
     "web_fetch_requests",
 )
 
-ROLE_PROMPT_RE = re.compile(r"prompt-([A-Za-z0-9][A-Za-z0-9._-]*)\.md")
+# The id group is exactly the role id grammar (`roles_config._ID_RE`): a name
+# outside it is not a role id, and attributing it would write an id that
+# resolves in no role directory. This script stays dependency-free and cannot
+# import `roles_config`, so `scripts/check_registries.py --rule telemetry-ids`
+# pins the two pattern strings equal.
+ROLE_PROMPT_RE = re.compile(r"prompt-([a-z0-9][a-z0-9-]*)\.md")
 SUBAGENT_USAGE_RE = re.compile(r"subagent_tokens:\s*(\d+)")
+
+# The delivery waits for the seal, and the command that closes a tick has a time
+# limit of its own: measured together they must still leave room to push.
+SEAL_TIMEOUT_S = 90
 
 
 def _now() -> str:
@@ -362,6 +381,68 @@ def append_line(out_path: Path, line: dict) -> bool:
         return False
 
 
+def seal_steps(tick: str, session_id: str) -> dict:
+    """`run_steps.py seal` in a process of its own, so that nothing it can do —
+    crash, hang, be absent — reaches the close. No answer is an incomplete run."""
+    script = Path(__file__).resolve().parent / "run_steps.py"
+    verdict = {"complete": False, "missing": [], "degraded": [], "ask": [tick]}
+    try:
+        done = subprocess.run(
+            [sys.executable, str(script), "seal", tick, "--session-id", session_id],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=SEAL_TIMEOUT_S)
+        answer = json.loads(done.stdout)
+        return {key: answer[key] for key in ("complete", "missing", "degraded", "reason", "ask")}
+    except subprocess.TimeoutExpired:
+        reason = f"seal gave no answer in {SEAL_TIMEOUT_S} s"
+    except Exception as exc:  # noqa: BLE001 — any other answer is no answer
+        reason = f"seal gave no readable answer ({type(exc).__name__})"
+    return {**verdict, "reason": reason}
+
+
+def judge_steps(root: Path, tick: str, session_id: str, line: dict) -> dict:
+    """This tick's verdict, put into its line; made once and kept in its record."""
+    import tick_state  # noqa: PLC0415
+    from lib import locks  # noqa: PLC0415 — `tick_state` put scripts/ on the path
+    record, run = tick_state.read(root) or {}, locks.this_run(tick, session_id)
+    if run.whose(record) == locks.OWN and record.get("opened_at"):
+        line["tick_opened_at"] = record["opened_at"]
+    verdict = tick_state.live_verdict(root, run)
+    if verdict is None:
+        verdict = seal_steps(tick, session_id)
+        tick_state.keep_verdict(verdict, root, run)
+    line["steps_complete"] = verdict["complete"]
+    line["steps_missing"] = verdict["missing"]
+    line["steps_degraded"] = verdict["degraded"]
+    if verdict["reason"]:
+        line["steps_note"] = verdict["reason"]
+    return verdict
+
+
+def already_recorded(out_path: Path, line: dict) -> bool:
+    """One run, one line. The tick's opening time tells runs apart, because a close
+    made by the guard has no session id; without a tick the session has to."""
+    key = "tick_opened_at" if line.get("tick_opened_at") else "session_id"
+    return bool(line.get(key)) and any(
+        isinstance(seen, dict) and seen.get("tick") == line["tick"]
+        and seen.get(key) == line[key] and "steps_complete" in seen
+        for seen in _iter_json_lines(out_path))
+
+
+def ask_about(verdict: dict, session_id: str) -> None:
+    """The standing question, for the routines whose gate never raised it. A dry run
+    writes nothing, a question about itself included."""
+    if not verdict["ask"]:
+        return
+    import run_steps  # noqa: PLC0415
+    for routine in verdict["ask"]:
+        if run_steps.is_dry_run(routine, session_id):
+            continue
+        mine = [name.split("/", 1)[1] for name in verdict["missing"]
+                if name.startswith(routine + "/")]
+        run_steps.raise_question(routine, mine, verdict["reason"])
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     # Optional with a visible default, not required: a required positional
@@ -401,11 +482,21 @@ def main(argv=None) -> int:
         out_path = Path(args.out)
     else:
         base = Path(args.base) if args.base else Path(__file__).resolve().parents[2]
-        base_name = "zettelkasten"
-        for candidate in sorted(base.glob("*/_system/scripts/roles_run.py")):
-            base_name = candidate.parents[2].name
-            break
-        out_path = base / base_name / "_system" / "state" / "tick-telemetry.jsonl"
+        out_path = base / base_dir_name(base) / "_system" / "state" / "tick-telemetry.jsonl"
+
+    # Only a real close judges the run: a line sent elsewhere is a measurement.
+    if not args.out and not args.base:
+        try:
+            verdict = judge_steps(base, args.tick, session_id.strip(), line)
+            if already_recorded(out_path, line):
+                emit_lines([f"record-telemetry: this run already has its line in {out_path}"])
+                return 0
+            ask_about(verdict, session_id.strip())
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 — never the delivery
+            line.setdefault("steps_complete", False)
+            line.setdefault("steps_missing", [])
+            line.setdefault("steps_degraded", [])
+            line.setdefault("steps_note", f"closing check broke ({type(exc).__name__}: {exc})")
 
     written = append_line(out_path, line)
     emit_lines(
@@ -419,6 +510,9 @@ def main(argv=None) -> int:
             )
         ]
     )
+    if line.get("steps_complete") is False:
+        named = ", ".join(line["steps_missing"]) or "unverified — " + line.get("steps_note", "")
+        emit_lines([f"record-telemetry: INCOMPLETE — missing: {named}; final status: partial"])
     # Always 0. A scheduler prompt trips failure-handling on any non-zero exit
     # from a helper, and losing a tick's real work because its odometer failed
     # would invert the priorities this script exists to serve.

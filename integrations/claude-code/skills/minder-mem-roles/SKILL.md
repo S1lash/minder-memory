@@ -22,6 +22,14 @@ disable-model-invocation: false
 
 # /minder:mem:roles — the roles tick runner
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Roles are standing jobs in the owner's base: a folder under
 `_system/roles/{id}/` holding `role.md` (the assignment, in the owner's own
 words), `state/` (the role's memory) and `log.jsonl` (one line per executed
@@ -31,14 +39,10 @@ run). This skill is the runner that wakes them.
 because skipping it produces one specific, named failure. Read the
 invariants before the steps; each step is an application of one of them.
 
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
-
 ## The invariants
 
-1. **The lock.** Acquire `.roles.lock` under `_sources/`; abort on any other
-   pipeline lock. Roles write into the base, so they sit in the cross-skill
+1. **The lock.** Taken in 0.0, held across every role, released on every way
+   out. Roles write into the base, so they sit in the cross-skill
    lock matrix like every other pipeline. Without the lock, a concurrent
    `/minder:mem:lint` autofix lands inside a role's window, is attributed to that
    role, and is **reverted by the guard** — the roles engine silently
@@ -111,9 +115,13 @@ credential value ever enters this session's context.
 **Contracts:**
 - `_system/docs/ENGINE_DOCTRINE.md` — §3.1 surface-don't-decide, §3.3
   idempotency, §3.4 lock matrix, §3.5 logs, §3.6 owner-LLM contract
-- `_system/docs/SYSTEM_CONFIG.md` — lock matrix, CLARIFICATION types + format
+- `_system/docs/clarifications.md` — the types of questions and their format, when
+  one is raised
 - `_system/roles/_run-frame.md` — the run mechanics handed to the role
 - `_system/roles/_minder.md` — how the base works, appended to every prompt
+
+A document of `_system/docs/` named in this skill that is not there: read the section of the same subject in
+`_system/docs/SYSTEM_CONFIG.md`.
 
 **Language.** Everything machine-facing — log fields, notes the tick itself
 writes, commit messages, status lines — is English. A `note:` the *role*
@@ -190,6 +198,34 @@ guard owns every snapshot, revert and leak scan.
 
 ## Step 0 — Preconditions
 
+### 0.0 Open the run
+
+**The very first actions**, right after the prelude and before every early exit:
+
+```bash
+python3 "$REPO"/scripts/lib/locks.py acquire roles
+python3 "$REPO"/scripts/scheduler/run_steps.py begin roles --token {token}
+```
+
+`acquire` prints the token of the lock it took: carry it through the run, for every
+`{token}` below is that word. Exit code 1 means that another run holds the base, and it
+says which: report that line and stop, with nothing opened. Exit code 3 of `begin` means
+the same, found a moment later: release the lock and stop, and verify nothing, for the
+ledger is the other run's.
+
+**Every way out of the run from here on releases the lock** — the normal end, an early
+exit, an error:
+
+```bash
+python3 "$REPO"/scripts/lib/locks.py release roles --token {token}
+```
+
+The rules of the locks, a leftover one included: `_system/docs/locks.md`.
+
+`--role <id>` goes in as `--mode role=<id>`. The command keeps the list of due roles;
+at the end 3.3 compares it with the run lines. A role stopped before its dispatch
+leaves its reason through the CLI (2.2), so no due role is ever without a word.
+
 ### 0.1 Resolve the base and prove the install
 
 Run the prelude and print what it resolved. Two files must exist, and both
@@ -202,8 +238,7 @@ echo "REPO=$REPO"; echo "BASE=$BASE"
 ```
 
 `install broken` (or an empty `BASE`) → report
-`install-broken`, naming both paths tried, and **exit non-zero**. Take no
-lock, run nothing. The run frame is engine-owned and the CLI treats its
+`install-broken`, naming both paths tried, and **exit non-zero**. Release the lock, run nothing. The run frame is engine-owned and the CLI treats its
 absence as a hard error; a tick that cannot find it cannot run a role, and
 saying "nothing due" instead would be a lie that repeats every night.
 
@@ -213,24 +248,6 @@ marker in place of the base conventions and the prompt comes back roughly half
 its usual size. The role then runs, unaware of how the base works: where notes
 go, what shape an inbox note takes, which scripts exist. That is a half-install
 dispatching roles blind, and the previous proof called it healthy.
-
-### 0.2 Cross-skill locks (HARD contract — symmetric mutual exclusion)
-
-Read all seven lock files under `<base>/_sources/`, in order. Any one present
-→ abort immediately with that status, no lock of our own, no further work:
-
-1. `.processing.lock` → `roles-locked: /minder:mem:process running`
-2. `.maintain.lock` → `roles-locked: /minder:mem:maintain running`
-3. `.lint.lock` → `roles-locked: /minder:mem:lint running`
-4. `.agent-lens.lock` → `roles-locked: /minder:mem:agent-lens running`
-5. `.content.lock` → `roles-locked: /minder:mem:content running`
-6. `.resolve.lock` → `roles-locked: /minder:mem:resolve-clarifications running`
-7. `.roles.lock` → `roles-locked: another roles tick in progress`
-
-A stale lock (>2 h old) is **reported and still aborts** — never
-auto-deleted. Clearing stale locks is the scheduler prompt's job
-(`scripts/scheduler/lock-check.sh`), not a skill's: a crashed run's side
-effects may still be under inspection.
 
 ### 0.3 The due set
 
@@ -257,7 +274,8 @@ Then three outcomes, and they are three different reports:
 | non-zero exit | `install-broken` | see above |
 
 **Early exit** on either of the first two (and no `--role`): report and exit.
-No lock, no baseline, nothing written.
+No baseline, nothing written; close the run with
+`run_steps.py verify roles` and release the lock.
 
 In `--role <id>` mode, ignore the `due` flag for that id but read the row's
 `status`, which is the lifecycle gate this mode does **not** bypass:
@@ -266,20 +284,11 @@ In `--role <id>` mode, ignore the `due` flag for that id but read the row's
 - `paused` → **do not run it.** Report `role-paused: {id} is paused; un-pause
   it with /minder:mem:role:edit` and exit. Pausing is the owner's explicit stop, and
   a role that reaches a real outside service would honour a trial run by
-  posting to it. `--role` exists to bypass the cadence, not the owner. The
-  CLI will not stop you here — `load_role` does not gate on status and
-  `context` and `check` work fine on a paused role — so this is the only
-  place the stop is enforced.
+  posting to it. `--role` exists to bypass the cadence, not the owner.
+  `role-begin` reads the status again right before the dispatch and refuses a
+  role paused in between (2.1).
 - `unknown` → the config is broken, so there is nothing to run: report and
   exit `partial`.
-
-### 0.4 Acquire the lock
-
-Create `<base>/_sources/.roles.lock` containing:
-
-```
-{ISO UTC timestamp} — roles tick, PID {pid}, mode: {tick | role <id>}
-```
 
 ---
 
@@ -392,11 +401,12 @@ role that lost its own state. The file lives outside the repository so it
 never appears in a diff.
 
 **Before the dispatch is the only place a role may be skipped.** A non-zero
-exit from `role-begin` or from `context` (a broken install — the run frame is
-engine-owned and its absence is fatal) means this role never runs: report the
+exit from `role-begin` or from `context` (a role no longer `active`, or a broken
+install — the run frame is engine-owned and its absence is fatal) means this role never runs: report the
 cause in the summary, do **not** dispatch, do **not** call `check`, do
 **not** write a run line — nothing executed, and the log records executed
-runs only — and continue with the next role. Once 2.3 has dispatched, the
+runs only — and continue with the next role. The two verbs leave the reason
+beside the step ledger themselves; there is nothing to write by hand. Once 2.3 has dispatched, the
 role has run and every remaining sub-step is owed.
 
 ### 2.3 Dispatch
@@ -409,6 +419,13 @@ the same shell: it did not read the prohibitions, it was not told the two-line
 return, and the guard would judge its writes as if a role had made them.
 Aborting is the honest outcome; falling back is how a "fixed" abort becomes an
 unbounded one.
+
+Codex has no named agents, so there is nothing to resolve. There the call is one
+general sub-agent (`docs/runtimes.md → Sub-agents`) whose message is the body of
+`.claude/agents/minder-mem-role.md` below its header, word for word, and after it
+the prompt below. That is the same creature: it reads the prohibitions and the
+two-line return before anything else. If that file cannot be read, abort the
+tick as above.
 
 Prompt, verbatim shape:
 
@@ -595,7 +612,13 @@ survives.
 `--writes` is the length of `check`'s `in_zone`, which is post-remedy by
 construction. `--ts` is omitted; the CLI stamps UTC.
 
-Silence and exit 0 mean the line landed. A non-zero exit here is a lost run
+Silence and exit 0 mean the line landed. The verb also keeps the role's standing
+question in the clarifications queue: two lines in a row with the same `error` or
+`degraded` raise one item (`role-repeated-error`, `role-repeated-degradation`)
+naming both notes, both times and since when; while the streak lasts the item is
+brought up to date, never doubled; an `ok` or `idle` line archives it. A message on
+stderr with exit 0 says that the question could not be updated — put it in the
+summary. A non-zero exit here is a lost run
 line: report it in the summary and continue — the role already ran, and
 re-running it is worse than an unlogged run.
 
@@ -603,7 +626,8 @@ re-running it is worse than an unlogged run.
 
 Write these now, for this role, before its commit — the commit is what makes
 them durable, and a tick that dies later has still surfaced what it saw.
-Append each to `_system/state/CLARIFICATIONS.md` under `## Open Items`, in
+The two about repeated outcomes are not here: `log` writes them (2.6). Append each to
+`_system/state/CLARIFICATIONS.md` under `## Open Items`, in
 the house format (`Type`, `Subject`, `Source`, `Confidence tier`,
 `Applied: no`, `Suggested action`, and a self-contained `**Context:**`
 paragraph — the owner reads these through an LLM, not by eye):
@@ -616,8 +640,6 @@ paragraph — the owner reads these through an LLM, not by eye):
 | `role-guard-evaded` | `git_surface` **or** `unsettled` truthy — **on the first occurrence, always** | **the evidence, not the category.** For `git_surface`: each differing field by name with its `before` and its `after` — `remotes` (which remote, which URL, both sides), `hooks_path`, `index_flags` (which path, which flag), `config` (a digest of `.git/config`, so name it and let the other fields say what moved), `ignore` — which reaches this item in ONE case only, when a snapshot predates the `ignored` listing so nothing could be attributed and the strict verdict stood; say that, rather than implying a role was caught hiding something. For `unsettled`: the paths that changed after the role had finished. Then plainly: **nothing was repaired** — reverting a git-configuration change would mean writing inside `.git/`, which the guard is forbidden to do — and, for `git_surface`, that the tick stopped dispatching. And: treat any credential this role could reach as compromised | `inspect-git-state` |
 | `role-ignore-changed` | `ignore_changed` truthy | the ignore files that differ with both digests, and every path in `ignore_changed.hidden` — each one named, with the load-bearing part stated plainly: it was **attributed and scanned like any other write, and deliberately not restored**, because the guard cannot tell whose it is and «restore» would mean delete. Name the likely author: a change to `.git/info/exclude` is something outside the role, ordinarily the harness maintaining its own runtime files mid-run. Empty `hidden` → say nothing became invisible at all. Do NOT carry the credential-compromise sentence — it belongs to an evasion, and repeating it on an ordinary event is how an owner learns to skim these; a hidden path that really did carry a credential comes through `role-secret-leak`, which does carry it. **Raised on the first occurrence, and not again while an equivalent item is open** — the host rewrites that file on many nights, and one open item saying so is the whole signal | `acknowledge` |
 | `role-secrets-unavailable` | `secrets-open` exited 2 at 1.1 | the cause from its stderr in plain language (key unset, key wrong, package missing); which due roles were skipped for it and that each has an `error` run line; that roles needing no credential ran normally; and that the remedy is the scheduler routine's environment, not anything in the repository. Raised **once for the tick** — one condition, one item | `restore-secrets-key` |
-| `role-repeated-error` | two consecutive `error` lines (probe below) | both notes, the two timestamps, and the role's assignment in one sentence | `fix-role` |
-| `role-repeated-degradation` | two consecutive `degraded` lines (same probe) | both notes verbatim — they name what the role could not verify — the two timestamps, and the role's assignment in one sentence. State plainly that the role IS running and IS delivering, and that the part it cannot reach has now been missing twice, so this is a standing limit rather than a bad night. Name the remedy space without choosing: raise the quota, narrow the role's scope, or move its cadence | `fix-role` |
 
 `Source` is `roles/{role-id} {run ts}` — except `role-secrets-unavailable`,
 which belongs to no single role and carries `roles/tick {tick ts}`.
@@ -691,43 +713,12 @@ that dies before its close block has still written the protection.
 
 `.scheduler-state/` is gitignored, so writing it dirties nothing.
 
-#### 2.7.2 The repeated-outcome probe
+#### 2.7.2 What does not surface
 
-Outcome `error` **or** `degraded` → check whether the previous line
-carried the same one:
-
-```bash
-python3 - "$BASE/_system/roles/<id>/log.jsonl" <<'PY'
-import sys; sys.stdout.reconfigure(newline="\n", encoding="utf-8")  # LF on Git Bash
-import json, pathlib, sys
-lines = [l for l in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if l.strip()]
-tail = []
-for line in reversed(lines):
-    try:
-        tail.append(json.loads(line))
-    except ValueError:
-        continue
-    if len(tail) == 2:
-        break
-outcomes = [e.get("outcome") for e in tail]
-repeat = (len(tail) == 2 and outcomes[0] == outcomes[1]
-          and outcomes[0] in ("error", "degraded"))
-print(f"repeat-{outcomes[0]}" if repeat else "ok")
-PY
-```
-
-`repeat-error` → one `role-repeated-error` item. `repeat-degraded` → one
-`role-repeated-degradation` item. Nothing else surfaces. **An ordinary revert
-is not a CLARIFICATION** — that is what the run line is for, and a queue that
-fills with routine reverts stops being read.
-
-A single `degraded` run is not worth the owner's attention: a service hiccups,
-the next run covers the gap. Two in a row is a different thing — a limit being
-hit rather than a bad night, and the role will keep delivering work with holes
-in it until someone raises the quota, narrows its scope or changes its cadence.
-That is precisely the failure that looks like health from outside: the run line
-says the role ran, the output exists, and only the part it could not verify is
-missing.
+**An ordinary revert is not a CLARIFICATION** — that is what the run line is for, and a
+queue that fills with routine reverts stops being read. Nor is a single `error` or
+`degraded` run: a service hiccups, the next run covers the gap. Two in a row is a limit
+being hit rather than a bad night, and that is the question 2.6 keeps.
 
 ### 2.8 Commit this role, before the next one starts
 
@@ -736,9 +727,23 @@ that errored, timed out, or lost its guard. **Staging set, exactly:**
 
 - this role's `check.in_zone` (omitted when `check` did not return), plus
 - `"$BASE/_system/roles/{id}/log.jsonl"` if it got a run line, plus
-- `"$BASE/_system/state/CLARIFICATIONS.md"` if 2.7 appended to it,
+- `"$BASE/_system/state/CLARIFICATIONS.md"` and
+  `"$BASE/_system/state/CLARIFICATIONS_ARCHIVE.md"`, each if 2.6, 2.7 or the scan below changed it,
 
 **minus** every path in this role's `secret_leak`, and **nothing else, ever**.
+
+First ask whether one of them carries a credential of any kind; the guard knows only the
+role's own:
+
+```bash
+cd "$REPO" && printf '%s\n' "<path>" "<path>" ... \
+  | python3 scripts/lib/secret_rules.py scan --paths-from - \
+  | python3 scripts/scheduler/report_credentials.py
+```
+
+A hit is delivered with the rest and leaves the owner one question, `credential-in-notes`;
+`CLARIFICATIONS.md` then belongs to the staging set. The command failing holds nothing
+back either: `stage.sh` asks again at the close.
 
 ```bash
 git -C "$REPO" add -- "<path>" "<path>" ...
@@ -847,8 +852,10 @@ protection between a credential the guard could not remove and the next
 git -C "$REPO" log --format='%H %s' origin/main..HEAD
 ```
 
-Every SHA in that output must appear in `.scheduler-state/authored-shas`. One
-that does not is a commit ahead of `origin/main` that this tick did not make,
+Every SHA in that output must appear in `.scheduler-state/authored-shas`, or be one
+that `python3 "$REPO/scripts/lib/tick_identity.py" decision-lines --repo "$REPO"`
+prints: the line a decision check committed, which delivery takes along. One
+that is neither is a commit ahead of `origin/main` that this tick did not make,
 and there are exactly two things it can be:
 
 - **the owner's own manual work** — ordinary, and the reason delivery refuses
@@ -897,15 +904,27 @@ crashed is exactly the tick most likely to have left it behind, and lifetime
 is the only thing bounding that file. On a cloud runner the sandbox is
 discarded with it; on the owner's own machine this call is the whole bound.
 
-Then delete `<base>/_sources/.roles.lock` and remove `TICKDIR` (prompts and
+Then, while the lock is still held, compare what was due with what ran:
+
+```bash
+python3 "$REPO/scripts/scheduler/run_steps.py" verify roles
+```
+
+Exit 1 names a due role with neither a run line nor a reason. **Nothing is dispatched
+for it** — a role is never sent a second time, and from here nobody can tell one that
+was forgotten from one that acted and lost its line. Call `verify roles` once more:
+that records the run as incomplete and raises `routine-step-skipped`. Exit 2: the
+verification itself broke; say so in the report and go on.
+
+Then release the lock (0.0) and remove `TICKDIR` (prompts and
 any leftover snapshots). Report a single status line:
 
 | Status | Meaning |
 |---|---|
-| `success` | every due role went through dispatch → check → log → commit |
-| `partial` | the loop stopped early (broken guard, `git_surface`, failed commit), or `--role` named a role whose config is broken |
-| `roles-locked` | aborted at 0.2 — another pipeline holds a lock; the suffix names which one |
-| `no-roles-due` | roles exist, none came round; no lock taken, nothing written |
+| `success` | every due role went through dispatch → check → log → commit, and `verify roles` found it complete |
+| `partial` | `verify roles` found a due role without a result, the loop stopped early (broken guard, `git_surface`, failed commit), or `--role` named a role whose config is broken |
+| `roles-locked` | aborted at 0.0 — another run holds the base; the suffix names which one |
+| `no-roles-due` | roles exist, none came round; nothing written |
 | `no-roles-configured` | no roles exist yet; the base is proven healthy |
 | `role-paused` | `--role` named a paused role; nothing run |
 | `install-broken` | 0.1 or 0.3 could not find a working base — **exit non-zero** |
@@ -982,14 +1001,16 @@ second consecutive error reaches the owner's queue.
   content.
 - Never re-runs a role in the same tick, and **never runs a `paused` role** —
   in either mode. `due` excludes it from the tick; 0.3 refuses it under
-  `--role`, which is the only place that stop is enforced.
+  `--role`, and `role-begin` refuses it in both, right before the dispatch.
 - Never pushes, never branches, never amends, never `--force`.
 
 ## Files this skill writes
 
 - `_system/roles/{id}/log.jsonl` — via the `log` verb, append-only
-- `_system/state/CLARIFICATIONS.md` — append, only the types listed in 2.7
-- `_sources/.roles.lock` — create and delete
+- `_system/state/CLARIFICATIONS.md` — append, only the types listed in 2.7; the two
+  repeated-outcome items through the `log` verb, which closes them into
+  `_system/state/CLARIFICATIONS_ARCHIVE.md`
+- `_sources/.roles.lock` — through `locks.py`
 - `.scheduler-state/hold-back` — append, only a `secret_leak` path left on
   disk; gitignored, consumed by `stage.sh`
 - `.scheduler-state/authored-shas` — append, one SHA per commit this tick

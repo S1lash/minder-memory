@@ -5,7 +5,7 @@ clarification — a message to the owner — and a message that is wrong, missin
 or repeated nightly is indistinguishable from one that is right until somebody
 reads the queue. Worse, `heal` migrations that succeed are recorded `applied`
 and never run again, so a run that raised nothing on a damaged clone would
-close the case silently, on every friend's machine at once.
+close the case silently, on every user's machine at once.
 
 Safety contract: every repository lives in a `TemporaryDirectory`, there is no
 network, and the migration is asserted never to rewrite the damaged file.
@@ -72,8 +72,10 @@ class Migration033Tests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "repo"
         (self.root / "scripts" / "migrations").mkdir(parents=True)
-        shutil.copytree(_SCRIPTS / "lib", self.root / "scripts" / "lib")
-        shutil.copy(_SCRIPTS / "check_update.py", self.root / "scripts" / "check_update.py")
+        for folder in ("lib", "install"):
+            shutil.copytree(_SCRIPTS / folder, self.root / "scripts" / folder)
+        for name in ("check_update.py", "retire_paths.py"):
+            shutil.copy(_SCRIPTS / name, self.root / "scripts" / name)
         for name in (MIGRATION, HELPER):
             src = _MIGRATIONS / name
             if not src.is_file():

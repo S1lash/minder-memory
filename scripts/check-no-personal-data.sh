@@ -5,4 +5,4 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "$SCRIPT_DIR/check_no_personal_data.py" "$@"
+exec bash "$SCRIPT_DIR/lib/interpreter.sh" "$SCRIPT_DIR/check_no_personal_data.py" "$@"

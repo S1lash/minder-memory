@@ -14,7 +14,7 @@ owner-owned; the script never touches them.
 > `audience_tags:`). Three independent axes; do not conflate.
 
 <!-- AUTO-GENERATED: tag-registry — DO NOT EDIT BETWEEN MARKERS (maintained by render_tags.py) -->
-<!-- Source: `tags:` frontmatter across the knowledge layer (everything except `_records/`, `_sources/`, `_system/`, `0_constitution/`, `6_posts/`). Scope spec: the Notes section below. -->
+<!-- Source: `tags:` frontmatter across the knowledge layer (everything except `_records/`, `_sources/`, `_system/`, `0_constitution/`, `6_posts/`); the scope is render_tags.py's EXCLUDED_ROOTS. -->
 
 **Total unique tags:** 0
 **Total uses:** 0

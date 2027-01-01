@@ -33,6 +33,13 @@ and a date, an entry for a migration that is not on disk is a finding, and an
 entry for a migration that IS covered is a stale finding — so the list can only
 shrink.
 
+Exit codes (the result protocol every gate speaks): `0` clean; `1` a finding,
+each listed; `2` could not run, the reason on stderr — the migrations or tests
+directory is missing, a test module does not parse (a module the gate cannot
+read may be the one that covers a migration, so skipping it would report a
+covered migration as uncovered, or worse, an uncovered one as clean), or the
+tree is a released clone (coverage is a property of the authoring repository).
+
 Usage:
   scripts/check_migration_coverage.py            # exit 1 on any finding
   scripts/check_migration_coverage.py --report   # list findings, always exit 0
@@ -49,6 +56,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from lib.manifest import is_authoring_tree, read_section_lite  # noqa: E402
 from lib.portable import configure_std_streams  # noqa: E402
 
 MIGRATIONS_REL = "scripts/migrations"
@@ -69,6 +77,12 @@ _SUBPROCESS_CALLS = frozenset({"run", "Popen", "call", "check_call", "check_outp
 WATERMARK = 29
 
 _MIGRATION_RE = re.compile(r"^(\d{3})-[a-z0-9-]+\.sh$")
+
+MANIFEST = ".engine-manifest.yml"
+
+
+class CannotRun(Exception):
+    """The gate cannot look — exit 2 with the reason, never a finding and never clean."""
 
 
 def _migrations(root: Path) -> list[str]:
@@ -178,8 +192,9 @@ def covered(root: Path) -> dict[str, str]:
     for path in sorted(tests_dir.glob("test_*.py")):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        except (OSError, SyntaxError):
-            continue
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+            raise CannotRun(f"{path.relative_to(root).as_posix()} cannot be parsed ({exc}); "
+                            "it may be the suite that covers a migration") from exc
         executing = _executing_runners(tree)
         if not executing:
             continue
@@ -295,6 +310,25 @@ def findings(root: Path) -> list[str]:
     return out
 
 
+def preflight(root: Path) -> None:
+    """Refuse, with the reason, every state in which the gate cannot look.
+
+    The tree kind is told by the dependency-free manifest reader, so a missing
+    PyYAML or a manifest PyYAML refuses does not stop the gate from knowing
+    whether it stands in the authoring repository.
+    """
+    manifest_path = root / MANIFEST
+    if not manifest_path.is_file():
+        raise CannotRun(f"no {MANIFEST} at {root} — cannot tell the tree kind")
+    sections = {name: read_section_lite(manifest_path, name) for name in ("template", "seed_skill")}
+    if not is_authoring_tree(root, sections):
+        raise CannotRun("released clone — migration coverage is a property of the repository "
+                        "the engine is authored in; run it there")
+    for rel in (MIGRATIONS_REL, TESTS_REL):
+        if not (root / rel).is_dir():
+            raise CannotRun(f"{rel}/ is missing — nothing to compare")
+
+
 def main() -> int:
     # An exemption reason or a migration name can carry non-ASCII text, and a
     # Windows console encodes stdout through the platform code page unless it
@@ -306,9 +340,14 @@ def main() -> int:
     args = ap.parse_args()
 
     root = Path(args.root) if args.root else Path(__file__).resolve().parents[1]
-    found = findings(root)
+    try:
+        preflight(root)
+        found = findings(root)
+        have = len(covered(root))
+    except CannotRun as exc:
+        print(f"migration coverage: cannot run — {exc}", file=sys.stderr)
+        return 2
     total = len(_migrations(root))
-    have = len(covered(root))
     if not found:
         print(f"migration coverage: {have}/{total} covered by a suite, rest exempted — clean")
         return 0
@@ -319,7 +358,7 @@ def main() -> int:
         print(f"  {f}")
     print("")
     print("A migration that no test executes can succeed at the wrong thing, be marked")
-    print("`applied`, and never run again — on this clone or on a friend's.")
+    print("`applied`, and never run again — on this clone or on a user's.")
     return 0 if args.report else 1
 
 

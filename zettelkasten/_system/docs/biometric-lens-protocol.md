@@ -45,6 +45,16 @@ isolated. A lens reads across **both** device namespaces present under
 two devices' raw metrics into one baseline (the pipeline already keeps
 them separate by design).
 
+### Which day a number belongs to
+
+The date of a record is the day the source gave the number. For Oura that date
+has two meanings at the source: daily scores are filed under the day itself, a
+night of sleep under the evening it began. A night that ended on the morning of
+day X therefore stands in the raw file of the day before. The collector puts it
+back under X, so in a record `sleep_*` of day X is the night before that morning.
+A night missing from X and present the day before is a fact about the
+collector and not about the owner's sleep; say so instead of reading it as one.
+
 ### Allowed
 
 - **Tier II pre-computed correlations** — `_system/state/biometric/{source}/correlations-{week}.json`.

@@ -52,12 +52,10 @@ ignore that subdirectory.
 
 ## 3. Ordering
 
-Per ARCHITECTURE.md §8.11.2 (one specific downstream consumer's
-ordering spec, in the minder-project repo) — *the canonical sort
-key is the filename's timestamp prefix.* Consumers MUST NOT
-rely on filesystem `ctime` / `mtime`: those change on copy, move,
-`git restore`, clone-into-fresh-tree, or any rsync. Filename time
-survives all of them.
+*The canonical sort key is the filename's timestamp prefix.*
+Consumers MUST NOT rely on filesystem `ctime` / `mtime`: those change on
+copy, move, `git restore`, clone-into-fresh-tree, or any rsync. Filename
+time survives all of them.
 
 Within the same `{ts}`, the cross-skill lock matrix
 (Minder Memory doctrine §3.4) defines order:
@@ -159,8 +157,7 @@ batches directory off the local box. There is no separate
 batches-only backup mechanism, by design — the engine's git repo is the
 unit of backup.
 
-Per ARCHITECTURE.md §8.12.5 (one specific consumer's restore plan,
-in the minder-project repo), this directory doubles as a disaster-
+This directory doubles as a disaster-
 recovery source for downstream state: with the consumer's databases
 lost but Minder Memory intact, re-processing every `*.json` here re-derives
 the typed-object state. This is a major-incident fallback, not
@@ -178,9 +175,8 @@ mirroring or an off-site git remote is the owner's responsibility.
   and [`v2.json`](../../docs/manifest-schema/v2.json)
 - **Validator:** `/minder:mem:lint` Scan H, backed by
   [`_system/scripts/lint_manifest_schema.py`](../../scripts/lint_manifest_schema.py)
-- **Per-skill manifest semantics:** ARCHITECTURE.md §8.11 in the
-  minder-project repo (one specific downstream consumer's view of
-  what each skill emits — the contract here is consumer-agnostic)
+- **Per-skill manifest semantics:**
+  `manifest-schema/README.md → Per-skill emission semantics`
 - **Engine doctrine on append-only / idempotency / lock matrix:**
   [`_system/docs/ENGINE_DOCTRINE.md`](../../docs/ENGINE_DOCTRINE.md)
   §3.3, §3.4, §3.8

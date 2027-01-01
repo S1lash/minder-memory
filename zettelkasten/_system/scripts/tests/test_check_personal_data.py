@@ -2,7 +2,7 @@
 
 Proves `build_dynamic_blacklist` derives real, catchable patterns from a
 temp instance's own registries (PEOPLE.md / PROJECTS.md / SOUL.md /
-0_constitution), while the guard chain (`_finalize_pattern` and friends)
+0_constitution), while the guard chain (`_finalize_pattern` and the guards around it)
 keeps synthetic placeholders, public product names, unfilled `{...}`
 templates, and generic single words from ever becoming patterns.
 
@@ -14,7 +14,10 @@ together.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,6 +40,60 @@ def _scan(root: Path, engine_relpath: str) -> list[tuple[int, str, str]]:
     patterns = M.build_dynamic_blacklist(root)
     compiled = [re.compile(p) for p in patterns]
     return M.scan_file(root / engine_relpath, compiled)
+
+
+# The shipped surface of every end-to-end tree below: one ordinary engine
+# directory, the constitution protocol spec, the onboarding starter pack and the
+# pipeline test tree — the three paths whose sanctioned status is under test.
+_GATE_MANIFEST = (
+    "engine:\n"
+    "  - shipped/\n"
+    "  - zettelkasten/0_constitution/CONSTITUTION.md\n"
+    "  - zettelkasten/5_meta/starter-pack/\n"
+    "  - zettelkasten/_system/scripts/tests/\n"
+)
+
+
+def _run_gate(root: Path) -> tuple[int, dict[str, list[int]], str]:
+    """Run the real gate, `main()` and all, over the temp tree at `root`.
+
+    The gate resolves its repository from its own location, so the scripts
+    are copied into `root/scripts/` and run from there in a subprocess. Every
+    test that asks "is this file red" asks the production entry point, never a
+    re-implementation of its per-file pattern selection or of its matcher.
+
+    Returns `(exit_code, {relpath: [line, ...]}, stderr)` from `--quiet` output
+    (`<rel>:<line>\\t<pattern>\\t<text>`, one row per hit).
+    """
+    scripts = root / "scripts"
+    if not scripts.exists():
+        scripts.mkdir(parents=True)
+        for script in (_REPO / "scripts").glob("*.py"):
+            shutil.copy2(script, scripts / script.name)
+        shutil.copytree(_REPO / "scripts" / "lib", scripts / "lib",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        # Registry rows are read through the pipeline's own reader.
+        pipeline = root / "zettelkasten" / "_system" / "scripts"
+        pipeline.mkdir(parents=True, exist_ok=True)
+        for module in (_REPO / "zettelkasten" / "_system" / "scripts").glob("*.py"):
+            shutil.copy2(module, pipeline / module.name)
+    if not (root / ".engine-manifest.yml").exists():
+        _write(root / ".engine-manifest.yml", _GATE_MANIFEST)
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("MINDER_MEMORY_BASE", "PYTHONPATH")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(
+        [sys.executable, str(scripts / "check_no_personal_data.py"), "--quiet"],
+        cwd=str(root), capture_output=True, encoding="utf-8", errors="replace",
+        timeout=300, env=env,
+    )
+    hits: dict[str, list[int]] = {}
+    for row in proc.stdout.splitlines():
+        location = row.split("\t", 1)[0]
+        rel, _, line = location.rpartition(":")
+        if rel and line.isdigit():
+            hits.setdefault(rel, []).append(int(line))
+    return proc.returncode, hits, proc.stderr
 
 
 def _scan_like_main(root: Path, engine_relpath: str) -> list[tuple[int, str, str]]:
@@ -318,12 +375,18 @@ class TestConstitutionDerivation(unittest.TestCase):
 
 class TestSanctionedPrincipleHomes(unittest.TestCase):
     """`SANCTIONED_PRINCIPLE_HOMES` exempts only the constitution-derived
-    slice of the dynamic blacklist, only for files under those three paths —
-    every other pattern class (here: a PEOPLE.md row) still applies inside a
-    sanctioned home, and the constitution-derived patterns still apply to
-    every file NOT under one of those paths."""
+    slice of the dynamic blacklist, only for the onboarding starter pack and
+    the pipeline test tree. The starter pack ships example axioms on purpose;
+    the test tree needs a realistic verbatim statement to exercise the
+    derivation. The constitution protocol spec is not a sanctioned home: its
+    worked example is written, not quoted, so an owner principle quoted there
+    is a leak like anywhere else. Every other pattern class (here: a PEOPLE.md
+    row) still applies inside a sanctioned home.
+
+    Each test runs the real gate over a temp tree (`_run_gate`)."""
 
     AXIOM_MD = TestConstitutionDerivation.AXIOM_MD
+    TITLE = "Measure twice, ship once — small batches beat big rewrites"
 
     def _root_with_axiom_and_person(self, t: str) -> Path:
         root = Path(t)
@@ -335,70 +398,59 @@ class TestSanctionedPrincipleHomes(unittest.TestCase):
             "|---|---|---|---|---|---|---|\n"
             "| zzz-testperson | Тестова Персонова | Dev | acme | [[zzz-testperson]] | 3 | 2026-01-01 |\n",
         )
+        _write(root / "shipped/README.md", "# Shipped\n\nNothing personal here.\n")
         return root
 
     def test_verbatim_axiom_not_flagged_in_starter_pack(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             root = self._root_with_axiom_and_person(t)
             relpath = "zettelkasten/5_meta/starter-pack/axioms/measure-twice.md"
-            _write(
-                root / relpath,
-                "Measure twice, ship once — small batches beat big rewrites\n",
-            )
-            hits = _scan_like_main(root, relpath)
-            self.assertEqual(hits, [], hits)
+            _write(root / relpath, f"{self.TITLE}\n")
+            code, hits, err = _run_gate(root)
+            self.assertEqual((code, hits), (0, {}), err)
 
-    def test_verbatim_axiom_not_flagged_in_constitution_spec(self) -> None:
+    def test_verbatim_axiom_flagged_in_constitution_spec(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             root = self._root_with_axiom_and_person(t)
             relpath = "zettelkasten/0_constitution/CONSTITUTION.md"
-            _write(
-                root / relpath,
-                "Worked example:\ntitle: Measure twice, ship once — small batches beat big rewrites\n",
-            )
-            hits = _scan_like_main(root, relpath)
-            self.assertEqual(hits, [], hits)
+            _write(root / relpath, f"Worked example:\ntitle: {self.TITLE}\n")
+            code, hits, err = _run_gate(root)
+            self.assertEqual(code, 1, err)
+            self.assertEqual(hits, {relpath: [2]})
 
     def test_verbatim_axiom_not_flagged_in_pipeline_test_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             root = self._root_with_axiom_and_person(t)
             relpath = "zettelkasten/_system/scripts/tests/_fixture.py"
-            _write(
-                root / relpath,
-                '# Measure twice, ship once — small batches beat big rewrites\n',
-            )
-            hits = _scan_like_main(root, relpath)
-            self.assertEqual(hits, [], hits)
+            _write(root / relpath, f"# {self.TITLE}\n")
+            code, hits, err = _run_gate(root)
+            self.assertEqual((code, hits), (0, {}), err)
 
     def test_same_verbatim_axiom_still_flagged_outside_sanctioned_home(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             root = self._root_with_axiom_and_person(t)
-            relpath = "integrations/claude-code/skills/example-skill/SKILL.md"
-            _write(
-                root / relpath,
-                "Measure twice, ship once — small batches beat big rewrites\n",
-            )
-            hits = _scan_like_main(root, relpath)
-            self.assertEqual(len(hits), 1, hits)
+            relpath = "shipped/skills/example-skill/SKILL.md"
+            _write(root / relpath, f"{self.TITLE}\n")
+            code, hits, err = _run_gate(root)
+            self.assertEqual(code, 1, err)
+            self.assertEqual(hits, {relpath: [1]})
 
     def test_person_name_still_flagged_inside_sanctioned_home(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             root = self._root_with_axiom_and_person(t)
             relpath = "zettelkasten/5_meta/starter-pack/axioms/measure-twice.md"
-            _write(
-                root / relpath,
-                "Leaked mention of Тестова Персонова in a starter-pack file.\n",
-            )
-            hits = _scan_like_main(root, relpath)
-            self.assertEqual(len(hits), 1, hits)
+            _write(root / relpath, "Leaked mention of Тестова Персонова in a starter-pack file.\n")
+            code, hits, err = _run_gate(root)
+            self.assertEqual(code, 1, err)
+            self.assertEqual(hits, {relpath: [1]})
 
     def test_is_sanctioned_principle_home_paths(self) -> None:
         self.assertTrue(M.is_sanctioned_principle_home(
             Path("zettelkasten/5_meta/starter-pack/axioms/x.md")))
         self.assertTrue(M.is_sanctioned_principle_home(
-            Path("zettelkasten/0_constitution/CONSTITUTION.md")))
-        self.assertTrue(M.is_sanctioned_principle_home(
             Path("zettelkasten/_system/scripts/tests/test_foo.py")))
+        self.assertFalse(M.is_sanctioned_principle_home(
+            Path("zettelkasten/0_constitution/CONSTITUTION.md")))
         self.assertFalse(M.is_sanctioned_principle_home(
             Path("zettelkasten/0_constitution/axiom/identity/001.md")))
         self.assertFalse(M.is_sanctioned_principle_home(
@@ -412,6 +464,140 @@ class TestSanctionedPrincipleHomes(unittest.TestCase):
             root = self._root_with_axiom_and_person(t)
             general, single_token, constitution = M.build_dynamic_blacklist_tagged(root)
             self.assertEqual(M.build_dynamic_blacklist(root), general + single_token + constitution)
+
+
+class TestFoldedStatementQuotes(unittest.TestCase):
+    """A constitution statement is a folded `statement: >` scalar, so a shipped
+    file that quotes it naturally wraps it across lines. The gate matches the
+    constitution patterns over a whitespace-normalised copy of each shipped
+    file — leading `> ` and list markers stripped — and reports each hit on the
+    line where the match starts. A written example that shares no statement
+    stays green.
+
+    Each test runs the real gate over a temp tree (`_run_gate`)."""
+
+    AXIOM_MD = TestConstitutionDerivation.AXIOM_MD
+    STATEMENT = ("A distinctive, sufficiently long verbatim axiom sentence used only "
+                 "for this test fixture.")
+
+    def _root(self, t: str) -> Path:
+        root = Path(t)
+        _write(root / "zettelkasten/0_constitution/axiom/identity/001-test.md", self.AXIOM_MD)
+        _write(root / "shipped/README.md", "# Shipped\n\nNothing personal here.\n")
+        return root
+
+    def _assert_red_at(self, text: str, relpath: str, line: int) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(root / relpath, text)
+            code, hits, err = _run_gate(root)
+            self.assertEqual(code, 1, f"expected red, got {code}: {err}")
+            self.assertEqual(hits, {relpath: [line]}, text)
+
+    def test_folded_statement_quoted_as_yaml_is_red(self) -> None:
+        """The shape of the leak: an owner principle's frontmatter pasted into
+        a shipped doc as a worked example, its statement wrapped exactly as the
+        folded scalar wraps it in `0_constitution/`."""
+        self._assert_red_at(
+            "# Example principle\n\n"
+            "```yaml\n"
+            "statement: >\n"
+            "  A distinctive, sufficiently long verbatim axiom sentence used only\n"
+            "  for this test fixture.\n"
+            "```\n",
+            "shipped/guide.md", 5,
+        )
+
+    def test_statement_wrapped_at_other_points_is_red(self) -> None:
+        self._assert_red_at(
+            "# Guide\n\n"
+            "A distinctive, sufficiently long verbatim\n"
+            "axiom sentence used\n"
+            "only for this test fixture.\n",
+            "shipped/guide.md", 3,
+        )
+
+    def test_statement_reflowed_inside_a_blockquote_is_red(self) -> None:
+        self._assert_red_at(
+            "Intro line.\n\n"
+            "> A distinctive, sufficiently\n"
+            "> long verbatim axiom sentence used only for\n"
+            ">   this test fixture.\n",
+            "shipped/guide.md", 3,
+        )
+
+    def test_statement_reflowed_inside_list_items_is_red(self) -> None:
+        cases = {
+            "bullet": "Intro.\n\n- A distinctive, sufficiently long\n  verbatim axiom sentence used only\n  for this test fixture.\n",
+            "star": "Intro.\n\n* A distinctive, sufficiently long verbatim axiom\n  sentence used only for this test fixture.\n",
+            "numbered": "Intro.\n\n1. A distinctive, sufficiently long verbatim axiom\n   sentence used only for this test fixture.\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(marker=name):
+                self._assert_red_at(text, "shipped/guide.md", 3)
+
+    def test_wrapped_statement_in_a_crlf_file_is_red(self) -> None:
+        relpath = "shipped/guide.md"
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            path = root / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(
+                "Intro.\r\n\r\nA distinctive, sufficiently long verbatim axiom\r\n"
+                "sentence used only for this test fixture.\r\n".encode("utf-8"))
+            code, hits, err = _run_gate(root)
+            self.assertEqual(code, 1, err)
+            self.assertEqual(hits, {relpath: [3]})
+
+    def test_one_line_statement_is_one_hit(self) -> None:
+        """Matching over the normalised copy replaces the per-line pass for
+        constitution patterns; it does not add to it. One quotation, one hit."""
+        self._assert_red_at(f"Intro.\n\n{self.STATEMENT}\n", "shipped/guide.md", 3)
+
+    def test_wrapped_statement_in_constitution_spec_is_red(self) -> None:
+        self._assert_red_at(
+            "# Constitution\n\n## Appendix A\n\n"
+            "statement: >\n"
+            "  A distinctive, sufficiently long verbatim axiom sentence used only\n"
+            "  for this test fixture.\n",
+            "zettelkasten/0_constitution/CONSTITUTION.md", 6,
+        )
+
+    def test_wrapped_statement_in_starter_pack_stays_green(self) -> None:
+        """CR-19: the onboarding pack ships example axioms by design."""
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(
+                root / "zettelkasten/5_meta/starter-pack/axioms/example.md",
+                "statement: >\n"
+                "  A distinctive, sufficiently long verbatim axiom sentence used only\n"
+                "  for this test fixture.\n",
+            )
+            code, hits, err = _run_gate(root)
+            self.assertEqual((code, hits), (0, {}), err)
+
+    def test_written_example_sharing_no_statement_is_green(self) -> None:
+        """Accepts-sibling: the shape of a principle, wrapped and blockquoted
+        the same way, with an invented statement — and a near miss of the real
+        one (one word changed) — never trips the gate."""
+        with tempfile.TemporaryDirectory() as t:
+            root = self._root(t)
+            _write(
+                root / "zettelkasten/0_constitution/CONSTITUTION.md",
+                "## Appendix A — an invented principle\n\n"
+                "```yaml\n"
+                "statement: >\n"
+                "  Leave the place clearer than you found it, every single\n"
+                "  time you touch it.\n"
+                "```\n",
+            )
+            _write(
+                root / "shipped/guide.md",
+                "> A distinctive, sufficiently long paraphrased axiom\n"
+                "> sentence used only for this test fixture.\n",
+            )
+            code, hits, err = _run_gate(root)
+            self.assertEqual((code, hits), (0, {}), err)
 
 
 class TestIdentityDerivation(unittest.TestCase):
@@ -669,19 +855,16 @@ class VerbatimCorpusQuoteTests(unittest.TestCase):
         self.assertNotIn("Owner said", rendered)
 
     def test_sanctioned_homes_are_exempt(self):
-        """CR-5: paths that legitimately ship verbatim owner axioms stay exempt
-        for this layer too, exactly as they are for the constitution layer."""
-        # A DIRECTORY home — the tuple also holds one exact-file entry,
-        # which has no "under it" to place a file in.
-        sanctioned = next(h for h in M.SANCTIONED_QUOTE_HOMES if h.endswith("/"))
-        rel = f"{sanctioned}example.md"
+        """CR-5: the onboarding starter pack ships example axioms by design, so
+        it stays exempt for this layer too. The test tree is deliberately NOT
+        exempt here, though it is for the constitution layer."""
+        rel = "zettelkasten/5_meta/starter-pack/example.md"
         _write(
             self.root / rel,
             "«Тут уже который год ни отпуска, ни продвижения не видно»\n",
         )
         corpus = M.build_corpus_blob(self.root)
         self.assertTrue(M.is_sanctioned_quote_home(Path(rel)))
-        # ...and the test tree is deliberately NOT exempt here.
         self.assertFalse(
             M.is_sanctioned_quote_home(Path('zettelkasten/_system/scripts/tests/t.py')))
         self.assertTrue(
@@ -689,6 +872,20 @@ class VerbatimCorpusQuoteTests(unittest.TestCase):
         self.assertEqual(
             M.scan_file_for_corpus_quotes(self.root / rel, corpus, relpath=rel), []
         )
+
+    def test_constitution_spec_is_not_exempt(self):
+        """The constitution protocol spec leaves the linter's sanctioned homes —
+        both of them: its worked example is written, not quoted, so an owner
+        utterance quoted there is a leak like anywhere else."""
+        rel = "zettelkasten/0_constitution/CONSTITUTION.md"
+        _write(
+            self.root / rel,
+            "## Appendix A\n\n«Тут уже который год ни отпуска, ни продвижения не видно»\n",
+        )
+        corpus = M.build_corpus_blob(self.root)
+        self.assertFalse(M.is_sanctioned_quote_home(Path(rel)))
+        hits = M.scan_file_for_corpus_quotes(self.root / rel, corpus, relpath=rel)
+        self.assertEqual([line for line, _ in hits], [3])
 
     def test_shipped_file_inside_a_corpus_dir_does_not_match_itself(self):
         """CR-10, found on the first real run: `_records/README.md` ships AND
@@ -754,7 +951,7 @@ class VerbatimCorpusQuoteTests(unittest.TestCase):
         _write(
             self.root / M.QUOTE_EXCEPTIONS_FILENAME,
             "# path\tdigest\treason\n"
-            f"lens/prompt.md\t{M.span_digest(span)}\tcoincidence in this friend's own recording\n",
+            f"lens/prompt.md\t{M.span_digest(span)}\tcoincidence in this user's own recording\n",
         )
         exc = M.load_quote_exceptions(self.root)
         self.assertIn(("lens/prompt.md", M.span_digest(span)), exc)

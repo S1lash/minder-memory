@@ -13,7 +13,7 @@ without being kept:
   * the owner is never drift — the identity every base carries and no registry
     table declares.
 
-Every name here is synthetic (`ivan-petrov` and friends, the placeholders the
+Every name here is synthetic (`ivan-petrov` and the other placeholders the
 system contract itself uses). Engine code never names a real person.
 """
 

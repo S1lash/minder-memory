@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -330,6 +331,135 @@ class EmitTelemetryAppendOnly(unittest.TestCase):
                 et.main(_common_run_args(jsonl, run_id=rid))
             entries = _read(jsonl)
             self.assertEqual([e["run_id"] for e in entries], run_ids)
+
+
+class TelemetryCommit(unittest.TestCase):
+    """The commit a run makes holds its own line and nothing the owner has staged."""
+
+    REL = "zettelkasten/_system/state/check-decision-runs.jsonl"
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name).resolve()
+        self.jsonl = self.root / self.REL
+        self.jsonl.parent.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "t")
+        self.git("config", "user.email", "t@example.invalid")
+        for rel in ("engine.py", "note.md"):
+            (self.root / rel).write_text("one\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "start")
+
+    def git(self, *args: str, check: bool = True) -> str:
+        res = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True,
+                             text=True, encoding="utf-8")
+        if check:
+            self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def run_once(self, run_id: str = VALID_RUN_ID) -> None:
+        args = [a for a in _common_run_args(self.jsonl, run_id) if a != "--no-commit"]
+        self.assertEqual(et.main(args), 0)
+        last = self.jsonl.read_text(encoding="utf-8").splitlines()[-1]
+        self.assertEqual(json.loads(last)["run_id"], run_id)
+
+    def index(self) -> str:
+        return self.git("ls-files", "-s")
+
+    def committed(self) -> list[str]:
+        return self.git("show", "--name-only", "--format=", "HEAD").split()
+
+    def stage_the_owners_work(self) -> str:
+        for rel in ("engine.py", "note.md", "new.md"):
+            (self.root / rel).write_text("staged\n", encoding="utf-8")
+        self.git("add", "engine.py", "note.md", "new.md")
+        (self.root / "engine.py").write_text("staged, then edited\n", encoding="utf-8")
+        return self.git("diff", "--cached")
+
+    def test_what_the_owner_staged_stays_staged_and_uncommitted(self):
+        staged = self.stage_the_owners_work()
+        self.run_once()
+        self.assertEqual(self.committed(), [self.REL])
+        self.assertEqual(self.git("diff", "--cached"), staged)
+        self.run_once(SECOND_RUN_ID)
+        self.assertEqual(self.committed(), [self.REL])
+        self.assertEqual(self.git("diff", "--cached"), staged)
+
+    def test_the_line_is_committed_whether_the_file_is_new_changed_or_partly_staged(self):
+        self.run_once()
+        self.assertEqual(self.committed(), [self.REL])
+        self.run_once(SECOND_RUN_ID)
+        self.assertEqual(self.committed(), [self.REL])
+        with self.jsonl.open("a", encoding="utf-8") as fh:
+            fh.write('{"kind": "run", "run_id": "staged"}\n')
+        self.git("add", self.REL)
+        self.run_once("2026-05-03T14:00:00Z-aaaaaaaa")
+        self.assertEqual(self.committed(), [self.REL])
+        self.assertEqual(self.git("show", f"HEAD:{self.REL}"),
+                         self.jsonl.read_text(encoding="utf-8"))
+        self.assertEqual(self.git("status", "--porcelain", "--", self.REL), "")
+
+    def merging(self) -> None:
+        """A merge stopped on `note.md`, with other work staged by it."""
+        self.git("checkout", "-qb", "side")
+        (self.root / "note.md").write_text("side\n", encoding="utf-8")
+        (self.root / "side.md").write_text("side\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "side")
+        self.git("checkout", "-q", "main")
+        (self.root / "note.md").write_text("main\n", encoding="utf-8")
+        self.git("commit", "-qam", "main")
+        self.git("merge", "side", check=False)
+        self.assertTrue((self.root / ".git/MERGE_HEAD").is_file())
+
+    def test_a_refused_commit_leaves_the_index_as_it_was(self):
+        self.run_once()                                  # known to git
+        self.merging()
+        before, head = self.index(), self.git("rev-parse", "HEAD")
+        self.run_once(SECOND_RUN_ID)
+        self.assertEqual((self.index(), self.git("rev-parse", "HEAD")), (before, head))
+
+    def test_a_refused_commit_does_not_leave_a_new_file_staged(self):
+        self.merging()
+        before = self.index()
+        self.run_once()
+        self.assertEqual(self.index(), before)
+
+    def test_a_refused_commit_keeps_what_was_staged_of_the_file(self):
+        self.run_once()
+        self.merging()
+        with self.jsonl.open("a", encoding="utf-8") as fh:
+            fh.write('{"kind": "run", "run_id": "staged"}\n')
+        self.git("add", self.REL)
+        before = self.index()
+        self.run_once(SECOND_RUN_ID)
+        self.assertEqual(self.index(), before)
+
+    def test_a_conflict_in_the_file_itself_stays_a_conflict(self):
+        self.run_once()
+        self.git("checkout", "-qb", "side")
+        self.run_once("2026-05-03T14:00:00Z-aaaaaaaa")
+        self.git("checkout", "-q", "main")
+        self.run_once("2026-05-03T15:00:00Z-bbbbbbbb")
+        self.git("merge", "side", check=False)
+        before = self.index()
+        self.assertEqual(before.count(self.REL), 3)
+        self.run_once(SECOND_RUN_ID)
+        self.assertEqual(self.index(), before)
+
+    def test_a_folder_reached_through_a_link_commits_too(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        alias = Path(other.name) / "alias"
+        try:
+            alias.symlink_to(self.root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("links are not permitted here")
+        self.jsonl = alias / self.REL
+        self.run_once()
+        self.assertEqual(self.committed(), [self.REL])
 
 
 if __name__ == "__main__":

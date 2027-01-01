@@ -19,7 +19,7 @@ The MCP connector name is `minder-memory` on a new install (the platform standar
 
 **Per-entity frontmatter the MCP consumer may filter on.** Every record / knowledge note / hub / person profile / project profile carries:
 - `concepts: [...]` — snake_case ASCII concept names (open vocabulary; format spec in `_system/registries/CONCEPT_NAMING.md`)
-- `audience_tags: [...]` — whitelist labels (canonical 5: `family`/`friends`/`work`/`professional-network`/`world`; tenant extensions in `_system/registries/AUDIENCES.md`). Empty `[]` = owner-only.
+- `audience_tags: [...]` — whitelist labels (the canonical tags and the tenant extensions of `_system/registries/AUDIENCES.md`). Empty `[]` = owner-only.
 - `is_sensitive: true|false` — friction modifier (orthogonal to audience scope)
 - `origin: personal|work|external` — provenance tag
 

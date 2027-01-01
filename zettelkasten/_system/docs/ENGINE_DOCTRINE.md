@@ -1,33 +1,20 @@
 # Minder Memory Engine Doctrine
 
 > **What this is.** The compact, load-bearing operating philosophy of
-> the Minder Memory engine. The repo's `.claude/CLAUDE.md` imports it, so
-> every session started at the repo root or under `zettelkasten/` (cloud
-> routines and role subagents included) runs against it whether or not a
-> skill's Step 1 names it. Kept out of `~/.claude/`, where it would load
-> everywhere.
+> the Minder Memory engine. It is not loaded into every session. The
+> repository's `AGENTS.md` points a session at this file before work that
+> writes owner data, runs or changes a pipeline skill, or decides for the owner in an
+> unattended run; role subagents get the same pointer through
+> `_system/roles/_run-frame.md`; the pipeline skills that bind on it read
+> it in their first step. Kept out of `~/.claude/`, where it would load everywhere.
 >
 > **What this is NOT.** Not the full spec. Pointers below lead to the
 > authoritative long-form sources. This file is what every skill
 > internalises in 90 seconds before doing anything else.
 >
-> **Authority order** (top wins on conflict):
->
-> 1. `_system/docs/SYSTEM_CONFIG.md` — system contract (the rules the
->    engine MUST hold)
-> 2. `_system/docs/CONVENTIONS.md` — documentation conventions (binding
->    on every edit to engine docs and SKILLs)
-> 3. **This file (`ENGINE_DOCTRINE.md`)** — operating philosophy +
->    cross-skill principles
-> 4. Skill `SKILL.md` — pipeline-specific spec
-> 5. `_system/SOUL.md` — owner identity calibration (Values zone
->    auto-rendered from constitution; Working Style hand-edited)
-> 6. `0_constitution/` — owner principles (axioms / principles /
->    rules); `constitution-core.md` view, a global file
->
-> The engine doctrine is below the system contract and conventions
-> (which are mechanical) but above all skill-level specs (which are
-> mechanical applications of the doctrine).
+> **Authority order** — where this file stands against the other engine
+> documents, and what decides a conflict: the repository's `AGENTS.md`,
+> section 5.
 
 ---
 
@@ -98,7 +85,7 @@ Where the axis lives mechanically:
    permeability (Principle 4) actively look for the work ↔ personal
    crossings.
 
-The axis is **owner-defined**, not engine-imposed. Friends with
+The axis is **owner-defined**, not engine-imposed. Users with
 unusual splits (multiple work contexts, no work context, blended
 freelance) tag accordingly — the system doesn't assume a 9-to-5
 structure.
@@ -161,8 +148,8 @@ These are the rules every skill enforces, regardless of pipeline.
 Whenever judgement is uncertain, write a CLARIFICATION to
 `_system/state/CLARIFICATIONS.md` with a conservative default and
 continue. Never block; never silently choose. The owner reviews and
-resolves. CLARIFICATION types are canonicalised in
-`SYSTEM_CONFIG.md` and per-skill SKILL.md.
+resolves. CLARIFICATION types are in one table,
+`clarifications.md → Types`.
 
 **Layer-specific exception: autonomous resolution.** A layer of the
 engine qualifies for the «resolve silently» exception when **all three**
@@ -182,8 +169,7 @@ of these properties hold:
    giving the owner anything actionable to decide — the algorithm is
    already the right answer.
 
-The qualifying layers are listed in `SYSTEM_CONFIG.md → Autonomous
-resolution layers`; a layer whose admission is not self-evident carries its
+The qualifying layers are listed in `autonomy.md → Layers`; a layer whose admission is not self-evident carries its
 three-property write-up there.
 
 Any new layer added to the engine MUST be tested against the three
@@ -192,7 +178,7 @@ the universal «surface, don't decide silently» rule applies.
 **Threading, dedup, general content-drift detection, principle promotion,
 people identity, content classification** — all of these involve judgment
 and are explicitly NOT covered by the exception. (Metric-day re-render —
-a qualifying layer in `SYSTEM_CONFIG.md → Autonomous resolution layers` — is
+a qualifying layer in `autonomy.md → Layers` — is
 the narrow, deterministic carve-out from content drift: it turns on a pure
 metric count, not on judging whether a change is meaningful.)
 
@@ -202,7 +188,7 @@ Per-layer rule sets: `_system/registries/CONCEPT_NAMING.md`,
 
 ### 3.1.5 Archive Contract — every archival event captures a reason
 
-Every archival event in the engine — knowledge-note moved to `4_archive/`, principle deprecated, registry row moved to a Stale / Deprecated / Archived sub-table (a person row moved to `## Stale People` among them), lens auto-paused, candidate dismissed via CLARIFICATION — MUST capture a reason **with the entity**. The reason lives in the file or registry row itself; there is no parallel archival log. Spec: `SYSTEM_CONFIG.md → Archive Contract` (Form A inline `## Archive Note`, Form B `Reason` column / italic suffix, Form C existing structured field). Forward-only: pre-contract archives are not backfilled. Enforcement: `/minder:mem:lint` Scan G surfaces missing reasons as `archive-note-missing` / `archive-reason-missing` CLARIFICATIONs.
+Every archival event in the engine — knowledge-note moved to `4_archive/`, principle deprecated, registry row moved to a Stale / Deprecated / Archived sub-table (a person row moved to `## Stale People` among them), lens paused by the owner, candidate dismissed via CLARIFICATION — MUST capture a reason **with the entity**. The reason lives in the file or registry row itself; there is no parallel archival log. Spec: `lifecycle.md → Archive Contract` (Form A inline `## Archive Note`, Form B `Reason` column / italic suffix, Form C existing structured field). Forward-only: pre-contract archives are not backfilled. Enforcement: `/minder:mem:lint` Scan G surfaces missing reasons as `archive-note-missing` / `archive-reason-missing` CLARIFICATIONs.
 
 ### 3.2 Inclusion bias on capture, curation on promotion
 
@@ -221,52 +207,29 @@ re-open or re-mutate.
 
 ### 3.4 Locks and exclusivity
 
-The six pipeline skills — `/minder:mem:process`, `/minder:mem:maintain`, `/minder:mem:lint`,
-`/minder:mem:agent-lens`, `/minder:mem:content` (when writing) and `/minder:mem:roles` — are mutually
-exclusive, and each also aborts on `.resolve.lock`. Owner-driven skills sit
-outside the matrix, each for its own reason — but sitting outside it is not
-permission to ignore it: `/minder:mem:save` and `/minder:mem:sync-data` take no lock of their
-own and read all seven, because a commit or a rebase moves the tree beneath
-whichever tick is running.
-
-**The matrix itself, lock by lock, is `SYSTEM_CONFIG.md → Cross-skill
-exclusion`** — which skill takes which lock, the `--auto-mode` exception for
-`.lint.lock`, and the nightly tick cadence. It is the one home; nothing restates
-it.
-
-The doctrinal part is why the matrix exists at all: a skill that writes into the
-base while another is mid-run corrupts a diff neither can see. That is also why
-a role must not invoke a pipeline skill from inside its own run — every pipeline
-aborts on the lock the role's own runner is holding. Stale locks > 2 h are
-surfaced as warnings, never silently deleted: a lock deleted on a guess is
+One skill at a time writes into the base: two that write at once corrupt a
+diff neither can see. Who excludes whom, when a lock is dead and what the
+owner is asked: `locks.md → Who excludes whom`, `locks.md → When a lock is
+dead`. A skill that takes no lock of its own still asks who holds the base
+before it moves the tree, and a role never invokes a pipeline skill from
+inside its own run: every pipeline stops at the lock the role's runner holds.
+A lock is never removed on a guess, because one removed on a guess is
 indistinguishable from no lock at all.
 
 ### 3.5 Logs and audit trail
 
-| Log | Skill | Append-only |
-|---|---|---|
-| `_system/state/log_process.md` | `/minder:mem:process` | yes |
-| `_system/state/log_maintenance.md` | `/minder:mem:maintain`, `/minder:mem:bootstrap` | yes |
-| `_system/state/log_lint.md` | `/minder:mem:lint` | yes |
-| `_system/state/log_agent_lens.md` | `/minder:mem:agent-lens` | yes |
-| `_system/state/BATCH_LOG.md` | `/minder:mem:process` | yes |
-| `_system/state/PROCESSED.md` | `/minder:mem:process` | yes |
-| `_system/state/agent-lens-runs.jsonl` | `/minder:mem:agent-lens` | yes |
-| `_system/state/check-decision-runs.jsonl` | `/minder:mem:check-decision` (run + optional followup lines per invocation) | yes |
-| `_system/state/tick-telemetry.jsonl` | `scripts/scheduler/record_tick_telemetry.py` (the closing step of every scheduler tick) | yes |
-| `_system/state/identity-gate.jsonl` | `identity_gate.py`, from `/minder:mem:resolve-clarifications` Class I.5 (one line per per-identity residue scan) | yes |
-| `_system/state/people-resolutions.jsonl` | `people_core.py`, called by `/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:resolve-clarifications`, `/minder:mem:person:add` and the people backfill (one line per decision about a person candidate, carrying its edits) | yes |
-| `_system/roles/{id}/log.jsonl` | `/minder:mem:roles` (one line per **executed** run — a role whose cadence has not elapsed writes nothing) | yes |
-| Knowledge note `## Evidence Trail` | every skill that touches the note | yes |
-
-Logs document WHAT happened and WHY. They are the engine's memory of
-its own operation; never edited retroactively.
+Logs document WHAT happened and WHY. They are the engine's memory of its own
+operation: append-only, never edited retroactively, one line per run or
+decision, written by the program or skill that did the work. The same holds
+for the `## Evidence Trail` of a knowledge note. Which log is whose:
+`write-territory.md → Files`; what an id in a log refers to:
+`write-territory.md → Telemetry ids`.
 
 ### 3.6 The owner-LLM contract — what skills NEVER do silently
 
 - A person is born only from a candidate, only through `people_core.py
   create`. `/minder:mem:lint` creates a person on its own when the rule in
-  `SYSTEM_CONFIG.md → People Lifecycle` holds, records the decision first
+  `people.md → Automatic creation` holds, records the decision first
   and keeps it exactly reversible; linking a candidate by context is
   automatic only under the owner's `attach_context: auto`. Merge, rename,
   split and forget stay the owner's.
@@ -299,286 +262,63 @@ its own operation; never edited retroactively.
   exists to prevent. `_sources/` is exempt; the rewrite is one `git` step
   from undone.
 
-**Interpretation: lens Action Hints + smart_resolve auto-apply.**
-`/minder:mem:resolve-clarifications --auto-mode` (dispatched by lint nightly)
-applies a narrow class of additive lens proposals — `wikilink_add`,
-`hub_stub_create`, `open_thread_add`, `decision_update_section`,
-`principle_candidate_add` — without per-action owner CLARIFICATION.
-This is consistent with §3.6, not an exception to it, because:
-
-1. The action set is **additive only** — never mutates, deletes, or
-   rewrites existing owner content. Worst case is a misplaced new
-   bullet / hub / scaffold section / buffer line that the owner can git
-   revert. `principle_candidate_add` appends to the high-recall
-   `principle-candidates.jsonl` (capture, not promotion — F.5 still
-   gates the constitution per the contract above), so it is additive in
-   the same sense.
-2. Each apply is **bounded** — handlers re-validate inside apply
-   (TOCTOU), refuse on any drift from the stale-check baseline, and
-   fall back to a clarification on validation failure.
-3. **Constitution + SOUL veto is absolute** — any proposal that the
-   resolver judges in conflict with an axiom / principle / rule /
-   SOUL focus zone is queued or vetoed, not auto-applied. Owner
-   override path is editing `_system/state/insights-config.yaml`, not
-   the sweep.
-4. **Queue is the «I would have asked the owner» signal — but
-   `/minder:mem:check-decision` is the constitution-tree proxy for the
-   absent owner.** Step A.3.5 escalates `queue` candidates whose
-   `queue_reason ∈ {uncertainty, no-precedent}` to
-   `/minder:mem:check-decision`; aligned / no-match upgrades to auto-apply,
-   `violated ≥ 0.7` upgrades to block-veto, `tradeoff` and low-
-   confidence `violated` stay in queue. **`no-basis` — the tree loaded
-   nothing — stays in queue, fail-closed, and is the one silence that
-   must never read as approval:** on a base whose constitution is still
-   empty it is the answer to every escalation, so promoting it would
-   auto-apply the whole queue on the strength of principles nobody has
-   written yet. `no-match` is the opposite case (principles exist, none
-   bear on this) and remains a genuine «the constitution does not
-   object». Queue reasons that encode
-   prior owner authority — `anti-flip-flop` (owner rejected a similar
-   proposal recently) and `config-never-auto` (owner pinned the class
-   to never-auto in `insights-config.yaml`) — are NOT escalated; the
-   owner's existing signal is the source of truth and the proxy
-   does not override it.
-5. Auto-apply is **earned through demonstrated owner approval OR
-   constitution-tree alignment**. smart_resolve consults
-   `_system/state/lens-resolution-history.jsonl` (interactive owner
-   clicks only — auto-mode applies do NOT accrete precedent) as its
-   precedent corpus. Cold-start (no precedent) → default queue with
-   `queue_reason: "no-precedent"`, then Step A.3.5 escalates as in
-   point 4. Items whose action does not touch a values-bearing
-   surface (per A.3.5 eligibility heuristic) stay in queue without
-   escalation — those need owner judgment for non-constitutional
-   reasons.
-6. Every auto-apply leaves an inline `<!-- from_lens: ... -->` comment
-   at the inserted line and a row in the per-session log under
-   `_system/state/resolve-sessions/`. Provenance is opaque-by-default
-   on the LLM side but visible-by-default on the filesystem side.
-   Escalation-promoted applies additionally carry an
-   `<!-- escalation: check-decision/{verdict}/{pid} -->` comment so the
-   trail back to the proxy decision is explicit.
-
-The spirit of «no silent magic» is preserved: the owner sees every
-auto-apply on next interactive resolve session, can rev the
-`insights-config.yaml::classes` overrides per-class, and can revert
-any apply with a single git op. The other §3.6 prohibitions
-(people born outside the core, principle promotion, SOUL/PEOPLE/PROJECTS
-overwrites, thread closure, source deletion) remain absolute and
-unchanged by this interpretation.
+What a lens may have applied without a question, and why that is not an
+exception to this section: `autonomy.md → Lens proposals`.
 
 ### 3.7 Documentation conventions
 
-Engine docs and SKILLs describe **current behaviour**. No version
-narratives, no «previously this worked like X», no rename history. The
-file IS the contract. When behaviour changes, the file changes; git
-log carries the history.
-
-> Binding spec: `_system/docs/CONVENTIONS.md`.
+How engine docs and SKILLs are written: `dev/writing.md`.
 
 ### 3.8 Manifest emission — bridging to downstream consumers
 
-Every Minder Memory engine skill that produces persistent state changes
-emits a structured **batch manifest** in JSON form alongside its
-existing markdown summaries:
+A skill that changes the base leaves a **batch manifest** in JSON beside its
+markdown summary (`_system/state/batches/`). The manifest is the contract
+between the engine and whoever reads the base from outside; no engine doc
+depends on any one consumer. A new skill that produces persistent state
+inherits it: same schema, told apart by `processor`, and every entity in it
+carries `origin`, `audience_tags` and `is_sensitive`. A manifest is never
+rewritten once it is there; lint checks it and raises a question.
 
-```
-_system/state/batches/{ts}-process.json
-_system/state/batches/{ts}-maintain.json
-_system/state/batches/{ts}-lint.json
-_system/state/batches/{ts}-agent-lens.json
-```
-
-The manifest schema is shared across all four skills, distinguished
-by top-level `processor` field. It carries:
-- Section per artifact kind (`sources`, `records`, `knowledge_notes`,
-  `hubs`, `tier1_objects.{tasks,ideas,events,decisions,people,
-  projects,content}`, `tier2_objects.{inventory,wardrobe,
-  lens-observation,biometric,activity,...}`, `concepts`, `constitution.principles`,
-  `constitution.constitution_core_view`, `constitution.soul`)
-  - Note: the two universal baselines (engine behavioral floors at
-    `_system/docs/communication-baseline.md` — how a result is presented — and
-    `_system/docs/advisory-baseline.md` — how it is reached) are part of the
-    Tier-0 behavioral contract an actor needs, but neither is emitted — the
-    owner's deltas reach actors via `constitution_core_view`, the universal
-    floors do not. When the first actor consumer exists, carry them via
-    `constitution.section_extras.communication_baseline` /
-    `.advisory_baseline` (a MINOR add each).
-    Deferred-not-dropped: emitting them with no consumer is speculative
-    plumbing.
-- Privacy trio per entity: `origin`, `audience_tags`, `is_sensitive`
-  (defaults `personal / [] / false`)
-- Format version (`format_version: "MAJOR.MINOR"`) for evolution
-  policy
-- `section_extras: jsonb` per section for forward-compat new fields
-- Idempotency via `batch_id` (top-level) + checksums per file
-
-**Manifest is the contract** between the Minder Memory engine and any downstream
-consumer (Minder backend is one specific example; other potential
-consumers are forks, custom backends, experimental tooling).
-Downstream:
-- Reads manifests chronologically
-- Idempotent by `batch_id` + checksums
-- Routes per `processor` field semantics
-- Rejects incompatible major versions with loud alert; accepts
-  unknown minor fields via `section_extras`
-
-**Universality matters:** new Minder Memory skills emitting persistent state
-inherit this contract by default. Downstream consumers need no code
-change to integrate. The contract is engine-level, not skill-level.
-
-**What is intentionally NOT in manifest** — engine-internal state
-(candidate buffers, working memory, HITL queues, audit trails, derived
-views). The one list, with the reason for each: `manifest-schema/README.md →
-What is NOT in the manifest`.
-
-> **Canonical schema:** `_system/docs/manifest-schema/v{N}.json` (this
-> repo). Reference doc + consumer integration patterns:
-> `_system/docs/manifest-schema/README.md`. Defence-in-depth lint:
-> `/minder:mem:lint` Scan H validates every recent batch against the schema
-> and surfaces violations as CLARIFICATIONs (never silently rewrites
-> — manifests are append-only). The contract is consumer-agnostic: no
-> engine doc depends on any one consumer's design to be readable.
+Fields, versions, how a consumer reads it, and what stays inside the engine:
+`_system/docs/manifest-schema/README.md`.
 
 ### 3.9 Cross-platform — Windows + macOS + Linux (HARD RULE)
 
-**Every engine artifact MUST work identically on all three platforms friends
-run.** Migrations, scripts, commands, hooks, paths, symlinks, doc instructions —
-anything shipped. Friends run this engine on Windows (Git Bash + `python3`),
-macOS (system **bash 3.2** — the old default — + `python3`), and Linux. An
-artifact that only works on the maintainer's machine is a silent breakage that
-surfaces as a friend's "it doesn't work for me," long after the change.
-
-- **Shell = bash-3.2-safe AND Git-Bash-safe.** No `mapfile`/`readarray`, no
-  `declare -A`, no `${var^^}`/`${var,,}` (all bash 4+). Prefer `python3` for
-  non-trivial logic. Portable commands only — no `md5`(mac)/`md5sum`(gnu) split,
-  no `sed -i ''`(mac) vs `sed -i`(gnu) (use `sed -i.bak`), no `readlink -f` /
-  `stat -f|-c` / `grep -P`. Run scripts via `bash x` / `python3 x` — never via
-  the executable bit (Windows has none).
-- **Line endings = LF, enforced by `.gitattributes`** (shipped root-meta). A
-  CRLF `.sh`/`.py` from a Windows checkout breaks bash and python.
-- **Paths portable** — `pathlib`/`os.path`, resolved from repo root; never
-  hardcode `/` or `C:\` or an absolute path.
-- **Parity in lockstep** — a shell mechanism with a Windows equivalent is edited
-  in the same change, or its limitation is stated explicitly.
-- **Readiness gate** — «runs identically on a friend's Windows machine AND on
-  plain macOS bash 3.2?» "works on my Mac" is never the bar; verify
-  (`/bin/bash -n` for bash-3.2 syntax, grep for the banned commands, check CRLF).
-
-This applies to every skill, script, and migration the engine ships, forever.
+The rule and its gate: `dev/scripts.md → Portability`; the hard rule is
+`AGENTS.md` section 4.
 
 ---
 
 ### 3.10 A contract has one home, and silence has a detector
 
-Two failure shapes recur, and neither announces itself. Both are cheap to
-prevent at design time and expensive to find afterwards, so they are checked
-when a mechanism is built rather than when it breaks.
-
-**One home.** A behavioural contract lives in exactly one place, and everything
-else points at it. A copy — a spec restated in a prompt, a tick body pasted
-into a scheduler, a rule quoted into a second doc — becomes the older of the
-two the moment the original moves, and nothing in the system reports the
-divergence. The reader trusts the copy precisely because it looks authoritative.
-So when a mechanism needs a contract somewhere it cannot import it, it gets a
-POINTER and a refusal clause («if this cannot be read, do nothing»), never a
-duplicate. Applies to prose as much as to code: the class is *the same fact
-stated twice*, whatever the medium.
-
-**The engine/owner name boundary has one home: `scripts/lib/ownership.py`.**
-Which environment variables the engine owns, which spans of a text are names the
-owner chose, which harness entries the engine ever shipped, which paths are the
-owner's to write, and whether a token names something the engine owns — all five
-are answered there and nowhere else. Every consumer imports it: the rename map,
-the post-update check, the harness-wiring and own-names migrations, the vault
-seeder, and the installer through `harness_entries.py`. The reason it exists is worth keeping, because the failure it prevents
-is not obvious: the rule had lived in three files, held together by tests that
-asserted the copies equal — which makes drift *detectable* rather than
-impossible, and every one of the copies was correct on the day it was written.
-When a rule decides whether the engine may rewrite or delete something of the
-owner's, «detectable drift» is the wrong guarantee. The bias inside that module
-is equally load-bearing and equally deliberate: **when a name could be either,
-it is the owner's** — renaming something of theirs produces a path that does not
-exist, silently, in the one place they would look for their own files, while
-leaving one of ours alone produces a stale word.
-
-**A step nothing detects is a step that will stop happening.** Every engine
-behaviour is either enforced by something that fails loudly, or watched by a
-check that notices its absence. A step described in a prompt but implemented
-nowhere is not a weak guarantee — it is no guarantee, and it will run for a
-while on goodwill before quietly stopping, with every produced artefact still
-looking correct because what is missing is an *event*, not a file. Content
-scans cannot see this class; only a check that asks «did the thing that should
-have happened, happen?» can (`/minder:mem:lint` Scan A.12 is the worked example).
-
-**Whatever a run needs from the world outside the repository, name it and
-carry it.** An owner's scheduler, credentials, routine names and cron slots are
-theirs, not the engine's: never keyed by a name the engine invented, never
-overwritten without diffing for what the owner put there, and a credential
-found in an unexpected place is carried forward intact before anything else is
-discussed. An automated change that silently drops one of these breaks a system
-the engine cannot see and did not build.
+- One home per contract: `dev/principles.md → One home per fact`.
+- The engine/owner name boundary: `dev/scripts.md → Ownership decisions`.
+- A step nothing detects: `dev/principles.md → Silence is a failure`.
+- What a run needs from outside the repository:
+  `dev/users.md → What a run needs from outside the repository`.
 
 ### 3.11 Build the reference result; report the difference
 
-**What is built is the reference result for here and now, not a patch on the
-last one.** When a mechanism is reworked, the target is what it should be given
-everything now known — not the smallest edit that closes the immediate
-complaint. A shape kept only because replacing it would enlarge the diff is
-technical debt that the diff itself concealed; ten such increments produce a
-component nobody designed, whose current form no document explains. This is why
-the engine ships migrations, retirement declarations and a seed contract at
-all: they exist precisely so a component CAN be replaced rather than patched
-forever, and a change that avoids them to stay small is avoiding the mechanism
-built for it.
-
-**Report the material difference.** Give the reader the context they need to
-understand what changed. The presentation contract is
-[Revising something that already exists](communication-baseline.md#revising-something-that-already-exists).
+- What is built: `dev/principles.md → Do it hard now`.
+- How the difference is reported:
+  `communication-baseline.md → Revising something that already exists`.
 
 ---
 
 ### 3.12 Uncommitted work is destroyed quietly (HARD RULE)
 
-**`--force` is not the dangerous half.** `git checkout -- <path>`, `git restore
-<path>` and `git stash drop` carry no alarming flag, are never refused by git,
-and destroy uncommitted work exactly as irreversibly as `reset --hard` — with
-one difference that makes them worse: **nothing announces the loss.** The file
-simply reads as it did before the work existed, so there is no moment at which
-anyone notices something is gone.
-
-This is not a general caution: it is specific to how this engine is edited.
-Contributors change it through gates and mutation checks — deliberately breaking
-a rule to confirm the check catches it, then putting it back. That loop is a
-revert loop, and a revert takes the unrelated work sitting beside it.
-
-- **Break on purpose only AFTER committing, never revert afterwards.** Commit
-  first, then mutate, then discard the mutation by resetting to the commit. The
-  order is the whole rule: reverting to undo a deliberate break is the moment
-  everything else uncommitted disappears.
-- **Better still, mutate a throwaway copy.** A mutation harness that operates on
-  a copy of the tree removes the possibility rather than relying on remembering
-  the order.
-- **Treat the quiet three as the force list.** `checkout --`, `restore`, `stash
-  drop` need the same explicit in-the-moment approval as `--force`, or a commit
-  first.
-- **Never truncate a check's own output to decide whether it passed.** A verdict
-  read from a trimmed tail reports green while the run is red — the same class
-  of quiet failure, one layer up.
+The rule and the mutation discipline:
+`dev/verification.md → Mutation and git safety`; the hard rule is
+`AGENTS.md` section 4.
 
 ---
 
 ## 4. Sacred state
 
-Some files are load-bearing state: every other layer reads them as truth, so
-a wrong write here corrupts everything downstream rather than one note. Every
-skill knows their schema; each write-mode has exactly one owning skill; a
-skill that finds one malformed surfaces it rather than repairing by guess. The
-index — purpose and writer per file — is `SYSTEM_CONFIG.md → Sacred state
-index`; the writer is authoritative in `→ Skill Write Territory` beside it.
-
-Skills writing to these files do so per the schema; deviations surface
-as `process-compatibility` CLARIFICATIONS rather than silent format
-drift.
+Some files every other layer reads as truth, so a wrong write there corrupts
+everything downstream rather than one note. Each has its writers, and nobody
+else writes it: `write-territory.md → Files`. A skill that finds one malformed
+raises `process-compatibility` and does not repair it by guess.
 
 ---
 
@@ -598,10 +338,11 @@ fresh instance. It is responsible for:
    so any future skill loading CURRENT_CONTEXT alone still has a
    pointer back to this file.
 
-After bootstrap completes, the doctrine flows into every subsequent
-skill invocation through:
+After bootstrap completes, the doctrine reaches every later session and
+skill run through:
 
-- the import in the repository's `.claude/CLAUDE.md`
+- the conditional pointer in the repository's `AGENTS.md`, and for role
+  subagents in `_system/roles/_run-frame.md`
 - explicit Step 1 / Contracts loads inside the pipeline skills that bind on it
 - the CURRENT_CONTEXT frontmatter pointer
 
@@ -613,19 +354,13 @@ If those three transmission paths drift, the engine drifts.
 
 | Topic | File |
 |---|---|
-| System concept, three-layer model, full philosophy | `5_meta/CONCEPT.md` |
-| 8 processing principles + values-profile calibration | `5_meta/PROCESSING_PRINCIPLES.md` |
-| System contract, schemas, hard rules | `_system/docs/SYSTEM_CONFIG.md` |
-| Archive Contract (every archival event captures a reason — Forms A/B/C, enforcement) | `_system/docs/SYSTEM_CONFIG.md → ## Archive Contract` |
-| Documentation style (binding) | `_system/docs/CONVENTIONS.md` |
-| Architecture as built — layers, rejected alternatives, system files | `_system/docs/ARCHITECTURE.md` |
-| Constitution protocol (axiom / principle / rule schema, scope, evolution ladder) | `0_constitution/CONSTITUTION.md` |
-| Folder routing | `_system/registries/FOLDERS.md` |
-| Inbox source whitelist | `_system/registries/SOURCES.md` |
-| Constitution capture trigger spec (in-the-moment) | `_system/docs/constitution-capture.md` |
-| Engine paths, and what moves with an engine change | `_system/docs/ENGINE_MAP.md` |
-| Sacred state index — purpose and writer per file | `_system/docs/SYSTEM_CONFIG.md → Sacred state index` |
-| Layers that resolve silently (§3.1 exception) | `_system/docs/SYSTEM_CONFIG.md → Autonomous resolution layers` |
+| Any rule of the contract, by question or by its former section | `_system/docs/SYSTEM_CONFIG.md` (an index) |
+| The idea, its origins, its limits | `5_meta/CONCEPT.md` |
+| The eight processing principles, the values profile | `5_meta/PROCESSING_PRINCIPLES.md` |
+| The constitution: schema, scope, how a principle grows | `0_constitution/CONSTITUTION.md` |
+| When a remark of the owner is captured as a principle | `_system/docs/constitution-capture.md` |
+| Folder routing; inbox sources | `_system/registries/FOLDERS.md`; `_system/registries/SOURCES.md` |
+| Changing the engine: where to start | `dev/README.md` in the repository root |
 
 A skill that finds itself making a non-obvious judgement should consult
 the relevant long-form file before acting, and surface a CLARIFICATION

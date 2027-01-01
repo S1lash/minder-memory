@@ -3,7 +3,7 @@
 
 The product this engine implements is Minder Memory (short form: Minder Mem).
 Every surface that still says the previous name is rewritten by THIS module,
-never by a second sed somewhere else: migration 032 runs it on a friend's clone,
+never by a second sed somewhere else: migration 032 runs it on a user's clone,
 the maintainer runs it on the authoring base and on the repositories that hold
 paths into it. One map, one rename rule — so two surfaces can never drift apart
 by having been renamed by two different lists.
@@ -24,8 +24,13 @@ Never touched:
   renames the variables it owns; renaming one of theirs breaks the pair.
 - `zettelkasten/_system/state/secrets.enc.json` — the store itself, for the
   same reason and because its values are encrypted, so a change goes unseen.
-- `docs/CHANGELOG.md` and `zettelkasten/5_meta/DECISION_LOG.md` — release and
-  decision history; each carries its own note of the rename.
+- `docs/CHANGELOG.md` and the decision log — release and decision history;
+  each carries its own note of the rename. The log is `dev/decisions.md`; its
+  former path `zettelkasten/5_meta/DECISION_LOG.md` stays listed while a clone
+  can still hold it ("[m] migrations only", a kept-local copy), and the current
+  one because an update can land `dev/` before this migration runs.
+- A file whose text is the one the installed release ships: the engine has written it with the
+  rename in mind, and a page may name the former product on purpose.
 - Any `.git` directory, generated output, binaries, files that are not UTF-8.
 
 Naming style (one rule, everywhere): the product is «Minder Memory» in prose,
@@ -132,7 +137,7 @@ _OWNER_BASE = None
 # Token map — ORDERED. Earlier rules win; each is applied over the whole text.
 # -----------------------------------------------------------------------------
 
-_SKILL_ALT = "|".join(re.escape(n) for n in ownership.ENGINE_SKILL_NAMES)
+_SKILL_ALT = "|".join(re.escape(n) for n in ownership.ENGINE_LEGACY_SKILL_NAMES)
 
 TOKEN_MAP: tuple[tuple[str, str], ...] = (
     # Composite product-name forms first, so the bare forms below never see them.
@@ -154,6 +159,7 @@ TOKEN_MAP: tuple[tuple[str, str], ...] = (
     (r"\bA0-ZTN\b", "A0-Minder-Memory"),
     (r"\btoZTN\b", "to-Minder-Memory"),
     (r"\bZtn\b", PRODUCT_NAME),
+    # The three skills retired before 1.0.0: renamed EARLY, with whatever follows them.
     (r"\bztn-(check-content|sync-pull|backfill-concepts)\b", SKILL_PREFIX + r"\1"),
     # The engine's own slug identifiers, renamed whole and EARLY — before the
     # generic `ztn-` rule can splice the product into the middle of one and
@@ -189,11 +195,9 @@ TOKEN_MAP: tuple[tuple[str, str], ...] = (
     # ONLY the variables the engine itself owns — see ENGINE_ENV_NAMES.
     (r"\bZTN_(" + _ENGINE_ENV_ALT + r")\b", ENV_PREFIX + r"\1"),
     # The two commands in their former flat spelling (`/ztn-recap`) answer to
-    # the namespace now; the same for the wrong form an earlier map produced.
+    # the namespace now. `minder-mem-recap` is no former name: the skill's folder has it.
     (r"/ztn-(recap|search)\b", "/" + SKILL_NAMESPACE + r"\1"),
     (r"\bztn-(recap|search)\b", SKILL_NAMESPACE + r"\1"),
-    (r"/minder-mem-(recap|search)\b", "/" + SKILL_NAMESPACE + r"\1"),
-    (r"\bminder-mem-(recap|search)\b", SKILL_NAMESPACE + r"\1"),
     # Skills, commands, the agent, the temp-dir prefixes.
     (r"\bztn-roles-(?![a-z]+-)", SKILL_PREFIX + "roles-"),                       # the roles tick's temp-dir prefix
     (r"\bztn-(" + _SKILL_ALT + r")-skill\b", SKILL_PREFIX + r"\1-skill"),   # the quick-reference card ids
@@ -244,7 +248,7 @@ _CODE_SAFE_RULES = frozenset({
     r"\bMINDER_ZTN_", r"\bZTN_(" + _ENGINE_ENV_ALT + r")\b",
     r"/ztn:", r"\bztn:(?=[a-z])",
     r"\bztn-roles-(?![a-z]+-)", r"\bztn-(" + _SKILL_ALT + r")-skill\b", r"\bztn-(" + _SKILL_ALT + r")(?![\w-])", r"\bztn-(?=[*{])", r"\bZTN-MVP\b", r"\bnon-ZTN\b", r"\bZTNs\b",
-    r"/ztn-(recap|search)\b", r"\bztn-(recap|search)\b", r"/minder-mem-(recap|search)\b", r"\bminder-mem-(recap|search)\b",
+    r"/ztn-(recap|search)\b", r"\bztn-(recap|search)\b",
     r"\bztn_(search|get|query|recent|save)\b", r"\bztn\.recall\b", r"-ztn\.minder\.host\b",
     r"\bztn\.([A-Za-z0-9_-]+)\.minder\.host\b", r"\bztn_per_ip\b", r"\bsync-ztn-",
     r"\bztn-deploy-key\b", r"\bztn_deploy_key\b", r"\bA0-ZTN\b",
@@ -379,6 +383,7 @@ NEVER_TOUCH: tuple[str, ...] = (
     ".git/",
     "zettelkasten/_sources/",
     "docs/CHANGELOG.md",
+    "dev/decisions.md",
     "zettelkasten/5_meta/DECISION_LOG.md",
     "zettelkasten/5_meta/help/",   # derived from docs/ by seed.sh --refresh-help; regenerated, never rewritten
     # A credential key is the OWNER's name for something outside the repository.
@@ -503,6 +508,20 @@ def _candidates(root: Path) -> list[str]:
     return sorted(found)
 
 
+def _as_released(root: Path) -> set[str]:
+    """The files that hold the installed release's text; empty where no release can be read."""
+    from lib import landing  # noqa: PLC0415 — it reads this map in its turn
+
+    git = landing.Git(root)
+    try:
+        commit = landing.installed_here(git)
+        tree = landing._tree(git, commit) if commit else {}
+        disk = landing.Worktree(git).read(tree)
+    except (landing.LandingError, OSError):
+        return set()
+    return {rel for rel, (_, text) in tree.items() if disk[rel] == text}
+
+
 def _count_tokens(text: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for m in re.finditer(r"[A-Za-z0-9_./:{}$\-]*(?:[zZ][tT][nN]|ЗТН|зтн)[A-Za-z0-9_./:{}\-]*", text):
@@ -588,7 +607,12 @@ def run(root: Path, *, dry_run: bool,
     # the question «what was already unsaved?» can no longer be asked.
     unsaved, untracked = _git_unsaved(root)
     dirty = unsaved if skip_dirty else set()
+    released = _as_released(root) if use_git else set()
+    from lib import landing  # noqa: PLC0415 — it reads this map in its turn
+    work = landing.Work(root)
     for rel in _candidates(root):
+        if rel in released:
+            continue
         if any(rel == e.rstrip("/") or rel.startswith(e.rstrip("/") + "/") for e in exclude):
             continue
         if rel in dirty:
@@ -605,6 +629,12 @@ def run(root: Path, *, dry_run: bool,
                             tokens=_count_tokens(target + " " + rel), kind="relink", cls=classify(rel))
             report.changes.append(change)
             if not dry_run:
+                was, now = (t.replace(os.sep, "/").encode("utf-8", "surrogateescape")
+                            for t in (target, new_target))
+                if new_rel != rel:
+                    work.moves(rel, new_rel, was, now)
+                else:
+                    work.writes(rel, was, now)
                 src.unlink()
                 dst = root / new_rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -646,6 +676,10 @@ def run(root: Path, *, dry_run: bool,
                                      tokens=tokens, kind=kind, cls=classify(rel)))
         if dry_run:
             continue
+        if new_rel != rel:
+            work.moves(rel, new_rel, raw, new_text.encode("utf-8"))
+        else:
+            work.writes(rel, raw, new_text.encode("utf-8"))
         if new_text != text:
             src.write_bytes(new_text.encode("utf-8"))
         if new_rel != rel:
@@ -668,7 +702,8 @@ def run(root: Path, *, dry_run: bool,
     report.rewritten_unsaved = sorted(_display(p) for p in changed & untracked)
     # Residue: what still matches after the run (or would, in a dry run).
     for rel in _candidates(root):
-        if any(rel == e.rstrip("/") or rel.startswith(e.rstrip("/") + "/") for e in exclude) or rel in dirty:
+        if any(rel == e.rstrip("/") or rel.startswith(e.rstrip("/") + "/") for e in exclude) \
+                or rel in dirty or rel in released:
             continue
         p = root / rel
         if not p.is_file() or p.is_symlink():

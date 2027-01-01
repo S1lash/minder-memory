@@ -48,7 +48,7 @@ from check_update import (  # noqa: E402
     own_name_rows,
     pre_032_commit,
 )
-from lib import ownership  # noqa: E402
+from lib import landing, ownership  # noqa: E402
 from lib.portable import configure_std_streams, read_text_utf8, write_text_utf8  # noqa: E402
 
 CLARIFICATIONS = Path("zettelkasten/_system/state/CLARIFICATIONS.md")
@@ -157,7 +157,8 @@ def run(repo_root: Path, *, dry_run: bool) -> dict:
         return result
 
     target = repo_root / CLARIFICATIONS
-    text = read_text_utf8(target) if target.is_file() else "# Clarifications Needed\n\n## Open Items\n"
+    raw = target.read_bytes() if target.is_file() else None
+    text = read_text_utf8(target) if raw is not None else "# Clarifications Needed\n\n## Open Items\n"
     subject = _subject_line(findings)
     if SOURCE_LINE in text and subject in text:
         # Idempotent by the question, not by a timestamp: the same paths raised
@@ -191,6 +192,7 @@ def run(repo_root: Path, *, dry_run: bool) -> dict:
     else:
         new_text = text.rstrip("\n") + "\n\n" + OPEN_ITEMS + "\n" + item
     target.parent.mkdir(parents=True, exist_ok=True)
+    landing.Work(repo_root).writes(CLARIFICATIONS.as_posix(), raw, new_text.encode("utf-8"))
     write_text_utf8(target, new_text)
     return result
 

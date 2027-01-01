@@ -16,10 +16,18 @@ disable-model-invocation: false
 
 # /minder:mem:person:add — add a person from their mentions
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 A person in the base is a row in `3_resources/people/PEOPLE.md` plus a profile
 `3_resources/people/{id}.md`, and both are born one way only: the people core
-turns candidates into a person (`_system/docs/SYSTEM_CONFIG.md` →
-`## People Lifecycle`). This skill is the owner's door to that path. The owner
+turns candidates into a person (`_system/docs/people.md → Invariants`;
+that file is not there: the section People Lifecycle of `_system/docs/SYSTEM_CONFIG.md`). This skill is the owner's door to that path. The owner
 names someone; the skill finds where the base already met them and makes the
 person from those fragments, so every fact in the profile has a source and
 every link is a recorded, reversible decision.
@@ -32,9 +40,6 @@ people, so after a person is made, the next mention that carries no surname is a
 question again rather than a link — with the owner's last answer about that name
 in the item, so it is one line to answer. Say so when it comes up; discovered on
 the third week it reads as the base forgetting, and it is the opposite.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
 
 ## When to invoke
 
@@ -75,22 +80,19 @@ operation are in `python3 _system/scripts/people_core.py <operation> --help`.
 
 ## Flow
 
-### Step 1 — Locks
+### Step 1 — Is the base free
 
-Read all seven lock files under `_sources/`: `.processing.lock`,
-`.maintain.lock`, `.lint.lock`, `.agent-lens.lock`, `.content.lock`,
-`.resolve.lock`, `.roles.lock`.
+Inside a `/minder:mem:resolve-clarifications` session go straight to Step 2: that session
+holds the base, and Step 4 works under its lock. Otherwise:
 
-- **Any present, and this skill is not running inside a
-  `/minder:mem:resolve-clarifications` session** → tell the owner, in plain
-  words, what is running now (processing notes, the nightly check, a role…) and
-  stop. Nothing is written.
-- **Inside a resolve session** — that session created `.resolve.lock` in this
-  conversation. Its `.resolve.lock` is not a competitor; any of the other six is,
-  and stops the skill the same way.
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for person-add
+```
 
-A lock older than two hours is named as probably stale; it is never deleted by
-this skill.
+Exit 0: go on. Exit 1: tell the owner, in plain
+words, what is running now (processing notes, the nightly check, a role…) and stop;
+nothing is written. When it says that the lock is a leftover of a crashed run, name it,
+ask, and only after a yes run `locks.py clear <skill>`.
 
 ### Step 2 — Which fragments are this person
 
@@ -121,8 +123,7 @@ keeps its link; it is not split here. Say that it will come back as a question.
 ### Step 3 — Draft the profile (M2)
 
 Apply **M2** (below) to every occurrence of the chosen candidates. Derive the
-`id` by the person-id rule in `_system/docs/SYSTEM_CONFIG.md` →
-`### Entity IDs (people, projects)`: the first name as the owner says it plus
+`id` by the person-id rule in `_system/docs/people.md → Person id`: the first name as the owner says it plus
 the surname, through `identity_slug`:
 
 ```bash
@@ -139,9 +140,14 @@ quote carries go to `## Мои наблюдения` by the owner's own hand lat
 
 ### Step 4 — Create, then offer the rest
 
-Take `.resolve.lock` (skip when inside a resolve session): create
-`_sources/.resolve.lock` with `{ISO timestamp} — /minder:mem:person:add`. From
-here to the end of this step, release it in a `finally` — on success, on a core
+Take the lock — inside a resolve session with `--under {token of that session}`:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire person-add
+```
+
+It prints the token, `{token}` below; exit 1 is the refusal of Step 1. The core knows this lock
+by its file, `.resolve.lock`, which this skill shares with resolve: hence `--lock resolve` below. From here to the end of this step, release it in a `finally` — on success, on a core
 refusal, on the owner stopping, on any error. A lock this skill leaves behind
 stops every pipeline.
 
@@ -151,7 +157,7 @@ stops every pipeline.
 2. **Create.**
 
    ```bash
-   PYTHONIOENCODING=utf-8 python3 _system/scripts/people_core.py create --lock resolve \
+   PYTHONIOENCODING=utf-8 python3 _system/scripts/people_core.py create --lock resolve --lock-token {token} \
      --candidate {X} [--candidate {Y} …] --id {id} --name "{name}" [--role {role}] [--org {org}] \
      --origin {origin} --is-sensitive {true|false} --context-file {path} \
      --basis owner --by person-add
@@ -180,14 +186,14 @@ stops every pipeline.
 4. **Attach the confirmed ones.**
 
    ```bash
-   PYTHONIOENCODING=utf-8 python3 _system/scripts/people_core.py attach --lock resolve \
+   PYTHONIOENCODING=utf-8 python3 _system/scripts/people_core.py attach --lock resolve --lock-token {token} \
      --candidate {X} [--candidate {Y} …] --person {id} --basis owner --by person-add
    ```
 
    The core learns aliases itself on `basis: owner`: a fragment whose full name
    differs from the person's keys adds that name to `aliases:` of the profile. A
    bare first name never becomes an alias.
-5. Release the lock (the `finally`).
+5. Release the lock (the `finally`): `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py release person-add --token {token}`.
 
 ### Step 5 — One line
 
@@ -241,7 +247,8 @@ template, the registry row, the auto-create rule, the rendering of items.
 - `origin` — from the record of the first occurrence.
 - `is_sensitive` — health, law, personal risk → `true`.
 - `## Контекст` — only facts from the quotes, each with a `[[note_id]]` link to
-  its source.
+  its source. A comparison, a ranking, a number or a cause is written only when the
+  quote states it, between the same two things; in doubt, quote.
 
 Invent nothing.
 
@@ -271,9 +278,23 @@ the form already labels a link to another person.
 ### M5. Item text
 
 - `Evidence` — one line per fact from the quotes.
-- `Competitors` — every compatible person: what fits, what does not.
+- `Competitors` — every compatible person, and everybody of `same_record`, by
+  surname when there is one: what fits, what does not.
 - `Context` — 2–4 sentences in plain language: who this probably is, why it was
   not decided automatically, what is needed from the owner.
+- The reason is the one in `why`, said in words, and no other: `no_surname` — no surname was
+  heard; `several_people` — more than one known person carries this full name;
+  `different_full_name` — two full names that are different people;
+  `surname_differs` — close to a known surname, but not it; `role_conflict` — the
+  mentions name roles that contradict; `flagged` — the capture doubted the name;
+  `relative` — somebody else has this surname; `forgotten_person` — like a person the
+  owner removed; `not_enough_known` — no quote with the full name, role and
+  organisation; `policy` — nothing stands in the way, the owner asked to decide.
+- Roles and organisations in the owner's language, never as codes
+  (`role/…`, `org/…`, a kebab-case id).
+- Nobody is called the only one of a name while `same_record` or `compatible` holds
+  anybody.
+- Nothing that no quote says.
 - `dismiss_reason` — `one_off` or `not_person`, carried by a `person-dismiss`
   item and by no other. The reason is a field, never a word inside `Proposal`:
   the owner reads that line in their own language, and a rule that greps an
@@ -308,11 +329,13 @@ No engine terms.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| A lock is present at Step 1 | A pipeline or a resolve session is running | Say which and stop; run again when it finishes |
+| The base is held at Step 1 | A pipeline or a resolve session is running | Say which and stop; run again when it finishes |
 | `match` returns nothing | The name was never heard in a processed note, or under another first name | Ask whether they appear under another name; otherwise stop at Step 2 |
 | `E_NOT_OPEN` | The fragment was attached or dismissed since the item was written | Show its state, drop it, continue with the rest |
 | `E_CONFLICT` | A registry person shares or nearly shares the surname | Owner decides: namesake → `--accept-conflicts`; same person → stop |
 | `E_ID_TAKEN` | The id is used, retired or was created earlier | Another id; a namesake takes a role suffix |
+| `E_NAME_QUESTION` on attach | The name is a question about somebody in the registry, whoever was proposed | Only the owner's word links it: ask, then `--basis owner` |
+| `E_PROFILE_UNREADABLE` | A profile exists and cannot be read, so its aliases are unknown | Name the file to the owner; nothing was written. Repeat once it is repaired |
 | `E_EXCLUDED` on attach | An occurrence rules this person out | Leave that fragment; it stays a question |
-| Exit 3 `E_LOCK_NOT_HELD` | `.resolve.lock` was not created, or was removed mid-step | Recreate the lock and repeat the call; the core wrote nothing |
+| Exit 3 `E_LOCK_NOT_HELD` | The lock of Step 4 was not taken, or is another run's by now | Take it again and repeat the call; the core wrote nothing |
 | Exit 4 `E_STATE_CHANGED` | Another writer changed the people state underneath | Re-read the fragments and repeat from Step 2 |

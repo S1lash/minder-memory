@@ -35,4 +35,4 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-python3 "$SCRIPT_DIR/_033_own_names.py" --repo-root "$REPO_ROOT" "$@"
+bash "$REPO_ROOT/scripts/lib/interpreter.sh" "$SCRIPT_DIR/_033_own_names.py" --repo-root "$REPO_ROOT" "$@"

@@ -90,7 +90,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import tick_identity  # noqa: E402
+from lib import landing, tick_identity  # noqa: E402
 from lib.portable import configure_std_streams  # noqa: E402
 
 ZERO = "0" * 40
@@ -790,11 +790,14 @@ def apply(repo: Path, plans: list[dict], emit_assignment: bool) -> dict:
     if unwritable:
         return {"refused": "unwritable-targets", "paths": sorted(unwritable), "applied": []}
 
+    work = landing.Work(repo)
     applied: list[str] = []
     residue: list[dict] = []
     for p in plans:
         for item in p["restore"]:
             try:
+                # Nothing here is an open edit of the owner's: `dirty` was asked above.
+                work.puts({item["path"]: item["blob"]})
                 write_blob(repo, item["path"], item["blob"], item.get("mode", "100644"))
             except (OSError, GitFailed) as exc:
                 return {"refused": "write-failed", "applied": sorted(applied),

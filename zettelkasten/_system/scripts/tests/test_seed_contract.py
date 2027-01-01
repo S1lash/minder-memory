@@ -10,7 +10,7 @@ Coverage:
 - skill-seed (.template kept) and layered (.template.yaml) and whitelist do NOT trip the leak check
 - detects owner .local.yaml leak
 - detects layered baseline divergence (tuning leak)
-- static: seed_skill not subset of template
+- static: seed_skill not subset of engine
 - static: template path under an engine directory (double-ship regression)
 """
 
@@ -39,13 +39,13 @@ class TestStaticChecks(unittest.TestCase):
     def test_real_manifest_passes(self) -> None:
         self.assertEqual(G.static_checks(self.manifest, _REPO), [])
 
-    def test_seed_skill_must_be_subset_of_template(self) -> None:
+    def test_seed_skill_must_be_subset_of_engine(self) -> None:
         bad = dict(self.manifest)
         bad["seed_skill"] = list(self.manifest.get("seed_skill", [])) + [
             "zettelkasten/_system/state/NOPE.template.md"
         ]
         v = G.static_checks(bad, _REPO)
-        self.assertTrue(any("not in template" in x for x in v), v)
+        self.assertTrue(any("not in engine" in x for x in v), v)
 
     def test_template_under_engine_dir_is_double_ship(self) -> None:
         # Regression guard for the threshold bug: a seed listed in template: that
@@ -74,10 +74,12 @@ class TestScanSkeleton(unittest.TestCase):
         return {
             "template": [
                 "zettelkasten/_system/SOUL.template.md",
+            ],
+            "engine": [
+                "zettelkasten/_system/scripts/",
                 "zettelkasten/_system/state/insights-config.yaml.template",
                 "zettelkasten/_system/state/content-pipeline-state.template.json",
             ],
-            "engine": ["zettelkasten/_system/scripts/"],
             "seed_skill": [
                 "zettelkasten/_system/state/insights-config.yaml.template",
                 "zettelkasten/_system/state/content-pipeline-state.template.json",

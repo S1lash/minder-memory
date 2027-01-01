@@ -87,6 +87,15 @@ class CreateRuleTests(unittest.TestCase):
         self.assertEqual(out["failed_rules"], [])
         self.assertEqual(out["occurrence"]["candidate_id"], CID)
 
+    def test_r3_knows_an_alias_of_three_words(self):
+        """An alias answers for the whole written name, and is read whole."""
+        whole = "Ивантест Тестович Новиков"
+        said = occ(name_written=whole, name_display=whole, quote=f"{whole} из example-org ответил.")
+        known = pl.PersonRecord("ivan-primerov", "Иван Примеров", (whole,))
+        self.assertEqual(rule([said], registry=[known])["failed_rules"], ["R3"])
+        other = pl.PersonRecord("ivan-primerov", "Иван Примеров", ("Ивантест Другович Новиков",))
+        self.assertTrue(rule([said], registry=[other])["eligible"])
+
     def test_two_token_display_carries_the_surname(self):
         out = rule([occ(name_display="Ивантест Новиков", surname_display=None)])
         self.assertTrue(out["eligible"], out["failed_rules"])

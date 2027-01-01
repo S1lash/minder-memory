@@ -33,6 +33,20 @@ fetch + checkout. One file per breaking engine change.
   the clone) and `035` (returning content a stale scheduler delivery deleted).
   Anything that does not meet all five reports and asks; that is the default, and
   the exception is deliberately hard to reach.
+- **It names what it writes, so that the update's commit holds it.** The commit takes no file it
+  cannot account for, because the owner may save a note while the update runs. A migration that is
+  recorded as applied while its files stay uncommitted reaches the owner's other machines as done and is
+  not, and is lost when the working tree is thrown away. A Python program names each change just before
+  it makes it, with the text it read: `landing.Work(root)`, then `writes`, `moves`, or `puts` for a text
+  of the clone's own history. A shell script names it right after: `bash scripts/lib/interpreter.sh
+  scripts/lib/landing.py wrote -- <path>`, with `--from <old>` for a file it moved and `--was <file>`
+  for one it edited. The runner tells the migrations to do so also where an older program started it,
+  and in any other run the calls do nothing. **A file that held an open edit of the owner's, or got one
+  meanwhile, may still be converted; it is then left out of the commit and named.** Work a migration
+  hands to a skill is not its own: such a migration exits non-zero until that work is done, and
+  `/minder:mem:save` saves it. `test_migrations_commit.py` runs every migration that writes in owner
+  space and allows nothing in the tree after the commit but what the owner had open; a new one gets its
+  case there.
 - Keep migrations small and reversible.
 - **Declared kind — `structural` vs `heal`.** Every migration states, in a
   header comment on the second line, what its failure means:
@@ -85,10 +99,11 @@ fetch + checkout. One file per breaking engine change.
   | `033` names an earlier rename damaged | heal | it only RAISES a question with the owner; a clone where it never ran is unwarned, not broken, and a notice must never be able to block an update. It also NEEDS the retry `heal` gives it: on a first update the state it reads has not been committed yet, so it exits non-zero, is recorded `partial`, and looks for real on the next one — a `structural` migration here would abort the update, and a migration that exited 0 would be retired before it ever looked |
   | `036` hot-context wiring | heal | it runs the same installer `031` runs, and is a `heal` where `031` is `structural`, because the installer writes the new wiring before removing the old: a failed run never leaves sessions loading less than before (if only the removal failed, they load the new imports and the old links side by side). The installer exits non-zero whenever it cannot remove one of this clone's old links, so the migration is retried rather than retired |
   | `037` converge clones and backups | heal | it re-runs the installer for clones that already ran `036`, so a second clone's old links and a pile of CLAUDE.md backups go too; failing leaves the `036` wiring working, so the update continues and retries |
+  | `040` base line in the block | heal | every step of the installer leaves a machine that works, and before the update is committed the entries an older installer rendered go on answering; a failure costs nothing but the retry |
 
   The distinction is not stylistic. A repair of historical data used to abort
   the whole update and stay unrecorded, so every future update re-ran it and
-  re-aborted at the same point; a friend's clone was unable to update for weeks
+  re-aborted at the same point; a user's clone was unable to update for weeks
   because of one. **A repair of old data must never be able to block a future
   engine update** — and neither may a notice.
 
@@ -104,7 +119,7 @@ fetch + checkout. One file per breaking engine change.
   Never write either file from a migration; the runner owns them.
 
 - **Cross-platform — Windows + macOS + Linux (HARD RULE).** A migration runs on
-  EVERY friend's machine, so it MUST work on all three. macOS ships **bash 3.2**
+  EVERY user's machine, so it MUST work on all three. macOS ships **bash 3.2**
   (no `mapfile`/`readarray`/`declare -A`/`${x^^}`); Windows runs Git Bash. Use
   `python3` for logic; portable commands only (no `md5`/`md5sum` split, use
   `sed -i.bak` not `sed -i`/`sed -i ''`, no `readlink -f`); resolve paths from
@@ -112,7 +127,7 @@ fetch + checkout. One file per breaking engine change.
   `bash`/`python3` (no exec-bit reliance). `.sh` stays LF (`.gitattributes`
   enforces it — a CRLF migration breaks bash on a Windows checkout). Verify with
   `/bin/bash -n <migration>.sh` on macOS before shipping. Full rule:
-  `_system/docs/ENGINE_DOCTRINE.md §3.9`.
+  `dev/scripts.md → Portability`.
 
 ## Helpers beside a migration
 
@@ -127,7 +142,8 @@ it as a migration of its own (`pending()` globs `*.sh`).
 - `_032_minder_memory_rebrand.py` — the rename engine: the one token map and
   path rule that turned the former product name into Minder Memory. Migration
   `032` runs it over the clone; the maintainer ran it over the authoring base
-  and the sibling repositories.
+  and the sibling repositories, and it leaves a file alone whose
+  text is the installed release's own.
 - `_033_own_names.py` — migration `033`'s producer: the names an earlier
   release's map renamed out from under the owner, raised as one clarification
   with the text from before the rename beside the text now. It rewrites
@@ -135,6 +151,13 @@ it as a migration of its own (`pending()` globs `*.sh`).
   `scripts/check_update.py`, which the post-update check uses too. The import
   runs migration → permanent script and never the other way, so retiring the
   migration cannot take the check down with it.
+
+- `_039_finish_the_move.py` — migration `039`'s question: would landing the
+  installed release (`scripts/lib/landing.py`), or retiring its documents, still
+  change a file here? While it would, it prints the one command that finishes it.
+  In a clone whose release is from before the move it stays unanswered, and the
+  next update asks again. All it writes is a committed skill of the owner's that
+  an older update text removed from `.claude/skills/`.
 
 ## The floor
 
@@ -146,7 +169,7 @@ current engine.
 
 ## When to author one
 
-Whenever an engine change requires friends to do something other than
+Whenever an engine change requires users to do something other than
 "pull the new files". Examples:
 
 - A skill is renamed (need to remove the old `~/.claude/skills/foo`

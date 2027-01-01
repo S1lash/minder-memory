@@ -1,5 +1,36 @@
 ---
 last_updated: 2026-05-02
+registry:
+  identity: the audience tag an entity's `audience_tags` carries
+  writers:
+    - scripts/lib/spec_sections.py   # the spec sections, and nothing else
+    - zettelkasten/_system/scripts/add_extension.py   # rows of `## Extensions`, run by /minder:mem:resolve-clarifications on the owner's yes
+  readers:
+    - zettelkasten/_system/scripts/_common.py
+    - zettelkasten/_system/scripts/emit_batch_manifest.py
+    - zettelkasten/_system/scripts/lint_concept_audit.py
+    - zettelkasten/_system/scripts/rewrite_manifest_violations.py
+  completeness:
+    kind: closed
+  checked_by: check_registries
+  # Every heading of this file is in exactly one list. A spec section is
+  # engine text, byte-identical in every live file; an owner section is the
+  # owner's, to the next heading of its own level or higher.
+  spec_sections:
+    - "_preamble"
+    - "## Why three privacy axes, not one"
+    - "## What an audience tag means"
+    - "### The canonical five"
+    - "### Why flat (no hierarchy)"
+    - "### Why empty `[]` means owner-only"
+    - "### Why `is_sensitive` is orthogonal"
+    - "## Format (extensions)"
+    - "## Semantics"
+    - "## On violation — autonomous resolution (no CLARIFICATIONs)"
+    - "## Heuristics for novel cases"
+    - "## Examples"
+  owner_sections:
+    - "## Extensions"
 ---
 
 # Audiences Registry
@@ -28,7 +59,7 @@ doctrine; the third is a plain boolean.
 
 A note can be `origin=work, audience_tags=[friends], is_sensitive=false`
 ("captured during work hours, but it's a thought meant to share
-with friends, no special handling"). Each axis varies independently;
+with the `friends` circle, no special handling"). Each axis varies independently;
 no axis subsumes another.
 
 ---
@@ -54,7 +85,7 @@ extensions, not by redefinition.
 | Tag | Meaning | What distinguishes it |
 |---|---|---|
 | `family` | Owner's immediate family circle | Kinship-bound; the tightest social ring; spouse, parents, siblings, children. Default audience for intimate life details. |
-| `friends` | Owner's friend circle | Voluntary chosen relationships, non-transactional. Distinct from `family` (kinship) and from `professional-network` (career-instrumental). |
+| `friends` | The owner's chosen close circle | Voluntary chosen relationships, non-transactional. Distinct from `family` (kinship) and from `professional-network` (career-instrumental). |
 | `work` | Current work team / colleagues | Bounded by the owner's current employment / project context. NOT past colleagues, NOT the broader industry. |
 | `professional-network` | Broader career-relevant relationships | Past colleagues, mentors, conference contacts, "LinkedIn audience". Public-professional voice — what you'd say in a public industry forum. |
 | `world` | Public broadcast | Anyone, including strangers. Twitter posts, public blog. |
@@ -74,7 +105,7 @@ silently drops the extension at load time (the canonical wins).
 
 `world ⊃ friends ⊃ family` looks plausible but is wrong in practice.
 Real sharing patterns are not inclusive: a public Twitter post may
-not be something you'd send to your close friends (different voice,
+not be something you'd send to the people tagged `friends` (different voice,
 different framing); a thought intimate enough for family is not
 "public-but-also-private". Treating tags as flat forces deliberate
 choice — `[work, friends]` says "I want both circles, separately"
@@ -197,9 +228,12 @@ time when the model's intended audience semantically fits a canonical
 
 - **Is the owner using a tag I've never seen?** Don't guess. The
   engine silently drops it (entity falls back to `[]` — owner-only,
-  the safest outcome). If owner wants the tag accepted, they add a
-  row to the Extensions table below; subsequent emissions accept it.
-  No CLARIFICATION — fail-closed by drop is the contract.
+  the safest outcome). If the owner wants the tag accepted, they say so
+  and `/minder:mem:resolve-clarifications` adds the row to the Extensions
+  table below. No CLARIFICATION — fail-closed by drop is the contract.
+  A table that cannot be read is another matter: notes keep their tags,
+  the manifest leaves out those nobody can check, and lint raises one
+  question naming the file and the line.
 
 - **Is the same content captured for different audiences in
   different notes?** That's expected. Audience is per-entity, not
@@ -239,8 +273,8 @@ Append rows below. Append-only — to retire a tag, change `Status` to
 | Health note for me + spouse | `[family]` | true |
 | Twitter post | `[world]` | false |
 | LinkedIn-grade thought | `[professional-network]` | false |
-| Stoic reflection for friends | `[friends]` | false |
-| Cross-shared (work + friends) | `[work, friends]` | false |
+| Stoic reflection to share with your close circle | `[friends]` | false |
+| Cross-shared (`work` + `friends`) | `[work, friends]` | false |
 
 ---
 

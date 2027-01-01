@@ -35,7 +35,7 @@ All four skills emit into one shape distinguished by the top-level
 ## Schema location and version evolution
 
 - **Active schema:** `v2.json` in this directory. `$id` =
-  `urn:minder-memory:manifest-schema:v2.5` (URN — no URL resolution, no domain
+  `urn:minder-memory:manifest-schema:v2.6` (URN — no URL resolution, no domain
   commitment, consumer-agnostic). Draft 2020-12.
 - **Past schemas** stay in this directory unchanged
   (`v2.json` → `v2.1.json` → `v3.json` …). Old batches keep
@@ -54,6 +54,7 @@ All four skills emit into one shape distinguished by the top-level
 | Remove deprecated field | MAJOR | Consumer rejects with loud error. |
 | Change field semantics | MAJOR | Consumer rejects; explicit migration shim. |
 | Restructure section | MAJOR | Consumer rejects. |
+| Constrain a string field's producer values to an existing registry's ids | MINOR | The field's type does not change; its description names the registry, and the README maps every former value to its id, so a consumer reading batches from both sides of the bump joins them to one vocabulary. |
 
 **Forward-compat slot.** Every section accepts `section_extras: jsonb`
 for fields not yet promoted to schema. A top-level `section_extras`
@@ -64,7 +65,7 @@ coordinating a major bump.
 ### SemVer log
 
 One of the two sanctioned exceptions to the «no version history in doc
-bodies» rule (`CONVENTIONS.md`): the schema contract IS its version
+bodies» rule (`dev/writing.md → The present-tense defect list`): the schema contract IS its version
 log. Entries describe what changed and why, so a consumer can decide
 whether to update.
 
@@ -73,7 +74,20 @@ whether to update.
 | 2.2 | Add `technical` to `concepts.upserts[].type` enum (additive). | Producer-emitted category observed in real batches (e.g. `20260514-103200-process`); owner-approved trade-off 2a in resolve-clarifications session 2026-05-18. |
 | 2.3 | `processor` and `captured_by` name the product's namespace `minder:mem:<pipeline>`; the schema `$id` moves to `urn:minder-memory:…`. The former spelling is rejected; batches written before engine 1.0.0 validate after migration 032 has rewritten them. | Product rename (ADR-029). Not additive by the letter of the rules, shipped as MINOR because no consumer of the former spelling exists and the on-disk batches are rewritten in the same update. |
 | 2.4 | Add optional `constitution.alignment` — `candidates_considered` per eligibility path plus `checked` (additive). | A step that checks nothing because it found nothing and one that checks nothing because its selector cannot match its layer are indistinguishable in every other artefact a run emits; the second held undetected for months. The counts are the only signal that separates them, and `/minder:mem:lint` A.14 reads them. |
-| 2.5 | Remove `tier`, `tier_suggested` and `mention_count_delta` from `tier1_person_entry`. | The people registry has no tier column (`SYSTEM_CONFIG.md → People Lifecycle`). Not additive by the letter of the rules; shipped as MINOR because no consumer of these fields exists. |
+| 2.5 | Remove `tier`, `tier_suggested` and `mention_count_delta` from `tier1_person_entry`. | The people registry has no tier column (`_system/docs/people.md → Mention counting`). Not additive by the letter of the rules; shipped as MINOR because no consumer of these fields exists. |
+| 2.6 | `sources_processed[].source_type` carries a `SOURCES.md` id — the `_sources/processed/<id>/` segment — or `unknown`, in place of the producer's own names; the alias table below maps each former value. | A consumer joins `source_type` to the producing clone's source registry. Batches from before the bump keep their values; the alias table reads them into the same vocabulary. |
+
+#### `source_type` aliases
+
+Batches emitted before 2.6 carry the producer's own name; each maps to the
+`SOURCES.md` id that names the same source.
+
+| Former value | `SOURCES.md` id |
+|---|---|
+| `plaud-transcript` | `plaud` |
+| `claude-session` | `claude-sessions` |
+| `garmin-daily` | `garmin` |
+
 ---
 
 ## Producer-side conformance — valid by construction
@@ -219,7 +233,7 @@ list; ENGINE_DOCTRINE.md §3.8 points here.
   `people-candidates.jsonl`, `people-resolutions.jsonl`. Pre-resolution
   staging and the decisions taken on it; promotion gates on
   `/minder:mem:lint` F.5 (principles) or on `people_core.py` under
-  `SYSTEM_CONFIG.md → People Lifecycle` (people). The batch counter
+  `_system/docs/people.md → Invariants` (people). The batch counter
   `people_occurrences_appended` reports how many occurrences a run
   appended; the occurrences themselves stay in the engine.
 - **Working memory** — `OPEN_THREADS.md`. Until the focus engine arrives.
@@ -227,8 +241,9 @@ list; ENGINE_DOCTRINE.md §3.8 points here.
 - **Audit trails** — every `_system/state/log_*.md` (`log_process.md`,
   `log_maintenance.md`, `log_lint.md`, `log_agent_lens.md`),
   `agent-lens-runs.jsonl`, `check-decision-runs.jsonl`,
-  `identity-gate.jsonl`, `tick-telemetry.jsonl`. Owner-internal feedback
-  substrate, consumed by lenses, by `/minder:mem:lint` A.8 (9) and by
+  `identity-gate.jsonl`, `lint-judgements.jsonl`, `maintain-judgements.jsonl`,
+  `tick-telemetry.jsonl`. Owner-internal feedback
+  substrate, consumed by lenses, by `/minder:mem:lint` A.8 (`identity-gate-unproven`) and by
   future cross-source analysis; not consumer-routable.
 - **Derived / regenerable views** — `CURRENT_CONTEXT.md`,
   `_system/views/INDEX.md`, `lint-context/{daily,monthly}/*`, hub-map
@@ -241,8 +256,13 @@ list; ENGINE_DOCTRINE.md §3.8 points here.
   projects it from the principles it already receives — but `cognitive_axes`
   is not carried on `constitution.principles` in the manifest. When the first such
   consumer exists, add it to the principle emission (a MINOR add via
-  `section_extras`) — the same posture as the two universal baselines
-  (ENGINE_DOCTRINE §3.8).
+  `section_extras`) — the same posture as the two universal baselines below.
+- **The two universal baselines** — `communication-baseline.md` and
+  `advisory-baseline.md`. The owner's own deltas reach a consumer through
+  `constitution_core_view`; the universal floors do not. The first consumer that
+  acts on the owner's behalf needs them: add them then, as
+  `constitution.section_extras.communication_baseline` and
+  `.advisory_baseline` (a MINOR add each).
 
 If a consumer needs any of these, the right answer is to derive them
 itself from the manifests it does receive — not to reach into engine
@@ -347,7 +367,7 @@ EOF
 ```
 
 The same logic runs nightly inside `/minder:mem:lint` Scan H — see
-`integrations/claude-code/skills/minder-mem-lint/SKILL.md`. Validator failures
+`integrations/skills/minder-mem-lint/SKILL.md`. Validator failures
 surface as `manifest-schema-violation: <batch_id>` CLARIFICATIONs in
 the engine, never silently.
 
@@ -357,12 +377,12 @@ the engine, never silently.
 
 - `_system/docs/batch-format.md` — narrative about the
   human-readable `.md` summary that ships next to each `.json`.
-- `_system/docs/SYSTEM_CONFIG.md` — engine contract (locks, append-only,
-  per-entity field schemas).
+- `_system/docs/formats.md` — the fields of each entity;
+  `_system/docs/write-territory.md` — who writes which file.
 - `_system/docs/ENGINE_DOCTRINE.md` §3.8 — the manifest emission
   doctrine across all skills.
 - `_system/registries/CONCEPT_NAMING.md` — concept-name format spec.
 - `_system/registries/AUDIENCES.md` — audience-tag whitelist.
 - `_system/registries/DOMAINS.md` — domains whitelist.
-- `fixtures/` — sanitized example manifests, one per skill, used as
-  schema-evolution regression tests.
+- [fixtures/README.md](fixtures/README.md) — sanitized example manifests,
+  one per skill, used as schema-evolution regression tests.

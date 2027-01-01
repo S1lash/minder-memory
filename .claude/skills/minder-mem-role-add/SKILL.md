@@ -16,7 +16,15 @@ disable-model-invocation: false
 
 # /minder:mem:role:add — the role concierge
 
-A role is a standing job in the owner's Minder: an ordinary Claude Code agent,
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
+A role is a standing job in the owner's Minder: an ordinary agent session,
 run on a schedule with nobody watching, carrying the owner's notes and its own
 memory between runs, bounded only by where it may write. The whole of a role is
 one `role.md` — a small machine-readable header the owner never sees, and three
@@ -84,9 +92,6 @@ the data supports the role, whether the check is honest, what must be disclosed,
 whether to push back — and only then let the owner's profile shape how it reads.
 It never softens a push-back gate, never drops a disclosure, never lets a role
 ship that would produce noise.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
 
 ---
 
@@ -298,8 +303,8 @@ rather keep it, that is a complete answer and you say nothing more about it.
    `role.md` body. Needed for id collisions and for the duplicate gate.
 4. Read `_system/registries/AGENT_LENSES.md` — needed for the lens gate.
 5. Load the reader-alignment set (see «Reader alignment»).
-6. Check the pipeline locks under `_sources/`. A lock does not block the
-   conversation, only the trial run at Step 10 — so note it and continue. If it
+6. Ask who holds the base: `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py
+   check --for role-add`. A held base does not block the conversation, only the trial run at Step 10 — so note it and continue. If it
    is still held when you get there, finish anyway: write the role paused and
    tell the owner the trial has to wait, rather than shipping an untried role
    into tonight's tick.
@@ -686,7 +691,8 @@ different and heavier thing, and it carries two costs you must name before
 choosing it: the audit file it appends to has to be added to the role's write
 list or the guard reverts it, and `record_decision_run.py` auto-commits for some
 callers, so the role must pass `--no-commit` or the tick sees a moved HEAD and
-records the run as an error. Default to not doing this.
+records the run as an error. Its body also names the base: this repository's
+`zettelkasten/`, as an absolute path. Default to not doing this.
 
 **How long it may run.** The default bound lives in `roles_config.py`. Estimate
 from the shape of the work — a role reading three months of records and making
@@ -916,14 +922,21 @@ together.
    another credential and nobody would find out until a run failed.
 4. Never commit. `/minder:mem:save` is the owner's path.
 
-**Hold `.roles.lock` across steps 1-3, release it in a `finally`.** Create
-`<base>/_sources/.roles.lock`, do the three writes, delete it — even on failure.
+**Hold the roles lock across steps 1-3, release it in a `finally`:**
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for role-add
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire roles
+```
+
+`acquire` prints a token; do the three writes, then `locks.py release roles --token
+{token}`, called the same way — even on failure.
 A tick that starts while `role.md` is half-written reads half a role; a tick
 that starts between `role.md` and the credential write dispatches a role whose
 credential does not exist yet and logs an error the owner cannot explain.
-If the lock already exists, a tick is running: **abort and say so**, having
-written nothing. A lock older than two hours is surfaced as a warning, never
-silently deleted.
+Exit 1 of either: another run holds the base — **abort and say which**, having
+written nothing. A leftover of a crashed run is named to the owner and removed
+with `locks.py clear <skill>` only after their yes.
 
 The lock does **not** extend over Step 10's trial run. That trial is
 `/minder:mem:roles --role {id}`, which acquires this same lock itself — holding it here

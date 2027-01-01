@@ -16,7 +16,6 @@
 - [`_system/SOUL.md`](../_system/SOUL.md) — identity summary (Values zone auto-rendered from `core: true` notes)
 - [`_system/state/principle-candidates.jsonl`](../_system/state/principle-candidates.jsonl) — append-only buffer for new candidates
 - [`_system/state/CLARIFICATIONS.md`](../_system/state/CLARIFICATIONS.md) — human-gated resolution queue
-- [`_system/docs/CONVENTIONS.md`](../_system/docs/CONVENTIONS.md) — documentation style rules (binding)
 
 ---
 
@@ -77,7 +76,7 @@ All three generators are orchestrated by `regen_all.py` (and the
 `/minder:mem:regen-constitution` skill). Every pipeline that reads a derived view
 regenerates first — single trigger, one consistent rule.
 
-Shareable exports for external users (wife / friends) are not part of the
+Shareable exports for other people (a partner, a close circle) are not part of the
 current surface set. Principles carry the `scope` field from day one so
 filtering becomes a one-line change when sharing ships.
 
@@ -293,24 +292,9 @@ in knowledge notes.
 
 ## 5. Domains
 
-Closed enum. Every principle carries exactly one domain. A principle that seems to
-straddle two domains is usually either too broad (split it) or belongs in `meta`.
-
-| Domain | What it covers |
-|---|---|
-| `identity` | Who I am. What I will not trade. Self-definition. |
-| `ethics` | What is right / wrong independent of outcome. |
-| `work` | How I approach professional execution, delivery, craft. |
-| `tech` | Engineering judgment: architecture, tooling, code. |
-| `relationships` | How I engage with partners, family, friends, colleagues. |
-| `health` | Body, sleep, energy, longevity-related rules. |
-| `money` | Financial judgment and personal finance principles. |
-| `time` | Attention, cadence, how hours are spent. |
-| `learning` | How I acquire and consolidate knowledge. |
-| `ai-interaction` | Rules for how AI agents should behave on my behalf (meta counter-principles: "don't moralize on trivial decisions", etc.). |
-| `meta` | Principles about the constitution system itself. |
-
-New domains: add to this table first, then scripts and lint pick them up.
+Every principle carries exactly one domain, one of the canonical thirteen. Their
+one home, with what each means for a principle, is
+`_system/registries/DOMAINS.md → What a domain means for a principle`.
 
 ---
 
@@ -366,29 +350,36 @@ explicitly BEFORE implementing").
 ### 7.1 The three scopes
 
 `scope` is a property of the principle used as a **data marker for future
-multi-user scenarios**. In the single-context dogfood phase all three
-scopes are visible to every local consumer — no runtime narrowing is
-applied. When multi-user scenarios land (sharing to wife / friends, MCP
+multi-user scenarios**: it says to whom the principle may be given. It hides
+nothing from the owner or from the owner's own agents, whatever model they
+run on, so all three scopes are visible to every current consumer (§7.2).
+When multi-user scenarios land (sharing with other people, MCP
 tokens, public exports) the filter returns as a one-file change.
 
 | Scope | Future-intended visibility | Current reality |
 |---|---|---|
 | `shared` | Safe to publish — everywhere, external AIs, bootstrap exports. | Visible (same as all). |
-| `personal` | Only local agents of the owner. | Visible (same as all). |
-| `sensitive` | Nothing auto-loads; only on explicit request. | Visible (same as all) in dogfood mode. Reconsidered when sharing ships. |
+| `personal` | Only the owner and the owner's agents. | Visible (same as all). |
+| `sensitive` | Only the owner and the owner's agents; never given to other people, published or exported. | Visible (same as all). |
 
 ### 7.2 Consumer → visibility table (current)
 
-Single-context dogfood: every local consumer sees every active,
-non-placeholder, non-archived principle whose `applies_to` includes the
-consumer tag. Future re-introduction of scope narrowing will fill this
-table with per-consumer subsets.
+Single-context dogfood: every consumer sees every active, non-placeholder,
+non-archived principle whose `applies_to` includes the consumer tag or is
+empty. Future re-introduction of scope narrowing covers consumers that serve
+other people, never the owner's own.
+
+Codex gets the principles Claude Code gets: `claude-code` in `applies_to`
+stands for both, and there is no tag of its own. It sends them to its provider
+in every session; an owner who does not want that leaves Codex out of the
+installation (`docs/privacy.md → Codex`).
 
 | Consumer | Current | Future (multi-user) |
 |---|---|---|
-| Local Claude Code session | All scopes | shared + personal; sensitive on explicit request |
-| `/minder:mem:process` / `/minder:mem:maintain` / `/minder:mem:lint` | All scopes via SOUL.Values + query | shared + personal |
-| Claude Desktop (personal token) | n/a (dogfood offline) | shared + personal |
+| Local Claude Code session | All scopes | All scopes |
+| Codex session on the owner's machine | All scopes | All scopes |
+| `/minder:mem:process` / `/minder:mem:maintain` / `/minder:mem:lint` | All scopes via SOUL.Values + query | All scopes |
+| Claude Desktop (personal token) | n/a (dogfood offline) | All scopes |
 | ChatGPT via public MCP token | n/a | shared only |
 | Bootstrap export to external user | n/a | shared only (physical strip) |
 
@@ -397,13 +388,14 @@ table with per-consumer subsets.
 | Surface | Enforcement | Trust model |
 |---|---|---|
 | Local filesystem (current) | `gen_constitution_core.py` emits one `_system/views/constitution-core.md` with all scopes visible. Consumer filter (`applies_to` includes `claude-code`) is the only active narrowing. | Trusted local; single-user dogfood. |
+| Codex | `gen_constitution_core.py --consumer codex --dry-run` prints the same principles; the installer puts them into the Codex home. | The owner's own agent on another provider; the owner decides whether it is wired. |
 | MCP server (future consumer) | Token → scope-set mapping; server filters **before** emission. Requests outside token scope → 403, not silent skip. | Untrusted client; server enforces. |
 | Bootstrap export (future) | `export_for_sharing.py` physically strips non-shared files from the zip before delivery. | Trust applied at export time; nothing to leak later. |
 
 **Fallback for missing env:** `env.CLAUDE_CONTEXT` unset → treat as `personal`
 context (all three scopes visible). Single-user dogfood default; tightens to
 `work` (shared-only) when work-repo `.claude/settings.json` sets the variable
-explicitly. Multi-user scenarios (MCP with tokens, friend-clones) will invert
+explicitly. Multi-user scenarios (MCP with tokens, clones shared with other people) will invert
 this default — each consumer picks their own context.
 
 ---
@@ -426,7 +418,13 @@ Four writeability levels, from most permissive to most restrictive.
 - Automation **never** creates a new `axiom`. Candidates that look like axioms are
   surfaced via CLARIFICATION; only owner lands them.
 - Auto-merge (L2) requires matching `scope` (never merges `shared` into `personal`
-  or vice versa) and matching `type`.
+  or vice versa) and matching `type`. A candidate that names no scope counts as
+  `personal`; one whose type is `unknown` matches none.
+- An exact duplicate says the same word for word: only case, spacing, final
+  punctuation and which sign marks a pause may differ. A comparison sign, a number,
+  a question mark or a pause in another place makes it another text. When two active
+  principles say those very words, nothing merges by itself. What stays unmerged is
+  put to the owner.
 - `status: placeholder` notes are treated as synthetic test data. They are not
   emitted in shareable exports, not included in `constitution-core.md` even if
   they have `core: true`, and are replaced during content population.
@@ -479,28 +477,9 @@ the principle appears as a dated entry in this section.
 
 ## 10. CLARIFICATION Types
 
-Constitution emits the following CLARIFICATION types into
-`_system/state/CLARIFICATIONS.md`. All are typed for grep + tooling; all reach owner via
-the same existing review flow (no new cadence).
-
-| Type | Emitted by | Trigger | Required human action |
-|---|---|---|---|
-| `principle-stale` | `/minder:mem:lint` Scan F.1 (daily) | `last_reviewed` > 180 days | Confirm / rephrase / deprecate |
-| `principle-drift` | `/minder:mem:process` Step 3.x | Decision contradicts active principle, `confidence ≥ 0.8` | Was deviation intentional? Refine principle, add exception, or reconsider decision |
-| `principle-drift-retro` | `/minder:mem:lint --rescan-drift` (manual) | Historical drift found after principle edit | Same as above; scoped to retrospective decisions |
-| `principle-tradeoff` | `/minder:mem:process` Step 3.x | Decision trades two principles | Confirm the trade-off; optionally log explicit reasoning into the record |
-| `principle-candidate-batch` | `/minder:mem:lint` Scan F.3 (weekly) | Candidates buffer non-empty | Review candidates inline: promote / reject / defer |
-| `principle-automerge-exact` | `/minder:mem:lint` Scan F.5 (daily, info) | Exact content match between candidate and active principle | Info-only; owner may override if absorption was wrong |
-| `principle-automerge-llm` | `/minder:mem:lint` Scan F.5 (daily, info) | LLM-judge verdict `(a)` with `confidence > 0.8` | Info-only; LLM reasoning preserved for audit; override possible |
-| `principle-extended-llm` | `/minder:mem:lint` Scan F.5 (daily, info) | LLM-judge verdict `(b)` with `confidence > 0.8` | Info-only; candidate added as edge-case reference; override possible |
-| `core-bloat` | `/minder:mem:lint` Scan F.6 (daily) | `core: true` count > 10 | Revisit compression — which core entries can be demoted or derived? |
-| `evidence-trail-compact` | `/minder:mem:lint` Scan F.7 (weekly) | Principle Evidence Trail > 50 entries | Choose: LLM-compact / keep / selective |
-| `lint-archive-failure` | `/minder:mem:lint` Scan F.3 (weekly) | Candidate archive write + read-back failed | Investigate; buffer was NOT cleared (candidates preserved) |
-| `soul-manual-edit-to-auto-zone` | `render_soul_values.py` pre-commit | Text between SOUL auto-zone markers differs from expected render without matching `0_constitution/` change | Owner intended to edit a principle but edited the view |
-| `principle-automerge-scope-mismatch` | `/minder:mem:lint` Scan F.5 (daily) | Candidate matches principle semantically but scopes differ | Owner decides which scope is correct before merge |
-
-See [`_system/state/CLARIFICATIONS.md`](../_system/state/CLARIFICATIONS.md) for how types are
-formatted and resolved in-line (this registry is the canonical type list).
+Questions about principles reach the owner like every other one, in
+`_system/state/CLARIFICATIONS.md`. Their types, what each means and what ends it:
+`_system/docs/clarifications.md → Types`, under «Constitution».
 
 ---
 
@@ -518,7 +497,7 @@ How an observation becomes part of the core.
  (3b) Aggregated into weekly F.3 CLARIFICATION
        ↓  [human review — L3, owner promote/reject/defer]
  (4a) Rejected → archived in
-      _system/state/lint-context/weekly/{YYYY-WW}-candidates-archived.jsonl
+      _system/state/lint-context/weekly/{YYYY}-W{WW}-principle-candidates-archived.jsonl
       (never silent delete; full audit trail forever)
  (4b) Deferred → remains in buffer with explicit deferred marker
  (4c) Promoted → new note in 0_constitution/{type}/{domain}/
@@ -560,7 +539,7 @@ Evidence Trail entry, or an archive file. Auditable end-to-end.
   Evidence Trail entry of the form `deprecated — reason: {reason}; status: archived`.
   The `reason: {reason}` payload is the contract-required archival reason
   (Archive Contract Form A constitution-principle exception in
-  `_system/docs/SYSTEM_CONFIG.md`) — do NOT also append a separate
+  `_system/docs/lifecycle.md → Form by entity shape`) — do NOT also append a separate
   `## Archive Note` block. Do not delete the file.
 - **Reviewing** CLARIFICATIONS: normal `CLARIFICATIONS.md` sweep. Constitution
   items mix with all other clarifications; resolve them the same way.

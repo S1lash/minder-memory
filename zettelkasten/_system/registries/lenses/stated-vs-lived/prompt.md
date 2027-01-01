@@ -88,7 +88,7 @@ adherence is X».
 
 ## Domain alignment
 
-Engine doctrine (`ENGINE_DOCTRINE.md` §1.5): the work / personal axis is **owner-defined, not engine-imposed**. Some bases use a binary work + personal split; others use richer domain vocabularies (`identity`, `relationships`, `health`, `learning`, etc); some use blended freelance contexts; some have no work context at all.
+Engine doctrine (`ENGINE_DOCTRINE.md → The work / personal axis — first-class`): the work / personal axis is **owner-defined, not engine-imposed**. Some bases use a binary work + personal split; others use richer domain vocabularies (`identity`, `relationships`, `health`, `learning`, etc); some use blended freelance contexts; some have no work context at all.
 
 **Match domains, do not cross them.** A declaration in domain X should be compared with records in domain X. Determine the domain of a record from `domains: [...]` in frontmatter, from people involved (Org column in PEOPLE.md), or from content. If the base uses a different domain vocabulary than you expect, follow what the base uses — do not impose a default.
 

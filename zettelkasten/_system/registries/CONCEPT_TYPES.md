@@ -1,14 +1,23 @@
 ---
-last_updated: 2026-05-02
-mirror_of: minder/domain/graph/ConceptType.java
+last_updated: 2026-10-12
+registry:
+  identity: the concept-type code a concept entry carries in `type`
+  writers:
+    - maintainer
+  readers:
+    - zettelkasten/_system/scripts/_common.py
+    - zettelkasten/_system/scripts/emit_batch_manifest.py
+    - zettelkasten/_system/scripts/build_concept_registry.py
+  completeness:
+    kind: closed
+  checked_by: check_registries
 ---
 
 # Concept Types Registry
 
-Frozen mirror of Minder's `ConceptType` enum (18 values). Names the
-**kind** of a concept node — what the node represents in the
-knowledge graph — independent of its life-area context (`domains:`)
-or audience scope (`audience_tags:`).
+The engine's concept-type vocabulary. Names the **kind** of a concept
+node — what the node represents in the knowledge graph — independent of
+its life-area context (`domains:`) or audience scope (`audience_tags:`).
 
 Concept type is the third closed axis on a concept entry; the other
 two are documented in `CONCEPT_NAMING.md` (open name graph) and
@@ -16,101 +25,89 @@ two are documented in `CONCEPT_NAMING.md` (open name graph) and
 
 ---
 
-## Why a frozen mirror, not free-form vocabulary
+## One home for the vocabulary
 
-The set is **owned downstream**: Minder's Java enum is the source of
-truth. Minder Memory mirrors it for two reasons:
+This file is the vocabulary's only home. The type tables below are read,
+never restated:
 
-1. **Subagent disambiguation.** When the concept-matcher subagent
-   coins a new concept (`/minder:mem:process` Step 3.4.5, in either inbox
-   mode or `--reprocess-corpus` mode), it must assign a type so downstream
-   consumers route the node correctly. The 18-value vocabulary plus
-   per-value descriptions gives the subagent enough context to
-   disambiguate cases the prompt alone cannot resolve (`PROJECT` vs
-   `IDEA`, `GOAL` vs `VALUE`, `THEME` vs `IDEA`).
-2. **Drift detection.** `mirror_of:` above states the path SUFFIX the
-   parity test matches on — not an absolute path, which would resolve on
-   exactly one machine. Resolution itself is owned by that test
-   (`test_common.py::TestConceptTypeMirror`): it walks up from the checkout
-   looking for a descendant ending in that suffix, honours
-   `MINDER_MEMORY_CONCEPT_TYPE_JAVA` when the file lives elsewhere, and asserts both
-   sets match. It is a
-   **local** guard, not a CI one: the Java source is only reachable
-   where the Minder repo is checked out alongside this one, and the
-   test skips where it is not — so shared CI, and every friend's
-   clone, verify the shape-invariants (18 / 16 / descriptions cover
-   all) but never the mirror against Java itself.
+- `_system/scripts/_common.py` parses them on first use and derives
+  `CONCEPT_TYPES_ALL` (every row), `CONCEPT_TYPE_DESCRIPTIONS` (the
+  Description column), `EMITTED_CONCEPT_TYPES` (rows whose `Emitted` cell is
+  `yes`) and `RESERVED_TYPE_WORDS` (every row — a bare type word is not a
+  concept name, `CONCEPT_NAMING.md` rule 8). A row added here reaches every
+  one of them with no code edit.
+- `emit_batch_manifest.py` validates `concepts.upserts[].type` against the
+  emitted set; its legacy alias map lands only on emitted types.
+- The manifest schema (`_system/docs/manifest-schema/v2.json`) cannot read a
+  file, so its `concept_type_enum` is pinned equal to the emitted set by
+  `scripts/check_registries.py --rule concept-types`.
 
-Owner does NOT edit this file; sync is upstream-only via manual
-re-mirror when Minder's enum changes (no auto-sync — owner makes the
-call to land the change).
+The concept-matcher subagent (`/minder:mem:process` Step 3.4.5, inbox and
+`--reprocess-corpus` modes) assigns one emitted type to every concept it
+coins; the descriptions give it the context to disambiguate cases the
+prompt alone cannot resolve (`IDEA` vs `THEME`, `GOAL` vs `VALUE`).
+
+A downstream consumer that maps these codes onto its own enum is a reader:
+it may lag behind this file, and it maps a code it does not know to its own
+fallback, but it never invents a code this file lacks. The Java consumer's
+parity test (`test_common.py::TestConceptTypeRegistry::test_java_codes_are_in_the_registry`)
+asserts exactly that where its source is checked out beside this repository.
 
 ---
 
-## Mirror vs emit gate
+## Emitted vs not emitted
 
-The mirror is **18 values**. Minder Memory's emission gate is **16** —
-`person` and `project` are excluded from the concept channel because
-they are first-class entities with dedicated registries
+`person` and `project` are in the vocabulary but are never emitted on the
+concept channel: they are first-class entities with dedicated registries
 (`PEOPLE.md`, `PROJECTS.md`). See `_system/docs/batch-format.md`
-§"Concept scope" + `_system/scripts/_common.py::EMITTED_CONCEPT_TYPES`.
-
-Two distinct sets, two distinct roles:
-
-| Set | Source | Cardinality | Role |
-|---|---|---|---|
-| `CONCEPT_TYPES_ALL` | this file | 18 | Mirror against Java; drift detection; documentation |
-| `EMITTED_CONCEPT_TYPES` | `_common.py` | 16 | Validation gate at emit boundary; subagent prompt vocabulary |
-
-If a subagent ever returns `type=person` or `type=project`, the gate
-drops the entry as `concept-type-drop-autofix`. People and projects
-flow through their own first-class channels, never the concept channel.
+§"Concept scope". If a subagent ever returns `type=person` or
+`type=project`, the gate drops the entry as `concept-type-drop-autofix`.
 
 ---
 
-## The canonical eighteen
+## The types
 
-Values are kebab-case in markdown / lowercase in code. Java's enum
-constants (`PERSON`, `ORGANIZATION`, …) map to lowercase codes.
-Groups are presentational; the mirror is flat at the validation set.
+Values are lowercase codes. Groups are presentational; the vocabulary is
+the flat union of every table's rows.
 
-### Entities (7) — things that exist in the world
+### Entities — things that exist in the world
 
-| Code | Java enum | Description | Notes |
+| Code | Description | Emitted | Notes |
 |---|---|---|---|
-| `person` | `PERSON` | People and contacts | **NOT emitted by Minder Memory concept channel** — people are first-class entities (PEOPLE.md). Mirror entry exists for round-trip parity with Java only. |
-| `organization` | `ORGANIZATION` | Companies, teams, communities | A company, team, project group, community. Distinct from `project` (initiatives) and `person` (individuals). |
-| `project` | `PROJECT` | Projects and initiatives | **NOT emitted by Minder Memory concept channel** — projects are first-class entities (PROJECTS.md). Mirror entry exists for round-trip parity with Java only. |
-| `idea` | `IDEA` | Ideas and concepts | A specific idea or proposal. Distinct from `theme` (broad topic) by being a concrete, articulable proposition. |
-| `tool` | `TOOL` | Technologies and instruments | Software, frameworks, hardware, methodologies-as-tools. Distinct from `skill` by being external; `skill` is a competency. |
-| `skill` | `SKILL` | Skills and competencies | A capability someone has or is acquiring. Distinct from `tool` (the thing) and `learning` (the act of acquiring). |
-| `location` | `LOCATION` | Places and locations | Physical or virtual places. Cities, offices, online communities-as-places. |
+| `person` | People and contacts | no | People are first-class entities (`PEOPLE.md`); the code exists for downstream graph completeness. |
+| `organization` | Companies, teams, communities | yes | A company, team, project group, community. Distinct from `project` (initiatives) and `person` (individuals). |
+| `project` | Projects and initiatives | no | Projects are first-class entities (`PROJECTS.md`); the code exists for downstream graph completeness. |
+| `idea` | Ideas and concepts | yes | A specific idea or proposal. Distinct from `theme` (broad topic) by being a concrete, articulable proposition. |
+| `tool` | Technologies and instruments | yes | Software, frameworks, hardware, methodologies-as-tools. Distinct from `skill` by being external; `skill` is a competency. |
+| `skill` | Skills and competencies | yes | A capability someone has or is acquiring. Distinct from `tool` (the thing) and `learning` (the act of acquiring). |
+| `location` | Places and locations | yes | Physical or virtual places. Cities, offices, online communities-as-places. |
+| `technical` | Architecture, systems, protocols, data and integration | yes | How a system is built or connected: an architecture, a protocol, a data model, an integration pattern. Distinct from `tool` (a named product someone uses). |
 
-### Events & States (3) — temporal or episodic
+### Events and states — temporal or episodic
 
-| Code | Java enum | Description | Notes |
+| Code | Description | Emitted | Notes |
 |---|---|---|---|
-| `event` | `EVENT` | Events and meetings | A specific occurrence. Conferences, meetings, releases, incidents. |
-| `emotion` | `EMOTION` | Emotional states | Named affective states the owner experiences or observes. |
-| `theme` | `THEME` | Topics and themes | A broad recurring topic. Distinct from `idea` (a specific proposition) by breadth. |
+| `event` | Events and meetings | yes | A specific occurrence. Conferences, meetings, releases, incidents. |
+| `emotion` | Emotional states | yes | Named affective states the owner experiences or observes. |
+| `theme` | Topics and themes | yes | A broad recurring topic. Distinct from `idea` (a specific proposition) by breadth. |
 
-### Behavioral (6) — drivers, constraints, choices
+### Behavioural — drivers, constraints, choices
 
-| Code | Java enum | Description | Notes |
+| Code | Description | Emitted | Notes |
 |---|---|---|---|
-| `goal` | `GOAL` | User goals and objectives | What the owner is trying to achieve. Distinct from `value` (what they care about) by being a target outcome. |
-| `value` | `VALUE` | Personal values and principles | What the owner cares about. Distinct from `goal` (target) by being orienting/standing rather than achieved. |
-| `preference` | `PREFERENCE` | User preferences | Stated or revealed leaning between options. Lighter than `value`; can change without identity shift. |
-| `constraint` | `CONSTRAINT` | User constraints and rules | Hard or soft boundary on action. Time, money, ethics, capacity. |
-| `algorithm` | `ALGORITHM` | Generalized decision patterns and reasoning sequences | A reusable how-to for a class of decisions. Distinct from `decision` (one specific choice). |
-| `decision` | `DECISION` | Explicit choices with reasoning and alternatives | One specific choice between alternatives, with rationale. Distinct from `algorithm` (the pattern). |
+| `goal` | User goals and objectives | yes | What the owner is trying to achieve. Distinct from `value` (what they care about) by being a target outcome. |
+| `value` | Personal values and principles | yes | What the owner cares about. Distinct from `goal` (target) by being orienting/standing rather than achieved. |
+| `preference` | User preferences | yes | Stated or revealed leaning between options. Lighter than `value`; can change without identity shift. |
+| `constraint` | User constraints and rules | yes | Hard or soft boundary on action. Time, money, ethics, capacity. |
+| `algorithm` | Generalized decision patterns and reasoning sequences | yes | A reusable how-to for a class of decisions. Distinct from `decision` (one specific choice). |
+| `decision` | Explicit choices with reasoning and alternatives | yes | One specific choice between alternatives, with rationale. Distinct from `algorithm` (the pattern). |
 
-### Meta (2) — fallback / uncategorised
+### Meta — fallback / uncategorised
 
-| Code | Java enum | Description | Notes |
+| Code | Description | Emitted | Notes |
 |---|---|---|---|
-| `fact` | `FACT` | Individual facts and notes | Single-fact concepts that don't fit the other 16. Last-resort before `other`. |
-| `other` | `OTHER` | Other concepts | Genuine catch-all. Subagent uses `other` only when no other type applies AND `fact` is also wrong. |
+| `fact` | Individual facts and notes | yes | Single-fact concepts that fit no other type. Last resort before `other`. |
+| `other` | Other concepts | yes | Genuine catch-all. The subagent uses `other` only when no other type applies AND `fact` is also wrong. |
 
 ---
 
@@ -122,17 +119,16 @@ silently dropped at emit/lint boundary.
 
 | Condition | Engine action | Fix-id |
 |---|---|---|
-| Code in `EMITTED_CONCEPT_TYPES` (16) | Pass-through. | — |
-| Code is `person` or `project` | **Silent drop** — entry is rerouted as a structural concern (see Mirror vs emit gate above). | `concept-type-drop-autofix` (reason: `first-class-entity-not-concept`) |
-| Code well-formed but not in mirror | **Silent drop**. | `concept-type-drop-autofix` (reason: `not-in-mirror`) |
+| Code is an emitted type | Pass-through. | — |
+| Code is a type whose `Emitted` cell is `no` | **Silent drop** — entry is rerouted as a structural concern (see Emitted vs not emitted above). | `concept-type-drop-autofix` (reason: `first-class-entity-not-concept`) |
+| Code well-formed but not in this registry | **Silent drop**. | `concept-type-drop-autofix` (reason: `not-in-mirror`) |
 | Uppercase / mixed case | **Silent autofix** to lowercase via `normalize_concept_type`; then revalidate. | `concept-type-normalise-autofix` |
 | Empty / null / non-string | **Silent drop**. | `concept-type-drop-autofix` (reason: `empty-or-malformed`) |
 
 **Why fail-closed via drop.** A misclassified type pollutes
 downstream consumer routing. The safest failure is "no type"
-(downstream maps to `OTHER` per Java's `fromCode` fallback), never
-"guessed". The engine never coins new types — owner mirrors Java
-upstream when the enum evolves.
+(a downstream reader maps it to its own fallback), never "guessed". The
+engine never coins a type outside this file.
 
 ---
 
@@ -143,45 +139,41 @@ concept, it follows these heuristics in order:
 
 1. **Is it a known-named entity (org/place/tool)?** → `organization`,
    `location`, `tool`. Stop.
-2. **Is it a competency someone has?** → `skill`.
-3. **Is it a specific dated occurrence?** → `event`.
-4. **Is it an affective state?** → `emotion`.
-5. **Is it a broad recurring topic?** → `theme`. (If concrete
+2. **Is it how a system is built or connected (architecture, protocol,
+   data model, integration)?** → `technical`.
+3. **Is it a competency someone has?** → `skill`.
+4. **Is it a specific dated occurrence?** → `event`.
+5. **Is it an affective state?** → `emotion`.
+6. **Is it a broad recurring topic?** → `theme`. (If concrete
    proposition, prefer `idea`.)
-6. **Is it a concrete proposition or articulable plan?** → `idea`.
-7. **Is it an aspiration or target?** → `goal`.
-8. **Is it an orienting principle or "what I care about"?** → `value`.
-9. **Is it a stated leaning between options?** → `preference`.
-10. **Is it a boundary on action?** → `constraint`.
-11. **Is it a reusable how-to / decision pattern?** → `algorithm`.
-12. **Is it a specific choice with alternatives + reasoning?** → `decision`.
-13. **Is it a single fact?** → `fact`.
-14. **None of the above?** → `other`.
+7. **Is it a concrete proposition or articulable plan?** → `idea`.
+8. **Is it an aspiration or target?** → `goal`.
+9. **Is it an orienting principle or "what I care about"?** → `value`.
+10. **Is it a stated leaning between options?** → `preference`.
+11. **Is it a boundary on action?** → `constraint`.
+12. **Is it a reusable how-to / decision pattern?** → `algorithm`.
+13. **Is it a specific choice with alternatives + reasoning?** → `decision`.
+14. **Is it a single fact?** → `fact`.
+15. **None of the above?** → `other`.
 
 **NEVER assign `person` or `project`.** Those flow as first-class
-entities through PEOPLE.md / PROJECTS.md; subagent's prompt
+entities through PEOPLE.md / PROJECTS.md; the subagent's prompt
 explicitly excludes them from the assignable set.
 
 ---
 
-## Relationship to Minder downstream
+## Changing the vocabulary
 
-Minder's `ConceptType.fromCode(code)` accepts any of the 18 codes
-verbatim and falls back to `OTHER` on unknown. Minder Memory's emission
-guarantees codes are always in the 16 emit set, so downstream never
-hits the `OTHER` fallback for an entry the engine emitted — `OTHER` rows in
-Minder come from external sources or owner manual edits.
+A new type is one row in the right table above, with its `Emitted` cell.
+Then, in the same change:
 
-When Minder's enum evolves:
+1. `v2.json`'s `concept_type_enum` gains the code when it is emitted (a
+   MINOR schema change, recorded in the schema README's SemVer log);
+   `check_registries.py --rule concept-types` is red until it does.
+2. VERSION bumps with a release note naming the new type.
 
-1. Owner re-mirrors this file from the updated Java source.
-2. Owner updates `_common.py::CONCEPT_TYPES_ALL` (18-set) and, if
-   appropriate, `EMITTED_CONCEPT_TYPES` (16-set).
-3. `test_common.py::TestConceptTypeMirror` re-runs and confirms
-   parity — any drift fails the test.
-4. VERSION bumps with a release note describing the new value(s).
-
-No auto-sync. Manual upstream-pulls only — owner makes the call.
+A downstream reader adds the code on its own schedule; until then it maps
+the code to its fallback.
 
 ---
 

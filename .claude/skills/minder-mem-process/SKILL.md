@@ -12,6 +12,14 @@ disable-model-invocation: false
 
 # /minder:mem:process — Transcript Processing Pipeline
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Process new source files from `_sources/inbox/` into the Minder Memory three-layer architecture:
 - **Records** (`_records/{meetings,observations}/`) — lightweight transcript-grounded logs (meetings = multi-speaker; observations = solo voice / journal / reflection)
 - **Knowledge** (PARA: `1_projects/` through `4_archive/`) — atomic insights
@@ -24,8 +32,6 @@ Per-batch full-pipeline subagent (Step 3) + producer self-review (Step 3.7) guar
 writes, and the `python3 _system/scripts/…` invocations — is relative to it. A
 path prefixed `zettelkasten/` is a *repo-relative value written into a file* (the
 PROCESSED.md note column, §3.9), never a path to open.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай `_system/docs/CONVENTIONS.md` — файл описывает current behavior без version/phase/rename-history narratives.
 
 > **Schema expectations.** Skill polagaется на наличие системных файлов: `SOUL.md`,
 > `OPEN_THREADS.md`, `CURRENT_CONTEXT.md`, `log_maintenance.md`, `log_process.md`,
@@ -41,28 +47,26 @@ PROCESSED.md note column, §3.9), never a path to open.
 
 `$ARGUMENTS` supports:
 - `--dry-run` — list new files without processing
-- `--file <path>` — process a single specific file (skip PROCESSED.md comparison)
-- `--reprocess` — re-process files already in PROCESSED.md
-- `--limit N` — cap the **transcript** processing queue at the first `N`
-  (oldest) files after the chronological sort, applied in §2.3 (before the
-  §2.4 move-to-processed) to the `Family: transcript` files only.
-  **`DEFAULT_TRANSCRIPT_LIMIT = 12`** — this line is the single source of truth
-  for the cap; when the flag is absent the queue is capped at that value. Do
-  NOT restate the number anywhere else (scheduler prompts, §2.3, §2.5 refer to
-  "the effective `--limit` / its default", never a literal). Accepted values:
-  integer `N >= 1` → cap at N; `N = 0` → process zero transcripts (metric-day
-  still runs); `all` (or any non-integer) → unbounded, process every
-  transcript. `N >= transcript count` → no-op (full list). `metric-day`
-  (biometric / activity) files are NEVER capped — deterministic, inline, cheap;
-  a cap would leave biometric-day gaps. Files beyond the cap stay in
-  `_sources/inbox/` (not moved in §2.4) and are picked up next run — the queue
-  is inbox-driven, nothing is lost. Purpose: bound per-run subagent work so a
-  large backlog (e.g. after a paused scheduler) self-drains across successive
-  runs instead of exhausting one run's cloud wall-clock. Escape hatch for a
-  supervised manual catch-up with no wall-clock pressure: `--limit all`.
-  Silently ignored under `--file`, `--reprocess`, and `--reprocess-corpus`
-  (the last has its own `--corpus-limit`) — the default cap applies to the
-  plain inbox path only.
+- `--file <path>` — process that very file and nothing else, whether it lies in the inbox or
+  in `processed/` and whatever PROCESSED.md says; a file of the same name in the other
+  folder is not taken for it. The path is the file that is read, or the recording's folder; any
+  other file of the folder is refused. May be given more than once
+- `--reprocess` — given with `--file`: those files are gone over again on purpose, and
+  still those alone, the inbox waits for a run of its own. Without `--file` it names
+  nothing in `processed/`: the run takes the inbox, uncapped
+- `--limit N` — how many **transcripts** this run takes, oldest first. Without the
+  flag the default applies; its one home is `DEFAULT_TRANSCRIPT_LIMIT` in
+  `scripts/scheduler/step_checks_process.py`, and no other place restates the
+  number. Accepted values: integer `N >= 1` → N; `N = 0` → no transcripts
+  (metric-day still runs); `all` (or any non-integer) → every transcript.
+  `N >= transcript count` → no-op. `metric-day` (biometric / activity) files are
+  NEVER capped — deterministic, inline, cheap; a cap would leave gaps in the days.
+  Files beyond the cap stay in `_sources/inbox/` for a later run, so nothing is
+  lost. Purpose: bound per-run subagent work so a large backlog (e.g. after a
+  paused scheduler) drains across successive runs instead of exhausting one run's
+  cloud wall-clock. For a supervised manual catch-up: `--limit all`. Ignored under
+  `--file`, `--reprocess`, and `--reprocess-corpus` (the last has its own
+  `--corpus-limit`).
 - `--reprocess-corpus` — historical-corpus mode: walk existing records and
   knowledge notes (instead of inbox), re-extract concepts via the matcher
   subagent, UPDATE existing files in place. See **Mode: --reprocess-corpus**
@@ -107,7 +111,7 @@ mental model.
 
 | Step | Reprocess-corpus behaviour |
 |---|---|
-| Pre-flight, Early Exit, Concurrency Lock | Same `_sources/.processing.lock`. Lock matrix unchanged. Early Exit Check is replaced by «corpus scope is non-empty» check (the inbox glob is irrelevant). |
+| Open the run, Pre-flight, Early Exit | Opened with the modes `reprocess-corpus`, `scope=…`, `corpus-limit=…`. The same lock. Early Exit Check asks whether the corpus walk is empty; the inbox is irrelevant. |
 | Step 0 Pre-Scan | Skipped. The corpus is already classified; pre-scan exists to seed inbox→records mapping which doesn't apply. The people index is not built; concept-matcher operates on already-resolved frontmatter. |
 | Step 2.1 Scan Directories | **Branch:** walk `_records/{meetings,observations}/` and PARA `1_projects/`, `2_areas/`, `3_resources/` for files with `layer:` ∈ {`record`, `knowledge`}. Skip `4_archive/` (history is not rewritten). `--scope records` → records only; `--scope knowledge` → PARA only; `--scope all` (default) → both. The deterministic substrate is `_common.py::select_reprocess_corpus_files(base, scope, limit)` — orchestrator MUST call it (or shell to a script that does) rather than reimplementing the walk. |
 | Step 2.2–2.3 File Selection / Sort | Sort chronologically by `created:` frontmatter (fall back to filename `YYYYMMDD-` prefix; final fallback `9999-99-99` so undated files land last without crashing). When `--corpus-limit N` is passed, truncate the post-sort list to the first `N` entries (`N <= 0` → empty list → Early Exit Check fires; `N >= len(files)` → full list, flag is no-op). |
@@ -117,13 +121,13 @@ mental model.
 | Step 3.2 LLM Noise Gate | Skipped. Corpus content is by definition non-noise. |
 | Step 3.3 Semantic Context Loading | Same as default mode (hubs / related notes loaded for matcher grounding). |
 | Step 3.4 LLM Classification | **Unchanged.** All 16 questions still run; Q15 (concepts) and Q16 (privacy) carry the load. Q1-Q14 outputs are accepted but not consumed by Step 3.5 in this mode (they remain available to the manifest for completeness). |
-| Step 3.4.5 Concept Matcher Subagent | **Unchanged.** Sees the populated CONCEPTS.md, prefers existing canonical names verbatim, coins new ones with type assignment. Idempotent on a clean state. |
+| Step 3.4.5 Concept Matcher Subagent | One answer file per note, named by the note's id. Otherwise unchanged: sees the populated CONCEPTS.md, prefers existing canonical names verbatim, coins new ones with type assignment. Idempotent on a clean state. |
 | Step 3.5 Create Outputs | **Branch:** UPDATE existing files. For each note, replace the `concepts:` array verbatim with the matcher output (post-`normalize_concept_name`). Apply `domain_resolutions[]` (`drop` / `remap` per the same contract). Preserve every other frontmatter field verbatim; never touch the body. NO new records, NO new knowledge notes, NO hub creation, NO `Evidence Trail` mutation. |
 | Step 3.6 Structural Verification | Runs the same checks against the updated frontmatter, except folder placement: this mode never moves a file. |
 | Step 3.7 Self-Review | Skipped. Self-review's coverage manifest assumes new extraction; reprocess re-uses prior atomization decisions. |
 | Step 3.7.5 Constitution Alignment | Skipped (extraction-time concern). |
 | Step 3.8 People | Skipped (no new mentions are introduced). |
-| Step 3.9 System Updates | Skipped (TASKS / CALENDAR / OPEN_THREADS already reflect the originally-extracted state). |
+| Step 3.9 System Updates | Only the `log_process.md` entry. No `PROCESSED.md` row: no source was taken. |
 | Step 3.10 Verify Source Integrity | Runs (cheap, read-only). |
 | Step 4.1 TASKS.md / 4.2 CALENDAR.md / 4.3 HUB_INDEX.md | Skipped — no new tasks / events / hubs created. |
 | Step 4.4 Content Potential Verification | Skipped. |
@@ -131,7 +135,7 @@ mental model.
 | Step 4.6 Content Proportionality | Skipped (no creation ratio to evaluate). |
 | Step 4.7 Batch Data Accumulation | Runs. The accumulator's `records[]` and `knowledge_notes[]` lists are populated under the `updated[]` keys (not `created[]`). `concepts.upserts[]` IS populated — this is the load-bearing output of the mode. |
 | Step 5 Completion Gate | Runs unchanged. |
-| Step 5.5.1.5 Batch Manifest | **Branch (data-only):** identical schema; populates `records.updated[]`, `knowledge_notes.updated[]`, `concepts.upserts[]`. `created[]` arrays are emitted empty. `processor: "minder:mem:process"` unchanged; `format_version: "2.5"` unchanged. |
+| Step 5.5.1.5 Batch Manifest | **Branch (data-only):** identical schema; populates `records.updated[]`, `knowledge_notes.updated[]`, `concepts.upserts[]`. `created[]` arrays are emitted empty. `processor: "minder:mem:process"` unchanged; `format_version: "2.6"` unchanged. |
 | Step 6 Report | Renders «Reprocessed: N» instead of «Created: N». |
 
 **Idempotency.** Re-running `--reprocess-corpus` on a clean post-reprocess
@@ -148,8 +152,7 @@ set, and apply the new set conservatively (the matcher run is canonical
 because it sees the current registry). Owner reviews; the buffer makes
 the decision recoverable.
 
-**Lock matrix.** Reprocess-corpus takes the same `_sources/.processing.lock`
-as default mode, and reads the same seven lock files (see **Concurrency Lock**).
+**Lock.** Reprocess-corpus takes the lock of the default mode (see **Open the run**).
 
 ---
 
@@ -161,6 +164,11 @@ inbox/ on laptop A, this laptop B is a passive consumer) mean local
 inbox/ may be stale.
 
 Skip entirely if `--no-sync-check` is passed.
+An unattended run, a scheduler tick above all, passes `--no-sync-check`, and goes that way
+also when its prompt forgot: nobody is there to answer.
+
+The question comes before the lock: an answer may take a day, and the base would be held
+for as long.
 
 ```bash
 remote_ahead=0
@@ -205,44 +213,71 @@ operates on local working-tree only; pulled commits won't be lost).
 
 ---
 
-## Early Exit Check
+## Open the run
 
-**FIRST action — before lock, context, or pre-scan.**
+**The first actions after the freshness question**, before every early exit:
 
-Quick-scan `_sources/inbox/` subdirectories for any transcript files
-(`transcript*.md` in dir-layout sources, or top-level `*.md` in flat-md
-sources). `*.template.md` files never count as candidates (§2.2). Use
-Glob, not full reads.
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire process
+python3 "$(git rev-parse --show-toplevel)"/scripts/scheduler/run_steps.py begin process --token {token}
+```
 
-- If `--file` or `--reprocess` flag: skip this check (files come from elsewhere).
-- If `--reprocess-corpus`: skip this check; instead glob the corpus per Step 2.1's reprocess-corpus branch and exit early only when the corpus walk yields zero in-scope files.
-- If 0 candidate files found: report `"No new transcripts in inbox — nothing to process."` and **exit immediately**. No lock, no context loading, no system file reads.
-- If `--dry-run` with 0 files: same — report empty and exit.
+`acquire` prints the token of the lock it took: carry it through the run, for every
+`{token}` below is that word. Exit code 1 means that another run holds the base, and it
+says which: report that line and stop, with nothing opened. Exit code 3 of `begin` means
+the same, found a moment later: release the lock and stop, and verify nothing, for the
+ledger is the other run's.
 
-This saves ~10 file reads and all pre-scan work on empty runs.
+**Every way out of the run from here on releases the lock** — the normal end, an early
+exit, an error:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py release process --token {token}
+```
+
+The rules of the locks, a leftover one included: `_system/docs/locks.md`.
+
+Each argument that narrows or widens the run goes in as a mode, without its dashes,
+one `--mode` each: `--mode dry-run`, `--mode limit=N`, `--mode limit=all`,
+`--mode file=<path>` (repeatable), `--mode reprocess`, `--mode reprocess-corpus`,
+`--mode scope=records`, `--mode corpus-limit=N`. The command prints the run id.
+
+The recovery modes `--reconcile-tasks` and
+`--reconcile-calendar` take no transcript and open no run.
+
+It also chooses what this run takes, once, and keeps the choice. A `--file` that is no
+item of a registered source is refused here: report it and stop. Read it with
+`run_steps.py show process`: `taken.items` maps each **source id** to its
+`key` — `[source type, name]` — and says whether it is a metric day or a repeated
+upload. That list is the run's work, in its order; the skill never makes a second
+one from the disk. When there are repeats, the command also names them and what
+settles them (§0.0c).
+
+Before each phase the run says it is starting — `run_steps.py owe process <phase>`,
+at the step that names it — and at the gate `run_steps.py verify process` compares
+what was owed with what is on disk. A phase nobody opened counts as not done, also
+when there turns out to be nothing in it. No command marks a step as done.
 
 ---
 
-## Concurrency Lock
+## Early Exit Check
 
-Runs only when Early Exit Check found files to process.
+Before context or pre-scan. The list of the opened run answers it; nothing is
+scanned again.
 
-**Cross-skill lock check — read all seven lock files first:**
-- `_sources/.maintain.lock` — exists → abort «`/minder:mem:maintain` running, try again later»
-- `_sources/.lint.lock` — exists → abort «`/minder:mem:lint` running, try again later»
-- `_sources/.agent-lens.lock` — exists → abort «`/minder:mem:agent-lens` running, try again later»
-- `_sources/.content.lock` — exists → abort «`/minder:mem:content` running, try again later»
-- `_sources/.roles.lock` — exists → abort «`/minder:mem:roles` tick running, try again later»
-- `_sources/.resolve.lock` — exists → abort «`/minder:mem:resolve-clarifications` running, try again later»
-- `_sources/.processing.lock` — exists → abort «another `/minder:mem:process` run in progress»
+- `taken.items` is empty (for `--reprocess-corpus`: the corpus walk of Step 2.1
+  yields no file) → report `"No new transcripts in inbox — nothing to process."`,
+  close the run with `run_steps.py verify process` and
+  `run_steps.py verify process --phase batch`, release the lock and **exit**. No context
+  loading, no system file reads.
+- `--dry-run` → list the files the run would take, close it the same way, exit.
+  Under this mode the opened run owes nothing, so the list comes from Step 2.
 
-All seven skills mutually exclusive — the matrix is `_system/docs/SYSTEM_CONFIG.md`.
-
-1. After cross-skill checks pass, create `_sources/.processing.lock` with content: `{ISO timestamp} — {session info}`
-2. On completion (success or failure): **DELETE** `_sources/.processing.lock`
-
-The lock file MUST be deleted in all exit paths — normal completion, errors, and early abort.
-If you find a stale lock (>2 hours old), warn the user and offer to delete it.
+An inbox with nothing new can still leave work: a file an earlier run moved to
+`processed/` and never finished is in the list, and comes first (§2.1). So can one that
+holds only repeated uploads. Such a run does §0.0a, §0.0b and §0.0c, writes its
+`log_process.md` entry (§3.9), opens the later phases, verifies and releases the lock. It
+reads no transcript and writes no batch: no report, no manifest, no BATCH_LOG row.
 
 ---
 
@@ -347,6 +382,30 @@ Rules:
 - **Scope** — inbox only. Never touch `_sources/processed/` (legacy names
   there are grandfathered; references point at them as-is).
 
+### 0.0c Repeated uploads
+
+A recording can be delivered again under a name the base already knows. It is a
+repeat when an item of its name lies in `processed/` and is accounted for: a row of
+PROCESSED.md, or a note that names it. Names are compared without case. An item nobody
+accounts for makes the delivery ordinary work, also when the row of a repeat names it, and
+an `__again-…` copy beside such an item is read as work too. A metric day is never a
+repeat. Under the lock:
+
+```bash
+python3 _system/scripts/repeated_uploads.py settle --lock process --lock-token {token}
+```
+
+It moves each repeat whole to `processed/{source}/{name}__again-{digest}`, writes its
+PROCESSED.md row, and, when the content differs from the original, keeps one standing
+`process-compatibility` item per original, subject `reupload:{source}/{name}`. A
+repeat left half done by a stopped run is finished by the same command. It takes the
+repeats this run began with; one that arrived later is named and waits for the next run.
+
+A repeat is owed by the `sources` step like any source, outside the transcript cap.
+Nothing is extracted from it: it is not in the set `S` of §3.0.4, not in a sub-agent's
+batch and not in the manifest. Name the settled ones in the `log_process.md` entry.
+A run with `--file` owes no repeats.
+
 ### 0.1 Quick Read
 
 For each new file selected by §2.1 (layout-aware), read a cheap preview:
@@ -392,9 +451,12 @@ text.
 python3 _system/scripts/people_core.py recognize --name-display "{name}" [--surname "{surname}"] --json
 ```
 
-Output `{"exact": [...], "compatible": [...], "dismissed_repeat": bool}`:
-`compatible` — everyone with the same first key (the owner excluded); `exact` —
-those of them with the same surname stem, or whose alias equals the name;
+Output `{"exact": [...], "compatible": [...], "ask": [...], "dismissed_repeat": bool}`:
+`compatible` — everyone whose first name may be this one (the owner excluded; a
+short name may stand for several full names); `exact` — those with the same surname
+stem, or whose alias equals the name; `ask` — people who would be exact, but the
+two first names are full names of different people («Александр», «Александра»):
+`exact` is then empty and the mention is a candidate only the owner settles;
 `dismissed_repeat` — this full name was dismissed before. The surname comes
 **only** from `--surname`, i.e. a surname heard in the verbatim text. Without a
 surname `exact` is empty: a bare first name is never recognised exactly,
@@ -414,17 +476,17 @@ This guides context loading in Step 3.3 — load only relevant hubs, not all of 
 Read these system files (in parallel where possible):
 
 0. `_system/docs/ENGINE_DOCTRINE.md` — operating philosophy (load FIRST; binding frame for every step). Cross-skill rules from §3 govern: surface-don't-decide, inclusion-bias-on-capture / curation-on-promotion, idempotency, the owner-LLM contract.
-1. `_system/docs/SYSTEM_CONFIG.md` — note formats, naming
+1. `_system/docs/formats.md` — what a note, a task and an event look like
 2. `5_meta/PROCESSING_PRINCIPLES.md` — 8 principles + values profile
 3. `_system/SOUL.md` — identity + current focus + working style (context only)
 4. `_system/views/CURRENT_CONTEXT.md` — live state snapshot (context only)
 5. `_system/state/OPEN_THREADS.md` — open strategic threads (context only)
-6. `3_resources/people/PEOPLE.md` — people registry (`ID | Name | Role | Org | Profile | Mentions | Last`). **Read-only in this skill:** rows, profiles and the `Mentions` / `Last` columns are written only by `people_core.py` (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`)
+6. `3_resources/people/PEOPLE.md` — people registry (`ID | Name | Role | Org | Profile | Mentions | Last`). **Read-only in this skill:** rows, profiles and the `Mentions` / `Last` columns are written only by `people_core.py` (`_system/docs/people.md → Invariants`)
 7. `1_projects/PROJECTS.md` — project registry
 8. `_system/registries/TAGS.md` — `tags:` namespace labels. **Read-only:** its tables are an AUTO-GENERATED census `render_tags.py` derives from note frontmatter; nothing in this pipeline writes there
 9. `_system/registries/CONCEPT_NAMING.md` — canonical concept-name format. **Autonomous-pipeline policy:** the engine resolves all concept-name format issues with deterministic heuristics — never raises CLARIFICATIONs, never blocks owner. `_system/scripts/_common.py::normalize_concept_name()` is the single source of truth: normalisation algorithm + drop-on-impossibility (returns `None` to signal skip when non-ASCII residue or empty-after-strip). For non-English source terms, translate semantically to English; if genuinely untranslatable, drop the entry rather than transliterate (transliteration splits graph identity).
-10. `_system/registries/AUDIENCES.md` — `audience_tags` whitelist (canonical five + tenant Extensions). **Autonomous-pipeline policy:** unknown / non-canonical / non-whitelisted tags are silently dropped (entity stays `[]`, owner-only). Helper: `_system/scripts/_common.py::normalize_audience_tag()`. The fail-closed default (`[]`) is the right outcome on any uncertainty — false-positive sharing leaks; false-negative just keeps content owner-only.
-11. `_system/registries/DOMAINS.md` — `domains:` (plural — notes / hubs / typed objects) and `domain:` (singular — constitution principles) whitelist (canonical thirteen ∪ tenant Extensions). **Autonomous-pipeline policy (cascade):** (1) deterministic normalisation via `_system/scripts/_common.py::normalize_domain()` (case + separator drift autofixes to canonical); (2) slash-syntax (`work/learning`, `personal/psychology`) is split via `expand_domain_entry()` and each part is filtered against the accept set independently — `work/learning` keeps both, `work/process` keeps `work` and drops `process`; (3) residuals that survive (1) and (2) but miss the whitelist enter the concept-matcher subagent (Step 3.4.5) which runs an LLM remap-or-judge pass and emits `domain_resolutions[]` with `keep | remap | drop | clarify`; (4) `clarify` verdicts surface as `domain-resolution` CLARIFICATIONs with the conservative default (drop the value). Canonical set lives in `ALLOWED_DOMAINS`. Domains answer "which life area" — keep them coarse and structural; concrete topics belong in `concepts:`, categorical buckets in `tags:`.
+10. `_system/registries/AUDIENCES.md` — `audience_tags` whitelist (canonical five + tenant Extensions; a `deprecated` row stays valid in old notes and is not chosen for a new one). **Autonomous-pipeline policy:** unknown / non-canonical / non-whitelisted tags are silently dropped (entity stays `[]`, owner-only). Helper: `_system/scripts/_common.py::normalize_audience_tag()`. The fail-closed default (`[]`) is the right outcome on any uncertainty — false-positive sharing leaks; false-negative just keeps content owner-only.
+11. `_system/registries/DOMAINS.md` — `domains:` (plural — notes / hubs / typed objects) and `domain:` (singular — constitution principles) whitelist (canonical thirteen ∪ tenant Extensions, `deprecated` rows as above). **Autonomous-pipeline policy (cascade):** (1) deterministic normalisation via `_system/scripts/_common.py::normalize_domain()` (case + separator drift autofixes to canonical); (2) slash-syntax (`work/learning`, `personal/psychology`) is split via `expand_domain_entry()` and each part is filtered against the accept set independently — `work/learning` keeps both, `work/process` keeps `work` and drops `process`; (3) residuals that survive (1) and (2) but miss the whitelist enter the concept-matcher subagent (Step 3.4.5) which runs an LLM remap-or-judge pass and emits `domain_resolutions[]` with `keep | remap | drop | clarify`; (4) `clarify` verdicts surface as `domain-resolution` CLARIFICATIONs with the conservative default (drop the value). Canonical set lives in `ALLOWED_DOMAINS`. **When the Extensions table cannot be read** (`_common.py::read_extensions` answers a problem), a label nobody knows stays on the note, no `domain-resolution` is raised for it, and the report names the registry and the line: the label may be the owner's own. The same holds for `audience_tags` in item 10. Domains answer "which life area" — keep them coarse and structural; concrete topics belong in `concepts:`, categorical buckets in `tags:`.
 12. `_system/registries/SOURCES.md` — inbox source whitelist (consumed by Step 2.1)
 13. `_system/views/HUB_INDEX.md` — hub index (if not loaded in Step 0)
 14. `_system/state/PROCESSED.md` — already processed files
@@ -432,7 +494,10 @@ Read these system files (in parallel where possible):
     Names are never resolved from its resolved items: a transcription artifact the
     owner attached to a person is a learned alias in that person's profile, written
     by the people core, and `recognize` (Step 0.2) finds it.
-16. `_system/registries/FOLDERS.md` → `## Routing Rules` — the folder of every knowledge note; passed verbatim into every batch briefing (§3.0.3). File or section unreadable → end the run with an error naming this file (`SYSTEM_CONFIG.md → ## Folder Routing Logic`)
+16. `_system/registries/FOLDERS.md` → `## Routing Rules` — the folder of every knowledge note; passed verbatim into every batch briefing (§3.0.3). File or section unreadable → end the run with an error naming this file 
+
+A document of `_system/docs/` named in this skill that is not there: read the section of the same subject in
+`_system/docs/SYSTEM_CONFIG.md`.
 
 **CLARIFICATIONS HARD RULE.** При `confidence < threshold` — не принимать решение
 молча. Записать вопрос в `_system/state/CLARIFICATIONS.md` под `## Open Items`, использовать
@@ -481,8 +546,8 @@ according to the row's `Layout` column:
 | Layout | Scan rule |
 |---|---|
 | `flat-md` | Glob `{Inbox Path}/*.md` (top-level only — never recurse). |
-| `dir-per-item` | For every immediate subfolder of `Inbox Path`, pick exactly one file with this priority: (1) `transcript.md` if present, (2) the single `*.md` file in the subfolder otherwise. If multiple `*.md` files exist with no `transcript.md`, surface a `source-format-anomaly` CLARIFICATION (genuine ambiguity — picking the wrong file degrades downstream quality). Zero `*.md` → skip silently (empty subfolder). |
-| `dir-with-summary` | For every immediate subfolder of `Inbox Path`, pick exactly one file with this priority: (1) `transcript_with_summary.md` if present (combined raw+summary, see §3.1 delimiter contract), (2) `transcript.md` otherwise, (3) the single `*.md` file in the subfolder otherwise. A folder with no `*.md` at all is skipped silently (empty / partial export). A folder with multiple `*.md` files but no `transcript_with_summary.md` / `transcript.md` surfaces a `source-format-anomaly` CLARIFICATION (ambiguity). A folder that has BOTH `transcript_with_summary.md` and `transcript.md` never reads `transcript.md` — the combined file is canonical. |
+| `dir-per-item` | For every immediate subfolder of `Inbox Path`, pick exactly one file with this priority: (1) `transcript.md` if present, (2) the single `*.md` file in the subfolder otherwise. A folder with multiple `*.md` files and no `transcript.md` is in no run's list, because picking the wrong file degrades downstream quality: `/minder:mem:lint` A.10a asks the owner (`source-format-anomaly`). Zero `*.md` → skip silently (empty subfolder). |
+| `dir-with-summary` | For every immediate subfolder of `Inbox Path`, pick exactly one file with this priority: (1) `transcript_with_summary.md` if present (combined raw+summary, see §3.1 delimiter contract), (2) `transcript.md` otherwise, (3) the single `*.md` file in the subfolder otherwise. A folder with no `*.md` at all is skipped silently (empty / partial export). A folder with multiple `*.md` files but no `transcript_with_summary.md` / `transcript.md` is in no run's list: `/minder:mem:lint` A.10a asks the owner (`source-format-anomaly`). A folder that has BOTH `transcript_with_summary.md` and `transcript.md` never reads `transcript.md` — the combined file is canonical. |
 
 > **Naming tolerance.** Folder names and contained filenames are best-effort
 > hints, never contracts — the engine never blocks on naming. The binding rules
@@ -502,9 +567,13 @@ row to SOURCES.md + create `_sources/inbox/{id}/.gitkeep` and
 Everything in `_sources/inbox/` not skipped above is unprocessed — the
 filesystem IS the primary filter. PROCESSED.md serves three roles:
 1. **Crash recovery** — files are moved to `processed/` BEFORE processing (Step 2.4).
-   If a file is in `processed/` but NOT in PROCESSED.md, it was moved but processing
-   failed — needs retry.
-2. **`--reprocess` support** — identifies which files to re-process from `processed/`.
+   A transcript in `processed/` that is not in PROCESSED.md, that no note cites and
+   that arrived there within the last week was moved by a run that never finished
+   it. The opened run lists such files first, and they count toward the cap. Older
+   ones are only counted, in the result of the `sources` step. An `…__again-…` item
+   without its row is a repeat §0.0c finishes, unless the list names it: then its original
+   was never finished either, and both are read.
+2. **`--reprocess` support** — a row that is there does not stop a file named by `--file`.
 3. **Audit log** — historical record of all processing operations.
 
 > **Reference material under sources.** Some sources expose reference content
@@ -524,7 +593,8 @@ filesystem IS the primary filter. PROCESSED.md serves three roles:
 
 ### 2.2 File Selection
 
-All files in `_sources/inbox/` are candidates for processing.
+All files in `_sources/inbox/` are candidates for processing. Which of them this run
+takes is in the opened run's list; the rules below are the ones it was made by.
 
 **Template exclusion (engine-wide).** Files named `*.template.md` are NEVER
 processing candidates — in any source, any layout, any mode (including
@@ -532,8 +602,8 @@ processing candidates — in any source, any layout, any mode (including
 spec/seed material shipped by the engine (e.g. `describe-me/PROFILE.template.md`),
 not owner content. Skip silently, no CLARIFICATION.
 
-If `--file <path>`: process only that file (can be in inbox or processed).
-If `--reprocess`: also scan `_sources/processed/` and re-process specified files.
+If `--file <path>`: that file only, from the inbox or from `processed/`, with
+`--reprocess` as without it. Everything else stays where it lies.
 
 ### 2.3 Sort Chronologically
 
@@ -556,25 +626,14 @@ Chronological order matters: earlier transcripts provide context for later ones 
 within a batch via shared subagent context, across batches via the pre-scan
 briefing (see §3.0.1, §3.0.3).
 
-**Transcript cap (`--limit`, transcripts only).** After the sort above, cap
-the `Family: transcript` files (per SOURCES.md Family column — see §2.5) to the
-effective `--limit` — the flag value, or its default when the flag is absent
-(the canonical default lives in §Arguments `--limit`; never restate the number
-here). `--limit all` disables the cap. Files beyond the cap are left untouched
-in `_sources/inbox/` — NOT moved in §2.4 — and are picked up by a later run
-(the queue is inbox-driven, so nothing is lost). `metric-day` files are exempt
-and always process in full. Edge cases: `0` → zero transcripts retained;
-cap `>=` transcript count → no-op. The retained set is the "files to be
-processed" that §2.4 moves. When the cap actually truncated the queue, state it
-in the run's report — «processed the N oldest of M new transcripts; M−N remain
-in inbox for the next run (pass `--limit all` to drain in one go)» — so a bound
-run never looks like silent under-processing. Purpose: bound per-run subagent
-work so a large backlog self-drains across runs instead of exhausting one run's
-cloud wall-clock.
+**Transcript cap.** After the sort, leftovers first, the transcripts are cut at the
+effective `--limit` (§Arguments). Files beyond it are left untouched in
+`_sources/inbox/` — NOT moved in §2.4. When the cap truncated the queue, state it in
+the run's report — «processed the N oldest of M new transcripts; M−N remain in inbox
+for the next run (pass `--limit all` to drain in one go)» — so a bound run never
+looks like silent under-processing.
 
-If 0 new files found (after any `--limit` truncation): report "No new
-transcripts to process" and exit. If `--dry-run`: list new files with
-timestamps (reflecting `--limit`), then STOP.
+If `--dry-run`: list new files with timestamps (reflecting `--limit`), then STOP.
 
 ### 2.4 Move to Processed (before processing)
 
@@ -582,10 +641,21 @@ timestamps (reflecting `--limit`), then STOP.
 > are already in `_sources/processed/`; corpus files are themselves the
 > artefacts being updated.
 
-For each file to be processed:
-1. Move from `_sources/inbox/{source}/{id}/` to `_sources/processed/{source}/{id}/`
+For each file to be processed (a leftover is already there):
+1. Move from `_sources/inbox/{source}/{id}/` to `_sources/processed/{source}/{id}/`.
+   When that name is already taken there, overwrite nothing — for a transcript run
+
+   ```bash
+   python3 _system/scripts/repeated_uploads.py take --lock process --lock-token {token} --file {inbox path}
+   ```
+
+   It moves the item under an `…__again-…` name of its own and prints the path to read;
+   that path is the source everywhere below: in `source:`, in PROCESSED.md, in the
+   manifest. A second line, `same as {path}`, means that the item which held the name has the
+   same content; when that one has no row in PROCESSED.md, §3.9 writes its row too, naming the
+   same note, so that no later run reads it again
 2. This ensures `source:` fields in created notes point to the FINAL file location immediately
-3. If processing fails after move, crash recovery detects: file in `processed/` but NOT in PROCESSED.md → needs processing
+3. If processing fails after move, the next run finds the file again (§2.1, crash recovery)
 
 This "move-first" approach guarantees:
 - `source:` fields are always correct (no temporary mismatch)
@@ -601,8 +671,8 @@ SOURCES.md `Family` column before Step 3 dispatch:
 
 - `Family: transcript` (default) → flows into Step 3 batch + subagent
   + LLM pipeline as before. No change. (This partition was already capped in
-  §2.3 by the effective `--limit` — default-on unless `--limit all` — the
-  `metric-day` branch below is never capped.)
+  §2.3 by the effective `--limit`; the `metric-day` branch below is never
+  capped.)
 - `Family: metric-day` → processed **inline, synchronously, in the
   main orchestrator process** by `_system/scripts/process_metric_day.py`.
   NO subagent dispatch, NO LLM. Each file goes through
@@ -739,7 +809,7 @@ subagent runs Steps 3.1–3.7 (read → classify → produce notes → structura
 verify → self-review) for every transcript in its batch, in shared context.
 
 Steps that REMAIN in the orchestrator and run AFTER all subagents complete:
-3.7.5 (constitution alignment), 3.8 (people), 3.9 (system updates),
+3.4.5 (concept matcher), 3.7.5 (constitution alignment), 3.8 (people), 3.9 (system updates),
 3.10 (source integrity), and Steps 4.x / 5.x.
 
 **Why this topology:** trust unit = «Opus + sufficient context for the work
@@ -747,6 +817,24 @@ unit». Per-batch subagent gives every transcript dedicated attention without
 batch-saturation pressure on the orchestrator. Cross-transcript context
 within a batch is preserved (full prior transcripts are in the same
 subagent context, not summaries).
+
+### 3.0.0 Open the transcript phase
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe process transcripts
+```
+
+Always, metric-only runs included. Two files are then owed for every transcript, or
+for every note under `--reprocess-corpus` (the matcher's alone):
+
+```
+{repo}/.scheduler-state/steps/process/{run id}/self-review/{source id}.json
+{repo}/.scheduler-state/steps/process/{run id}/matcher/{source id}.json
+```
+
+Create the two folders and give each sub-agent the **absolute path** of every file
+it has to write. The sub-agent that did the work writes the file; the orchestrator
+never writes one on its behalf, except the two stated in §3.4.5.
 
 ### 3.0.1 Batch Partitioning
 
@@ -774,7 +862,8 @@ subagent context, not summaries).
 ### 3.0.3 Subagent Invocation Contract
 
 - Tool: `Task`, `subagent_type: general-purpose` (inherits Opus from
-  orchestrator), **always `run_in_background: false`**. Never background a
+  orchestrator), **always `run_in_background: false`**. In Codex:
+  `docs/runtimes.md → Sub-agents`. Never background a
   batch, and never poll for one. If the runtime starts a batch in the
   background anyway — the cloud does — end your turn and wait: the batch's
   completion notification carries its result, and that result is its
@@ -824,9 +913,11 @@ subagent context, not summaries).
     `_system/registries/FOLDERS.md`; the subagent files every knowledge note
     it creates by them.
   - **Batch transcripts:** ordered list of absolute paths to source files
-    in `_sources/processed/...`, in chronological order.
+    in `_sources/processed/...`, in chronological order, each with the absolute
+    path of its self-review file (§3.0.0).
   - **Pipeline spec:** instruction to execute Steps 3.1–3.7 for every
-    transcript in the batch. The subagent reads the full transcript
+    transcript in the batch, 3.4.5 excepted, and to write the self-review file
+    of each transcript before starting the next. The subagent reads the full transcript
     content from each path and processes them sequentially in chronological
     order, sharing context across them within the batch.
 - Subagent return value (manifest):
@@ -842,6 +933,9 @@ subagent context, not summaries).
         recognized: [{pid, files}]   # people recognised exactly
         occurrences: [...]           # occurrence objects of §3.3 step 1, without captured_at / captured_by / schema / legacy_sha1
       project_mentions: [...]
+      noise: null               # the reason, when §3.2 found no speech
+      concept_candidates: [...] # Q15, raw, for §3.4.5
+      unmatched_domains: [...]  # Q9 values the whitelist does not resolve
       coverage_manifest: {...}  # per §3.7 — see below
       fixes_applied: [...]      # what self-review caught and fixed
       tradeoff_framing_records: # per §3.7.5 trade-off-observation path —
@@ -927,9 +1021,11 @@ Ask a single binary question about the transcript content:
 > system test output)?"
 
 - **Genuine** → proceed to Step 3.3
-- **Noise** → skip this file. Log: `SKIPPED (noise): {path} — {reason}`
-  Do NOT add to PROCESSED.md (so it can be re-evaluated if the noise gate
-  was wrong — the file stays "new" until genuinely processed).
+- **Noise** → no notes, no self-review, no matcher. The reason goes back in the
+  manifest (`noise:`), and the orchestrator records it twice in Step 3.9: the line
+  `SKIPPED (noise): {path} — {reason}` inside the run's `log_process.md` entry, and a
+  `PROCESSED.md` row. With the row the file is settled and no later run takes it for
+  the leftover of a crash; `--reprocess --file {path}` looks at it again.
 - **Inclusion-biased:** if in doubt, classify as genuine and process.
 
 ### 3.3 Semantic Context Loading
@@ -994,8 +1090,9 @@ Before classification, load relevant context for THIS specific transcript:
       id (`^task-…`), nor right after one; a file
       with no allowed place gets only the `people_pending:` entry.
 
-      Fields from M1: `suggested_ids` = `compatible` (or `exact` when it holds
-      more than one person), in M1's order; `proposed_id` only when M1 gave
+      Fields from M1: `suggested_ids` = `compatible` (`exact` when it holds
+      more than one person, `ask` when it holds anybody), in M1's order;
+      `proposed_id` only when M1 gave
       `same` for exactly one of them, with `proposal_evidence`; `exclude_ids`
       and `flags` as M1 set them; `flags.stt_suspect` is true when a surname
       was heard and `compatible` holds someone whose surname stem is 1–3 edits
@@ -1041,8 +1138,8 @@ Before classification, load relevant context for THIS specific transcript:
    → do not invent a project id; carry the signal as `tags:` / `concepts:` /
    `[[wikilink]]` and let Step 3.8 surface it.
 
-   Which identifiers may occupy the axis at all is the Identity Contract in
-   `_system/docs/SYSTEM_CONFIG.md`; the judgment half — primary-topic test,
+   Which identifiers may occupy the axis at all is the Identity Contract
+   (`_system/docs/lifecycle.md → Surfaces — roles, not paths`); the judgment half — primary-topic test,
    cardinality, where a non-primary signal goes instead — is
    `5_meta/PROCESSING_PRINCIPLES.md` → «Project Tagging — Primary-Topic Only». Apply both; re-derive
    neither from memory.
@@ -1090,8 +1187,8 @@ Be specific and cite evidence from the transcript.
 
 5. ACTION ITEMS: List any tasks, to-dos, commitments.
    For each: [task] — [who is responsible] — [deadline if mentioned]
-   Classify each as ACTION / WAITING / DELEGATE per the rules in SYSTEM_CONFIG.md
-   (section "Task Format → Правила классификации"). This classification feeds
+   Classify each as ACTION / WAITING / DELEGATE per the rules in
+   `_system/docs/formats.md → Tasks`. This classification feeds
    TASKS.md aggregation in Step 4.1 and lets Waiting/Delegate items inherit the
    `@person-id` prefix in the aggregate file.
 
@@ -1314,7 +1411,7 @@ Be specific and cite evidence from the transcript.
     | Field | Required | Notes |
     |---|---|---|
     | `name` | yes | Canonical snake_case identifier |
-    | `type` | yes | One of (lowercase): `theme`, `tool`, `decision`, `idea`, `event`, `organization`, `skill`, `location`, `emotion`, `goal`, `value`, `preference`, `constraint`, `algorithm`, `fact`, `other`. **NOT** `person` / `project`. |
+    | `type` | yes | One of the types marked emitted in `zettelkasten/_system/registries/CONCEPT_TYPES.md` (lowercase code; read its descriptions and heuristics to choose). **NOT** `person` / `project`. |
     | `subtype` | optional | Finer category within type (e.g. type=`tool`, subtype=`database`). Same snake_case format. |
     | `related_concepts` | optional | Other concepts mentioned alongside this one in the same transcript context. Same snake_case format on every entry. |
     | `previous_slugs` | optional | Past names this concept was known by — chain via this field on rename. Same snake_case format. |
@@ -1382,15 +1479,15 @@ Be specific and cite evidence from the transcript.
     **`audience_tags` (list, conservative):**
 
     Default `[]` (owner-only) unless content shows **clear, explicit**
-    sharing intent. Set tags only when:
-
-    | Tag | Trigger |
-    |---|---|
-    | `[work]` | Owner explicitly says they will share with the work team (status update for standup, decision draft to communicate, doc draft for the team), OR content_potential note where content_type aligns with internal work audience. |
-    | `[professional-network]` | Content has clear LinkedIn-grade voice (career / leadership / management insight ready for public-professional audience). content_potential=high notes with content_type ∈ {expert, insight} typically land here. |
-    | `[friends]` | Content explicitly framed for friend circle (stoic reflection meant to share, friend-circle decision). |
-    | `[family]` | Content explicitly framed for family (family decision, vacation plan). |
-    | `[world]` | Content explicitly meant for public broadcast (Twitter / public blog draft). |
+    sharing intent. Set a tag only when the content is explicitly framed
+    for that circle: the owner says they will share it with the work team
+    (a standup status, a decision draft, a doc for the team), it carries a
+    LinkedIn-grade career insight for the professional network, it is a
+    reflection or decision meant for family or for the owner's close
+    circle, or it is a draft meant for public broadcast. Which tags exist
+    and what each one covers is the AUDIENCES registry's —
+    `_system/registries/AUDIENCES.md → The canonical five` — never a copy
+    here.
 
     **content_potential mapping (Q14 → Q16):**
 
@@ -1404,7 +1501,7 @@ Be specific and cite evidence from the transcript.
       seed-stage; widening is owner's call later
     - No content_potential → `[]`
 
-    **Multiple tags allowed** (`[work, friends]`) when the audience
+    **Multiple tags allowed** (`[work, family]`) when the audience
     genuinely overlaps. Flat union, no hierarchy.
 
     **Unknown / extension tags (autonomous resolution).** If you'd
@@ -1457,15 +1554,13 @@ Be specific and cite evidence from the transcript.
 
 ### 3.4.5 Concept Matcher Subagent (post-Q15 canonicalisation)
 
-After the LLM classifier emits Q15 raw concept candidates and Q9
-domain candidates, the orchestrator (NOT the per-file subagent — see
-§A below) consolidates them across all files in the batch and runs
-ONE Sonnet matcher subagent per source/transcript-cluster against
-the loaded concept registry. This step exists to (a) reuse existing
-canonical names verbatim instead of coining near-duplicates, (b)
-type-tag genuinely-new concepts via the Minder ConceptType emit set,
-and (c) close out unmatched domain values via the
-cascade in `DOMAINS.md` → «On violation — autonomous resolution».
+**Runs in the orchestrator, after the batch subagents of a wave have returned and
+before Step 3.7.5.** It takes the Q15 candidates and unmatched Q9 values from their
+manifests and runs ONE Sonnet matcher subagent per source against the loaded concept
+registry. This step exists to (a) reuse existing canonical names verbatim instead of
+coining near-duplicates, (b) type-tag genuinely-new concepts via the Minder
+ConceptType emit set, and (c) close out unmatched domain values via the cascade in
+`DOMAINS.md` → «On violation — autonomous resolution».
 
 **Why a subagent rather than expanding the classification prompt.**
 The classifier subagent already runs against a per-file context
@@ -1479,9 +1574,9 @@ orchestrator stays small, classification subagents stay focused.
 
 For each transcript / source unit processed in this batch, collect:
 
-- The Q15 raw concept candidates (list of strings, possibly dirty —
+- The Q15 raw concept candidates (`concept_candidates`, possibly dirty —
   not yet normalised).
-- The Q9 domain candidates that did NOT clear `normalize_domain` ∪
+- The Q9 domain candidates (`unmatched_domains`) that did NOT clear `normalize_domain` ∪
   ALLOWED_DOMAINS ∪ active extensions (the residual that the
   deterministic substrate cannot resolve).
 - A short source excerpt (the transcript title + 1–2 representative
@@ -1491,9 +1586,12 @@ Group these per source/transcript so each subagent invocation
 operates on one logical unit at a time. Multiple transcripts in the
 same batch fan out as parallel subagent calls.
 
+A source with no concept candidate and no unmatched domain needs no matcher: write
+`{"no_candidates": true}` to its matcher file. A noise source needs no file.
+
 #### B) Subagent invocation
 
-Spawn via the harness `Agent` tool:
+Spawn via the harness `Agent` tool (in Codex: `docs/runtimes.md → Sub-agents`):
 
 ```
 Agent(
@@ -1530,7 +1628,9 @@ Q15 CANDIDATES (raw, possibly dirty):
 UNMATCHED DOMAIN VALUES (residual after deterministic substrate):
 <list, may be empty>
 
-OUTPUT — strict JSON, no prose:
+OUTPUT — strict JSON, no prose. Write it to <absolute path of this source's
+matcher file> and return the same JSON. Both lists `concepts` and
+`new_concepts` are always present, `[]` when empty:
 {
   "concepts": ["canonical_name_a", "canonical_name_b", ...],
   "new_concepts": [
@@ -1579,19 +1679,20 @@ Parse the JSON response, then:
      never silently expands the canonical/extension set.
    - `action: remap` + `target` in canonical/extension → record the
      replacement; orchestrator rewrites the affected note's
-     `domains:` array on frontmatter write (Step 3.5).
+     `domains:` array.
    - `action: drop` → silently drop the value at frontmatter write.
    - `action: clarify` → `domain-resolution` CLARIFICATION,
      conservative default same as `keep`.
-4. Apply concept verdicts to per-note frontmatter via
-   `write_frontmatter` at Step 3.5 §A — the canonicalised
-   `concepts:` array is what lands on the record / knowledge-note.
+4. Apply the concept verdicts to the records and knowledge notes this source
+   produced: each note's `concepts:` keeps, of its own candidates, the canonical
+   names the matcher returned for them. Write with `write_frontmatter`. A name the
+   matcher did not return does not stay on a note.
 
 #### D) Decision-check escape hatch
 
 If the subagent populated `needs_decision_check[]`, the orchestrator
 makes ONE batched call to `/minder:mem:check-decision` with the entire
-list — never one per item. The verdict comes back per-item;
+list — never one per item — and names the base as Step 3.7.5 does. The verdict comes back per-item;
 orchestrator applies each silently to the per-note frontmatter
 (NOT a CLARIFICATION). This is the rare-path resolution channel for
 values-laden concept choices and is expected to be empty in
@@ -1603,21 +1704,23 @@ Domain values that exhausted the cascade
 (`normalize_domain` → whitelist → LLM remap → LLM trivial-vs-
 material) without resolving land as `domain-resolution`
 CLARIFICATIONs in `_system/state/CLARIFICATIONS.md` per the
-canonical type registered in `SYSTEM_CONFIG.md`. Conservative
+type registered in `_system/docs/clarifications.md → Types`. Conservative
 default: drop the value, leave the note's `domains:` as the
-remaining valid entries (possibly `[]`). Owner resolves the
-CLARIFICATION by editing `DOMAINS.md` Extensions table or by
-confirming the drop.
+remaining valid entries (possibly `[]`). The question carries two
+lines, `**Note:** <path relative to the base>` and `**Dropped label:**
+<value>`: with them `/minder:mem:resolve-clarifications` can add the
+label to the owner's own and put it back into that note, or confirm
+the drop.
 
 #### F) Failure mode
 
 If the subagent fails to return parseable JSON, retry once. Second
-failure: fall through to the deterministic substrate as if Step
-3.4.5 did not run — Q15 raw output passes through `normalize_concept_list`
-unchanged at frontmatter write, unmatched domains drop silently per
-the deterministic substrate, and a `concept-matcher-failed` log entry is
-emitted to `log_process.md` for the batch. No CLARIFICATION; the
-SKILL contract is non-blocking.
+failure: write `{"fallback": true, "reason": "<what happened>"}` to its
+matcher file and keep what the deterministic substrate gives — the Q15
+output as `normalize_concept_list` left it on the notes, unmatched domains
+dropped — and note `concept-matcher-failed` in the run's `log_process.md`
+entry. The step then counts as degraded, not as missing. No CLARIFICATION;
+the SKILL contract is non-blocking.
 
 ---
 
@@ -1688,6 +1791,11 @@ Record contains:
 - Решения (with rationale — from Q4 enhanced format)
 - Action Items (with `- [ ]`, executor `**@person-id**` for a person recognised exactly or `**@Name**<!--cand:ID-->` (form P3) for a candidate, `^task-{slug}`)
 - Упоминания людей (with context: role in this meeting, participant vs mentioned; a recognised person as `[[person-id|Name]]`, a candidate as `Name<!--cand:ID-->`)
+
+  **The marker alone says that a name is unresolved.** Nowhere in a record or a note is it said in words that a
+  name was not recognised, is guessed, or may be somebody else: such a remark outlives
+  the answer, and nothing removes it. What helps to tell who the person is stays — a role, a company, who
+  they came with, what they do
 - `## Source` section with relative path to raw transcript
 
 NO `<details>` blocks. NO raw transcript duplication. The `## Source` section
@@ -1737,7 +1845,7 @@ Body:
 - `## Summary` — 2-3 sentences capturing what the recording was about
 - `## Ключевые пункты` — bullets covering ALL significant points (same Principle 1)
 - `## Контекст / настроение` — optional: where/when/mood if salient (e.g., «в машине после встречи с Димой», «после терапии»)
-- `## Упоминания людей` — only if names came up (otherwise omit)
+- `## Упоминания людей` — only if names came up (otherwise omit); an unresolved name is told by its marker alone, as in A1
 - `## Source` — transcript path, recorded timestamp
 
 NO `## Решения` / `## Action Items` sections. Decisions and tasks belong in
@@ -2056,7 +2164,7 @@ After creating EACH file with frontmatter + body that the subagent writes (recor
 - [ ] Frontmatter has all required fields present
 - [ ] `layer:` field is correct — `record` for records, `knowledge` for knowledge notes
 - [ ] Every id in `people:` was recognised exactly (Step 0.2); every other mention is in `people_pending:`
-- [ ] Every id in `projects:` is eligible for the axis per the Identity Contract in `_system/docs/SYSTEM_CONFIG.md` — looked up in `1_projects/PROJECTS.md`, not recalled; a retired or reclassified id is a fail, not a warning. Cardinality per `5_meta/PROCESSING_PRINCIPLES.md` → «Project Tagging — Primary-Topic Only».
+- [ ] Every id in `projects:` is eligible for the axis per the Identity Contract (`_system/docs/lifecycle.md`) — looked up in `1_projects/PROJECTS.md`, not recalled; a retired or reclassified id is a fail, not a warning. Cardinality per `5_meta/PROCESSING_PRINCIPLES.md` → «Project Tagging — Primary-Topic Only».
 - [ ] Tags follow conventions from TAGS.md (format: `type/xxx`, `domain/xxx`, etc.)
 - [ ] A note this run created sits in the folder the routing rules (`_system/registries/FOLDERS.md → ## Routing Rules`) resolve for it; a note updated in place stays where it is
 - [ ] `source:` points to a real file path in `_sources/processed/`
@@ -2077,8 +2185,7 @@ If any check fails, fix immediately before proceeding.
 
 **Runs inside the subagent**, per transcript, **after** §3.6 structural
 verification, **before** the subagent moves to the next transcript or
-returns its manifest. NON-OPTIONAL. Every transcript must produce a
-coverage manifest.
+returns its manifest. Every transcript must produce a coverage manifest.
 
 **Purpose:** producer-side completion ritual. The subagent has just
 processed a transcript and produced notes — before declaring done, it
@@ -2135,10 +2242,19 @@ Failure types and fixes (apply in place, before returning):
 - **THIN DECISION** — decision captured but lacks alternatives/reasoning/scope. Enrich.
 - **UNLINKED REVISION** — decision updates a prior one without `supersedes:`. Add link.
 
-#### 3.7.3 Manifest output
+#### 3.7.3 Output — the self-review file
 
-Subagent attaches per-transcript to its return manifest:
-- `coverage_manifest`: the four scan lists.
+The subagent writes one JSON object per transcript to the path it was given
+(§3.0.0) and attaches the same fields to its return manifest:
+
+```json
+{"coverage_manifest": {"people": [], "topics": [], "decisions": [], "actions": []},
+ "fixes_applied": [{"type": "MISSED", "target_note_id": "...", "brief": "..."}],
+ "tradeoff_framing_records": []}
+```
+
+- `coverage_manifest`: the four scan lists, all four present, `[]` when a scan
+  found nothing.
 - `fixes_applied`: list of `{type, target_note_id, brief}` for every fix.
 - If no fixes were needed, `fixes_applied: []` — explicit empty, not omitted.
 - `tradeoff_framing_records`: list of `_records/observations/...` paths
@@ -2157,12 +2273,20 @@ Subagent attaches per-transcript to its return manifest:
 
 For every artefact produced in this run that satisfies the eligibility
 criteria below, run an alignment check against the active constitution
-tree. Artefacts carrying heavy `fixes_applied` from §3.7 self-review
-(≥ 3 fixes, or any HALLUCINATED fix) are deferred — content reliability
-borderline, do not generate drift clarifications until reviewed.
+tree. An artefact its §3.7 self-review had to correct heavily (≥ 3 fixes on
+that note, or any HALLUCINATED fix) is deferred — content reliability
+borderline, do not generate drift clarifications until reviewed. A deferral
+follows from the self-review file and needs no declaration.
 
-This step runs in the **orchestrator**, after all subagents complete and
-their manifests are aggregated.
+This step runs in the **orchestrator**, after all subagents complete, their
+manifests are aggregated and §3.4.5 is applied. It opens with its list:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe process alignment
+```
+
+`run_steps.py show process` then has the artefacts of both paths below under
+`owed.alignment.items`. Each needs a check of this run or a deferral.
 
 **Each path selects on a field the layer it targets actually carries.**
 That is a hard constraint on this step, not a description of it. The two
@@ -2221,7 +2345,7 @@ Artefacts that match neither path are skipped — not everything produced in
 a run touches the constitution.
 
 **Report what was considered, not only what was checked.** The step emits
-`constitution_alignment.candidates_considered` into the batch manifest —
+`constitution.alignment.candidates_considered` into the batch manifest —
 the count of artefacts each path examined before eligibility, per path.
 A step that checks nothing because it *found* nothing and a step that
 checks nothing because its selector cannot match are indistinguishable in
@@ -2231,6 +2355,8 @@ undetected for months. The count is what separates them, and
 
 **How:** invoke `/minder:mem:check-decision` per eligible artefact. Pass:
 
+- `base` = this repository's `zettelkasten/`, as an absolute path: the run may be
+  on a copy, while the instructions of the session name the live base
 - `situation` = one-sentence distillation of the decision (context + chosen
   path + stated rationale from the artefact)
 - `record_ref` = wiki-link to the artefact the verdict is about — the
@@ -2278,9 +2404,9 @@ undetected for months. The count is what separates them, and
   (Evidence Trail + `last_applied`); this step only raises CLARIFICATIONS.
 - Do not create new principles. Pattern extraction into candidates is
   `/minder:mem:maintain`'s job, not `/minder:mem:process`.
-- If `/minder:mem:check-decision` returns with an error (e.g. empty visible tree),
-  log the failure in the processing record but do not block the batch —
-  continue to Step 3.8. Constitution checking is additive, not a gate.
+- If `/minder:mem:check-decision` returns with an error, log the failure in the
+  run's `log_process.md` entry and continue to Step 3.8: a failed check never
+  blocks the batch. Its telemetry line makes the artefact count as degraded.
 
 **Cost / latency note.** Each decision invokes `/minder:mem:check-decision`, which
 runs Opus. On a Max subscription this is not a cost concern, but batches
@@ -2296,7 +2422,7 @@ simpler to audit in `log_process.md`.
 > **Reprocess-corpus mode:** skip. No new mentions are introduced; people state is unchanged.
 
 **Runs in orchestrator, post-aggregate.** The rules are
-`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`. This step is the only
+`_system/docs/people.md → Invariants`. This step is the only
 place process writes people state, and it writes it only through the core.
 
 1. **Registry before the batch.** Write the `id` of every person in the Step
@@ -2306,7 +2432,7 @@ place process writes people state, and it writes it only through the core.
    (`people_mentions.occurrences`): write it to a temporary file, then
 
    ```bash
-   python3 _system/scripts/people_core.py append-occurrence --lock process --json-file {path}
+   python3 _system/scripts/people_core.py append-occurrence --lock process --lock-token {token} --json-file {path}
    ```
 
    Each success increments `people_occurrences_appended`. A refusal is not
@@ -2318,11 +2444,12 @@ place process writes people state, and it writes it only through the core.
    `_system/state/insights-config.yaml → people: attach_context` is `auto`:
 
    ```bash
-   python3 _system/scripts/people_core.py attach --lock process --candidate {candidate_id} --person {proposed_id} --basis context --by process
+   python3 _system/scripts/people_core.py attach --lock process --lock-token {token} --candidate {candidate_id} --person {proposed_id} --basis context --by process
    ```
 
-   Under `journal` (the default) nothing is written: the proposal reaches the
-   owner through `/minder:mem:lint`.
+   `E_NAME_QUESTION` → the name may be somebody else's in the registry: the
+   mention stays open for the owner. Under `journal` (the default) nothing is
+   written: the proposal reaches the owner through `/minder:mem:lint`.
 4. **People recognised exactly** (`people_mentions.recognized`) keep the
    known-people behaviour:
    a) **New context check** — does the transcript reveal a new role, title or
@@ -2341,7 +2468,7 @@ place process writes people state, and it writes it only through the core.
 5. **Counts.**
 
    ```bash
-   python3 _system/scripts/people_core.py recount --lock process
+   python3 _system/scripts/people_core.py recount --lock process --lock-token {token}
    ```
 
 6. **What this step never does.** Process writes no registry rows, no profiles
@@ -2350,11 +2477,15 @@ place process writes people state, and it writes it only through the core.
 
 ### 3.9 System Updates
 
-> **Reprocess-corpus mode:** skip. TASKS / CALENDAR / OPEN_THREADS already reflect the original extraction.
+> **Reprocess-corpus mode:** only item 2, the log entry.
 
 **Runs in orchestrator, post-aggregate.** Subagents do NOT touch
 PROCESSED.md or log_process.md — those updates are batched here from
 aggregated subagent manifests.
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe process end
+```
 
 For each processed source path (collected from all subagent manifests):
 
@@ -2362,8 +2493,15 @@ For each processed source path (collected from all subagent manifests):
    `| _sources/processed/{source}/{timestamp}/transcript*.md | zettelkasten/{path-to-main-note}.md | YYYY-MM-DD |`
    Source path points to the FINAL location in `processed/` (file was moved there in Step 2.4).
    Duplicate check: if source path already in table, skip (unless `--reprocess`).
+   Rows are only added; no row is ever dropped, and the file is never written anew from
+   memory. The `sources` step compares it with the commit the run began on and is not done
+   while a source that had a row there has none: put the named rows back from that commit
+   (`git show {commit}:./_system/state/PROCESSED.md`), keeping what this run added.
+   A noise file gets its row too, with `noise` in the note column. The row of a repeated
+   upload is written by §0.0c.
 
-2. **log_process.md** — add one entry per run at TOP (newest first), aggregating across all batches:
+2. **log_process.md** — add one entry per run at TOP (newest first), aggregating across all batches.
+   The run's `batch_id` (Step 4.7) stands in it: it ties the entry to the run. Metric-only runs write one too:
 
    ```markdown
    ## YYYY-MM-DD — Processing: {run-summary}
@@ -2381,7 +2519,9 @@ For each processed source path (collected from all subagent manifests):
    **Concept type-conflicts:** {N} — same concept name carried different `type` across mentions; first-chronological wins (autofix, no CLARIFICATION)
    **Concept translations dropped:** {N} — non-English source terms with no clean translation; dropped to keep graph identity stable
    **Sensitive entities:** {N} — entities emitted with `is_sensitive: true`
-   **Batches:** {batch_count} — {token totals, transcript counts per batch}
+   **Batches:** {batch_id} — {batch_count}; {token totals, transcript counts per batch}
+   SKIPPED (noise): {path} — {reason}     ← one line per noise file
+   REPEATED: {path in processed/} — repeat of {path}     ← one line per repeated upload
    ```
 
 (Context handoff between transcripts now happens implicitly within shared
@@ -2395,7 +2535,7 @@ invariant from §3.0.4 with note-level path checks.
 For every source path in `S` (enumerated set from §3.0.4):
 - Confirm file exists in `_sources/processed/{source}/{id}/` (moved in Step 2.4).
 - Confirm at least one note in subagent manifests carries this path in its
-  `source:` field (or in any `source:` of its produced notes).
+  `source:` field (or in any `source:` of its produced notes) — a noise file has none.
 - Confirm PROCESSED.md entry was written for it (Step 3.9).
 
 If any check fails — halt at Completion Gate (Step 5). Do NOT proceed to
@@ -2413,7 +2553,7 @@ After ALL files in the batch are processed:
 
 > **Reprocess-corpus mode:** skip (no new tasks).
 
-**Canonical structure & format: see `_system/docs/SYSTEM_CONFIG.md` → "Task Format" section.**
+**Canonical structure & format: see `_system/docs/formats.md → Tasks`.**
 Source of truth for section names, classification rules, header format, and stream grouping.
 
 **Incremental algorithm:**
@@ -2428,10 +2568,10 @@ Source of truth for section names, classification rules, header format, and stre
    the whole corpus. Each yields task description, linked note, `^task-id`, and any
    `→ [[person-id]]` reference. (A full corpus walk is unsustainable at scale — an
    autonomous tick would silently downgrade it and drop tasks. Completeness is
-   guaranteed deterministically by the reconciler in step 8, not by re-walking
+   guaranteed deterministically by the reconciler in step 9, not by re-walking
    everything each run.)
 
-3. **Classify each new task** using the table in SYSTEM_CONFIG (Action / Waiting / Delegate).
+3. **Classify each new task** using the table in `_system/docs/formats.md → Tasks` (Action / Waiting / Delegate).
    Key distinctions:
    - **Action**: «{owner-first-name from SOUL.md Identity}: ...», first-person speech (`I:`/`я:`), or task clearly for owner to execute
    - **Waiting**: «@person: ...» AND owner is the recipient of the output (blocker for owner)
@@ -2452,14 +2592,28 @@ Source of truth for section names, classification rules, header format, and stre
 6. **Semantic dedup — keyed by `(note-link, ^task-id)`, not id alone.** The same
    `^task-id` intentionally recurs across a record and its derived knowledge notes
    (one logical task, many notes) → merge those into one entry (union the note-links).
-   But `^task-id` is unique only *within a file* (SYSTEM_CONFIG Task Format), so two
+   But `^task-id` is unique only *within a file* (`_system/docs/formats.md → Tasks`), so two
    genuinely different tasks in different notes can collide on an id — keying dedup by
    id alone would silently drop one. Merge only when the task text matches; on a true
    collision keep both, disambiguating the id, and log it.
 
 7. **Update header** — recompute `Last Updated`, per-section counts, `Total unique`.
 
-8. **Completeness gate (deterministic backstop — the load-bearing anti-drop check).**
+8. **Executors the notes already know.**
+
+   ```bash
+   python3 _system/scripts/reconcile_tasks.py --base . --apply --lock process
+   ```
+
+   A line whose executor, right after the checkbox, is still a plain name (`**@Name**`) gets the person's
+   id once every note that holds its task names one and the same person of the registry, a
+   note the line links to among them (for a line without a link, one that tells the task in
+   the same words): the same `^task-id` in another file may be another task. The command changes that name and nothing else, and only when the name can be that person's,
+   by the registry or an alias of the profile. `--report` lists all such lines as
+   `assignee_behind`, with `fits: false` where it cannot. Never do it by hand for a line the
+   command leaves alone.
+
+9. **Completeness gate (deterministic backstop — the load-bearing anti-drop check).**
    Run `python3 _system/scripts/reconcile_tasks.py --base . --report --json`.
    It walks ALL notes (cheap, unbounded, no LLM) and reports `orphan_count` — task-ids
    present in notes but in no active/Stale section of TASKS.md. If `orphan_count > 0`,
@@ -2476,7 +2630,7 @@ and files it into the right section + stream, and recomputes the header. Bounded
 the orphan delta — cheap, never downgraded. This is the classifier half of the
 reconciler; the script is the deterministic scanner half. Entry point for the weekly
 lint `task-aggregation-orphans` CLARIFICATION and the update-migration nudge — both
-detect orphans and point the owner here. The reconciler never writes (orphans are
+detect orphans and point the owner here. The reconciler only reports orphans (they are
 always re-derivable from the notes), so nothing is lost between detection and
 classification. **Finish with a re-verification: re-run `reconcile_tasks.py --report`
 and confirm `consistent: true` (orphan_count 0) before reporting done — the owner's
@@ -2489,7 +2643,7 @@ coarse check's reach (report that honestly rather than looping).
 
 > **Reprocess-corpus mode:** skip (no new events).
 
-**Canonical structure & format: see `_system/docs/SYSTEM_CONFIG.md` → "Event/Meeting Format" section.**
+**Canonical structure & format: see `_system/docs/formats.md → Events`.**
 
 **Incremental algorithm:**
 1. Extract `📅 **{date}**` items — with descriptions and note links — from the notes
@@ -2528,7 +2682,7 @@ in the owner's `## Cross-link state` region, where no rebuild can ever reconcile
 or remove it: `/minder:mem:maintain` Step 7.11 rewrites the zone and nothing else.
 
 The full rebuild belongs to
-`/minder:mem:maintain` Step 7.11 (`render_hub_index.py`) per the Skill Write Territory in `_system/docs/SYSTEM_CONFIG.md`;
+`/minder:mem:maintain` Step 7.11 (`render_hub_index.py`) (`_system/docs/write-territory.md → Files`);
 index-vs-disk drift is caught deterministically by `/minder:mem:lint` A.6.2
 (`hub-index-incomplete`), which routes the owner back to maintain. A rebuild
 here would overwrite maintain's curation from a single-batch view.
@@ -2599,7 +2753,7 @@ Accumulate:
 - **`batch_id`** = UTC timestamp of run start, format `YYYYMMDD-HHmmss`. Fixed at the moment the concurrency lock was acquired and stable for the rest of the run. On collision (theoretical, due to concurrency lock this should not happen) — append suffix `-1`, `-2`.
 - **`timestamp`** = ISO 8601 UTC with trailing `Z` (run start).
 - **`processor`** = `minder:mem:process`.
-- **`format_version`** = `2.5`. The markdown report mirrors the JSON manifest's
+- **`format_version`** = `2.6`. The markdown report mirrors the JSON manifest's
   top-level `format_version`; the contract that owns the value is
   `_system/docs/manifest-schema/` (`v{MAJOR}.json` + its README's SemVer rules),
   NOT `batch-format.md`'s own `version:` frontmatter field, which versions that
@@ -2696,9 +2850,25 @@ text[] NOT NULL DEFAULT '{}'` columns without re-parsing markdown.
 
 If any item is incomplete, go back and complete it. No deferring as "follow-up."
 
+The steps a run owes are compared with what is on disk by a program, while the lock
+is held:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" verify process
+```
+
+Exit 0: complete. Exit 1: one line per missing step, with the reason and where it is
+described — **do it**, then call `verify process` once more. A missing self-review or
+matcher file means the step is done now, for that source, by a sub-agent that reads
+the transcript and the notes made from it; a file written without that work is a
+false record. A second call that still finds something records the run as incomplete,
+raises `routine-step-skipped` and lets the run go on: finish it, and name what is
+missing in the report. Exit 2: the verification itself broke; say so in the report
+and go on.
+
 - [ ] All transcripts processed (records + knowledge notes written to disk)
 - [ ] **File completeness invariant** (§3.0.4): union of `transcripts_processed[].path` across all subagent manifests equals enumerated source set `S` exactly — no missing, no duplicates
-- [ ] Self-review (Step 3.7) coverage manifest returned for EVERY transcript; `fixes_applied` populated (empty list explicit if no fixes)
+- [ ] `run_steps.py verify process` — complete, or recorded as incomplete after its second call
 - [ ] No subagent returned a non-empty `errors` list (halt-on-error invariant)
 - [ ] Per-note structural verification passed (Step 3.6, inside subagent)
 - [ ] **People are consistent.** `python3 _system/scripts/people_core.py check --scope files --files {every file this run wrote} --registry-before {run-tmp}/registry-before.txt --fail` exits 0. It checks the consistency classes on this batch's files, and `registry-row-without-provenance` only for ids that were not in the registry before the batch. A non-zero exit fails the gate: fix what this run wrote (a marker without its occurrence, a marker after a shortened or line-broken name, a `people_pending:` id with no occurrence, a file an occurrence names without its marker) and re-run — never add or edit a registry row to make it pass
@@ -2706,9 +2876,7 @@ If any item is incomplete, go back and complete it. No deferring as "follow-up."
 - [ ] Hubs: existing hubs updated **non-destructively** (integrate into "Текущее понимание" preserving prior synthesis — never full-rewrite; add to chronological map, changelog)
 - [ ] Hubs: new hubs CREATED for topics reaching 3+ knowledge notes threshold
 - [ ] HUB_INDEX.md carries a `[[hub-*]]` row for **every hub this run created** (additive; §4.3). Whole-index completeness is `/minder:mem:maintain`'s rebuild and lint A.6.2's check, not this gate's
-- [ ] PROCESSED.md updated for all processed source paths
-- [ ] log_process.md entry added (newest first)
-- [ ] TASKS.md updated (header counts refreshed; Stale section preserved from previous TASKS.md; classification Action/Waiting/Delegate applied per SYSTEM_CONFIG rules) **AND `reconcile_tasks.py --report` returns `consistent: true` (orphan_count 0)** — the deterministic anti-drop invariant, not a self-certified checkbox
+- [ ] TASKS.md updated (header counts refreshed; Stale section preserved from previous TASKS.md; classification Action/Waiting/Delegate applied per `_system/docs/formats.md → Tasks`) **AND `reconcile_tasks.py --report` returns `consistent: true` (orphan_count 0)** — the deterministic anti-drop invariant, not a self-certified checkbox
 - [ ] **Identity residue is zero.** Run `python3 _system/scripts/identity_audit.py --report --fail-on-residue` and record its `live residue` count in the batch report. It resolves every identifier surface against `1_projects/PROJECTS.md` — the deterministic anti-drift invariant, not a self-certified checkbox. Read the compact `--report` summary, not `--json`: the full finding stream runs to a hundred kilobytes and belongs in an investigation, not in every tick's context. A non-zero exit has three causes and the report names which: **live residue** — this run put a retired identifier back on a live surface, so fix it in the notes this run wrote and re-run the audit; **an unclassified region** — a path no classification rule claims, which is what a new top-level folder looks like on its first run and is not something this batch did wrong; or **an orphan tag** — a note this run wrote carries `{namespace}/{id}` naming an identity its registry never declared, live or retired. The second is a `process-compatibility` CLARIFICATION naming the region. The third is a defect of this run's own notes when they are the ones carrying it: retag to an identity that exists, or drop the tag — never invent a registry row to make the gate green, because registering an identity is the owner's decision and this gate is not the place it gets made. An orphan on a note this run did NOT touch is an `identity-orphan` CLARIFICATION, not this batch's work. Either way, do not tick this gate around it.
 - [ ] CALENDAR.md updated (Past section pruned to last 2 weeks; Deadlines have `@person-id` prefix); `reconcile_calendar.py --report` run as a **best-effort** assist (it catches only `📅`-anchored future-event drops — the nightly lint A.6.3 scan is the durable check)
 - [ ] Content potential fields verified (content_potential + content_type + content_angle)
@@ -2741,8 +2909,13 @@ If context window is tight, use subagents for parallel work
 
 ## Step 5.5: Batch Artifacts Write (post-Gate)
 
-**Runs ONLY if Step 5 Completion Gate passed fully.** If the gate failed, stop here —
-no batch artifacts on disk.
+**Runs ONLY if Step 5 Completion Gate passed.** A run recorded as incomplete by the
+second `verify process` passes: its notes are delivered and its batch is described. Any
+other failed item stops here — no batch artifacts on disk.
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe process batch
+```
 
 ### 5.5.1 Write `_system/state/batches/{batch-id}-process.md`
 
@@ -2802,11 +2975,11 @@ Emit the machine-parseable JSON manifest alongside the markdown
 report. Canonical schema: `_system/docs/manifest-schema/v{MAJOR}.json`
 in this repo, reference doc `manifest-schema/README.md`. (Any one
 downstream consumer's own design doc is a consumer, not the contract —
-a friend's clone has no such repo.)
+a user's clone has no such repo.)
 
 Assemble the JSON dict in memory from the in-memory accumulator
 (§4.7) — top-level keys per that schema (`batch_id`,
-`timestamp`, `format_version: "2.5"`, `processor: "minder:mem:process"`,
+`timestamp`, `format_version: "2.6"`, `processor: "minder:mem:process"`,
 `sources_processed[]`, `records.{created,updated}[]`,
 `knowledge_notes.{created,updated}[]`, `hubs.{created,updated}[]`,
 `constitution{}`, `tier1_objects{}`, `tier2_objects{}`,
@@ -2920,6 +3093,15 @@ AND `batches/{id}-process.json` wrote successfully.
   (Step 3.5 wrote them inside subagents) and will not be re-processed
   unless `--reprocess` is passed.
 
+### 5.5.4 Prove the artifacts, then release the lock
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" verify process --phase batch
+```
+
+Read as in Step 5: do what it names once, ask again, go on. Then release the lock (Open the
+run).
+
 ---
 
 ## Step 6: Report
@@ -2930,6 +3112,7 @@ Output to user:
 ## Minder Memory Processing Report — YYYY-MM-DD
 
 ### Files Processed: N
+{if any:} Repeated uploads set aside: N ({names}), with other content: N
 
 | # | Source | Record | Knowledge Notes | Hubs |
 |---|--------|--------|-----------------|------|
@@ -2976,7 +3159,7 @@ Output to user:
 ### Completion Gate
 - [x] All transcripts processed
 - [x] File completeness invariant passed (all enumerated sources in subagent manifests)
-- [x] Self-review (Step 3.7) coverage manifests returned for every transcript
+- [x] `run_steps.py verify process` and `verify process --phase batch` — complete, or: incomplete, missing {ids with reasons}
 - [x] People: occurrences appended, known people updated, `people_core.py check` passed
 - [x] Hubs created/updated
 - [x] System aggregates updated (TASKS, CALENDAR, HUB_INDEX)
@@ -3012,7 +3195,7 @@ Output to user:
 /minder:mem:process --limit all       # drain the whole inbox in one run (supervised manual catch-up; bypasses the default transcript cap)
 /minder:mem:process --limit 6         # cap this run to the 6 oldest transcripts
 /minder:mem:process --file _sources/inbox/plaud/2026-01-25_meeting/transcript_with_summary.md
-/minder:mem:process --reprocess
+/minder:mem:process --reprocess --file _sources/processed/plaud/2026-01-25_meeting/transcript_with_summary.md
 /minder:mem:process --reprocess-corpus --scope records --dry-run
 /minder:mem:process --reprocess-corpus --scope records --corpus-limit 6
 /minder:mem:process --reprocess-corpus --scope all

@@ -27,7 +27,7 @@ What is NOT reproduced, stated so nobody reads more into a green run than is
 there: the `\\` path separator, NTFS filename rules at the syscall level, and
 the case-insensitivity of the filesystem (macOS is already case-insensitive, so
 that one is covered by accident rather than by design). Those remain the job of
-the static gate and of a friend actually running it.
+the static gate and of a user actually running it.
 """
 
 from __future__ import annotations
@@ -194,6 +194,23 @@ class AnsiCodePageTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("OWNER\t"))
+
+    def test_path_classifier_keeps_both_sides_of_the_rule_under_an_ascii_default(self):
+        """The tick rule (PR1-D3) on non-ASCII names: outside the base is never
+        staged, an owner file in the base is — and no `\\r` reaches stage.sh."""
+        result = subprocess.run(
+            ["python3", str(_SCRIPTS / "scheduler" / "_classify_paths.py")],
+            cwd=str(_REPO_ROOT),
+            input=("presentation/слайд.html\n"
+                   "zettelkasten/_records/встреча.md\n"),
+            capture_output=True, text=True, encoding="utf-8", env=_ansi_env(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("\r", result.stdout)
+        self.assertEqual(result.stdout.splitlines(), [
+            "ENGINE\tpresentation/слайд.html",
+            "OWNER\tzettelkasten/_records/встреча.md",
+        ])
 
     def test_helper_stdout_is_lf_even_under_a_narrow_locale(self):
         result = _run(

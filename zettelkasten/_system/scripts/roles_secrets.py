@@ -329,7 +329,7 @@ def materialise(store_path: Path, target: Path) -> Path:
     never sees it, so the guard cannot mistake it for a role's write; staging
     can never pick it up; and it cannot survive into a commit by any path.
 
-    Permissions, stated plainly because a friend should not learn from a
+    Permissions, stated plainly because a user should not learn from a
     docstring that a protection applies when it does not:
 
     - On POSIX the file is chmod 0600 — readable by this account only.

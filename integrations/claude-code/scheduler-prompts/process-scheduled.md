@@ -1,3 +1,6 @@
+`AGENTS.md` at the root of this repository is part of this run's contract. If its
+text is not in your context, read it now.
+
 You are running an autonomous scheduled tick of `/minder:mem:process`. There is
 no human in this loop. The contract below is load-bearing.
 
@@ -29,7 +32,7 @@ scripts listed below is a contract violation.
   runs only when finalize-tick reports `gh CLI not found in PATH`) uses
   one direct `git push origin "HEAD:<sandbox>"` per its strict per-step
   instructions. No other direct git/gh calls are authorized.
-- Do NOT open `integrations/claude-code/skills/minder-mem-*/SKILL.md` and
+- Do NOT open `integrations/skills/minder-mem-*/SKILL.md` and
   re-implement its steps yourself with Bash / Read / Edit. Skills are
   loaded by the runtime — invoke via slash, never re-execute.
 - Do NOT use the Agent / Task tool as a substitute for slash invocation.
@@ -83,6 +86,10 @@ bash scripts/scheduler/ship-failure-note.sh "<one-line cause>" process-scheduled
 
 Then exit `partial` immediately. Do not retry.
 
+**The base is another run's.** `pin-main.sh` exits 4, or any helper prints
+`final status: skipped (…)`: another run is writing into this clone. This is not a
+failure: run no failure handling and no further step, print that line and end.
+
 Exit code 3 from `close-tick.sh` is NOT a failure and never goes here: it
 means a conflict this tick resolves itself — go to Step 5c.
 
@@ -104,14 +111,15 @@ means a conflict this tick resolves itself — go to Step 5c.
 1. `bash scripts/scheduler/pin-main.sh scheduler/process` — get on fresh `origin/main`
    and capture the starting sandbox branch.
 
-2. `bash scripts/scheduler/lock-check.sh` — abort if any pipeline lock
-   (process / maintain / lint / agent-lens / content / resolve / roles) is
-   recent (<2h).
-   Stale locks (>2h) are removed automatically.
+2. `bash scripts/scheduler/lock-check.sh` — is the base still free. It removes
+   what a dead run left behind; a run still going → non-zero.
 
 3. `/minder:mem:sync-data` — safe `git pull --rebase` with conflict-refuse
    semantics, ensures the local clone has the latest owner data from
    any other device that pushed since this Routine started.
+   - Local commits an earlier tick could not deliver stay as they are, never
+     rebased, also when `origin/main` has moved: Step 5 delivers them. That is not
+     "blocked".
    - Returns "blocked" / non-zero on uncommitted local changes or
      unresolvable conflict → run failure-handling above with cause
      `"sync-data blocked, owner action needed"`, exit `sync-blocked`.
@@ -260,8 +268,8 @@ means a conflict this tick resolves itself — go to Step 5c.
       Requests; GitHub removes `<SANDBOX_BRANCH>` the moment the squash
       merge in step 4 completes. No manual delete call is needed.
    6. Run `python3 scripts/scheduler/tick_state.py set closed delivered-mcp`.
-   7. Print final status: `success <merged-SHA>` and skip Step 6
-      failure-handling.
+   7. Print the `final status: …` line that command printed, as it stands,
+      with `<merged-SHA>` appended, and skip Step 6 failure-handling.
 
    This is the ONE authorized non-script git/MCP path in this prompt.
    It exists because `finalize-tick.sh`'s gh-based delivery cannot run
@@ -309,5 +317,9 @@ means a conflict this tick resolves itself — go to Step 5c.
 
 ## Output
 
-Single-line status: `success` / `partial` / `sync-blocked`. If a commit
-landed, append the SHA. No prose.
+The line `final status: …` that the closing step (or failure handling) printed
+last, copied as it stands. If a commit landed, append the SHA. No prose. Never
+write `success` over a printed `partial`: it names what the run left out, and
+the owner reads it here first.
+
+When the pre-sync stopped the tick, the line is `sync-blocked` instead.

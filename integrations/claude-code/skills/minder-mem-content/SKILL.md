@@ -14,6 +14,14 @@ disable-model-invocation: false
 
 # /minder:mem:content — content pipeline actor
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 This skill is the **drafting organ** of the content pipeline. The classification
 and outside-view reasoning live upstream in the `content-synthesis` lens (the
 sole classifier); this skill is the **sole actor** that turns ripe themes into
@@ -38,17 +46,42 @@ publishes manually (Telegram / LinkedIn — a separate vector, out of scope).
 command in this file is written relative to it; `scripts/` (the scheduler
 helpers) sits one level above, at the repo root.
 
+## Open the run (`--maintain` only)
+
+**The very first actions**, before every early exit:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire content
+python3 "$(git rev-parse --show-toplevel)"/scripts/scheduler/run_steps.py begin content --token {token}
+```
+
+`acquire` prints the token of the lock it took: carry it through the run, for every
+`{token}` below is that word. Exit code 1 means that another run holds the base, and it
+says which: report that line and stop, with nothing opened. Exit code 3 of `begin` means
+the same, found a moment later: release the lock and stop, and verify nothing, for the
+ledger is the other run's.
+
+**Every way out of the run from here on releases the lock** — the normal end, an early
+exit, an error:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py release content --token {token}
+```
+
+The rules of the locks, a leftover one included: `_system/docs/locks.md`.
+
+The command keeps what the run owes: every candidate of this week's synthesis and every
+live draft of the ledger. Before the lock is released the run is compared with it
+(§Verify and release the lock). Without a synthesis of this week nothing is owed.
+
 ## Cross-skill lock (writing modes only)
 
 `--maintain` and `--draft` write owner data (drafts + ledger) and read
-`CONTENT_MAP.md` while `/minder:mem:maintain` Step 7.8 may be rewriting it. So at the
-start of a writing run, read every pipeline lock under `_sources/` (the set is
-owned whole by `_system/docs/SYSTEM_CONFIG.md` → «Cross-skill exclusion»; read
-it there rather than keeping a second copy that drifts) — abort if any is
-recent (<2h) — then acquire `.content.lock`
-(touch it), and remove it when done. The default **status** mode is read-only and
-takes no lock. (Scheduler ticks run `lock-check.sh` before invoking the skill;
-this guard also covers interactive runs.)
+`CONTENT_MAP.md` while `/minder:mem:maintain` Step 7.8 may be rewriting it. So both hold
+the lock: `--maintain` from «Open the run», `--draft` from its first action, with the same
+`locks.py acquire content` and the same `locks.py release content --token {token}` on
+every way out, and without a ledger. The default **status** mode is read-only and takes
+no lock.
 
 ## Step 0: Load context
 
@@ -250,11 +283,31 @@ manually when the owner ships) and the `content-pipeline-state.json` ledger
 §3.8 (which excludes working memory and owner-facing staging). Content-flagged
 *notes* already appear in `/minder:mem:process`'s manifest.
 
-### Lock release
+### Verify and release the lock
 
-Release `.content.lock` after the **final** ledger write of the run (the last
-thing the maintainer does). On crash mid-run it lingers and is cleared as stale
-(>2h) by the next tick's `lock-check`.
+After the **final** ledger write of the run, while the lock is held:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" verify content
+```
+
+It reads the synthesis, the ledger, the draft files and the map:
+
+- a **candidate** has its outcome when a draft on its themes was surfaced since the
+  synthesis appeared and its file is there. One draft answers one candidate, those that
+  cannot do without one first. A candidate the lens itself calls `stable` needs none, nor does one whose themes did
+  not grow and whose draft is as it was;
+- a **live draft** has its outcome when its file is there and the ledger says what is
+  true of it: untouched, edited by the owner (`owner-editing`, with
+  `new_insight_available` when a theme the synthesis names grew), `stale` or archived.
+
+Exit 0: complete. Exit 1: one line per candidate or draft without an outcome — carry
+out its row of the lifecycle table, then call `verify content` once more. A second call
+that still finds something records the run as incomplete, raises
+`routine-step-skipped` and lets it go on. Exit 2: the verification itself broke; say so
+and go on.
+
+Then release the lock (Open the run).
 
 ---
 
@@ -272,7 +325,7 @@ blank-page barrier is gone, in a form the owner can read and rework comfortably.
    (unclustered) note with a clear angle is its own draft; thin/duplicative
    material is not forced into a post.
 2. **Language: the owner's primary language** — read it from `SOUL.md` (Identity /
-   working style); never hardcode a language (the engine ships to friends in many
+   working style); never hardcode a language (the engine ships to users in many
    languages). Write the whole shelf in that one language so the owner works in
    their own tongue; translation to another language is a publish-time step, not
    a drafting one.

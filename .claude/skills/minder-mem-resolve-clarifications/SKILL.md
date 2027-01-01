@@ -20,6 +20,14 @@ disable-model-invocation: false
 
 # /minder:mem:resolve-clarifications — Interactive Clarifications Facilitator
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 The owner's queue at `_system/state/CLARIFICATIONS.md` accumulates
 ambiguities surfaced by producer skills. Reviewing it as a flat list is
 high-friction: the owner has no fresh context for the underlying meeting,
@@ -32,10 +40,6 @@ mechanically, queue cleaned after.
 
 **Working directory:** the zettelkasten base. Every path and every `python3`
 command in this file is written relative to it.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
 
 ## Arguments
 
@@ -110,28 +114,30 @@ This skill writes to CLARIFICATIONS.md and may edit profiles / records.
 Producer skills (`/minder:mem:process`, `/minder:mem:lint`, `/minder:mem:maintain`) write to
 the same files. Mutual exclusion required.
 
-Before starting, read every pipeline lock under `_sources/` and abort on any,
-naming the skill that holds it. The set is owned whole by
-`_system/docs/SYSTEM_CONFIG.md` → «Cross-skill exclusion» — read it there
-rather than keeping a second copy that drifts.
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire resolve
+```
 
-**`--auto-mode` exception for `.lint.lock`.** Auto-mode is dispatched
-by `/minder:mem:lint` Step 7.5; lint holds `.lint.lock` for the duration of
-the dispatch. Treating that lock as «competitor» would deadlock the
-nightly chain. Under `--auto-mode` only, presence of `.lint.lock` is
-proof the dispatcher is alive — proceed with resolve work, do not
-abort. Every OTHER pipeline lock stays competitive (lint already
-cleared those at its own Step 0.1; if any appears here, something has
-gone genuinely wrong — abort silently and let the next nightly tick
-retry). Auto-mode also skips the Step 0 pre-sync and never writes
-`lens-resolution-history.jsonl`.
+It prints the token of the lock it took; `{token}` below is that word. Exit code 1 means
+that another run holds the base, and it says which: tell the owner and stop. A lock left by
+a crashed run stops this skill too — it never removes one on its own: name the skill and the
+time it says, ask, and after a yes run `locks.py clear <skill>` and take the lock again.
 
-Interactive mode keeps the full check with no exception; the
-owner-driven session has no dispatcher above it.
+**Under `--auto-mode`** `/minder:mem:lint` Step 7.5 is the caller and holds its own lock.
+Take this one with the token of that run, which this conversation knows:
 
-1. Create `_sources/.resolve.lock` with `{ISO timestamp} — {session info}`
-2. Delete it on every exit path (normal, error, abort, early exit)
-3. Stale lock (>2h) — warn and offer to clear
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire resolve --under {token of the lint run}
+```
+
+Exit code 1 here → stop silently and let the next nightly tick retry. Auto-mode also skips
+the Step 0 pre-sync and never writes `lens-resolution-history.jsonl`.
+
+Release it on every exit path (normal, error, abort, early exit):
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py release resolve --token {token}
+```
 
 Views (`constitution-core.md`, `CURRENT_CONTEXT.md`, etc.) are read as-is
 during Steps 1–7. Regeneration is deferred to Step 9 (post-resolution
@@ -149,25 +155,32 @@ for sane hypothesis forming, not a values-only concern.
 | File | Why |
 |---|---|
 | `_system/docs/ENGINE_DOCTRINE.md` | Operating philosophy, owner-LLM contract |
-| `_system/docs/SYSTEM_CONFIG.md` | CLARIFICATIONS schema, note formats |
+| `_system/docs/clarifications.md` | How a question is built, its types, the answers |
 | `_system/views/constitution-core.md` | Tier-1 axioms — background frame for every hypothesis; also carries the owner's presentation-delta principles (ai-interaction) used for reader alignment in Step 5 |
 | `_system/docs/communication-baseline.md` | Universal presentation floor — how to shape the questions the owner reads (Step 5 reader alignment) |
 | `_system/SOUL.md` | Identity, focus, working style — drives hypothesis defaults AND reader alignment (how this owner takes in information) |
 | `3_resources/people/PEOPLE.md` | Mandatory for `person-cluster` / `person-consistency` resolution and Class I `forget` |
 | `1_projects/PROJECTS.md` | Mandatory for project-identity |
 
+A document of `_system/docs/` named in this skill that is not there: read the section of the same subject in
+`_system/docs/SYSTEM_CONFIG.md`.
+
 Conditional / on-demand (load only when round contains relevant Types):
 
 | File | Trigger |
 |---|---|
+| `_system/docs/lifecycle.md` | archiving, renaming, retiring, forgetting |
+| `_system/docs/people.md` | any answer about a person |
+| `_system/docs/write-territory.md` | an edit of a file no step of this skill names |
+| `_system/docs/autonomy.md → Lens proposals` | `--auto-mode` |
 | `_system/state/OPEN_THREADS.md` | `thread-closure-suggested` items |
 | `_system/views/HUB_INDEX.md` | `thread-closure-suggested`, `cross-domain-link`, `hub-stale-vs-material` |
 | `_system/views/INDEX.md` | `index-missing`, `index-stale`, `index-frontmatter-malformed` (heartbeat — usually resolves by running `/minder:mem:maintain`) |
 | `_system/views/CURRENT_CONTEXT.md` | values-bearing rounds (org-tension, decisions) |
 | `5_meta/PROCESSING_PRINCIPLES.md` | `principle-candidate-batch` rounds |
-| `integrations/claude-code/skills/minder-mem-person-add/SKILL.md` → `## Model specification` | `person-cluster` / `person-consistency` rounds — M1 (same person?) and M2 (profile) are the judgments `person-create` and `person-attach` make |
+| `.claude/skills/minder-mem-person-add/SKILL.md` → `## Model specification` | `person-cluster` / `person-consistency` rounds — M1 (same person?) and M2 (profile) are the judgments `person-create` and `person-attach` make |
 | `python3 _system/scripts/people_core.py state --json` | `person-cluster` / `person-consistency` / `person-detach` — current state of every candidate, its cluster and its live decisions; read fresh before every people operation |
-| `_system/scripts/query_constitution.py --domains <d>` | escalate when constitution-core lacks the principle needed to form a confident hypothesis (typically values-bearing items) |
+| `_system/scripts/query_constitution.py --compact --domains <d>` | escalate when constitution-core lacks the principle needed to form a confident hypothesis (typically values-bearing items) |
 
 **Concept and audience CLARIFICATIONs are never raised by the engine.**
 The autonomous-resolution layer (`/minder:mem:lint` Scan A.7 +
@@ -177,9 +190,8 @@ skill therefore does NOT receive `concept-format-mismatch`,
 `concept-type-prefix-in-name`, `concept-name-too-long`,
 `audience-tag-unknown`, `audience-tag-reserved-conflict`, or
 `audience-tag-format-mismatch` items — they don't exist as
-CLARIFICATIONs. The Extensions table in `_system/registries/AUDIENCES.md`
-remains owner-curated outside the pipeline; if owner wants to widen the
-audience whitelist they edit AUDIENCES.md directly, no resolve flow.
+CLARIFICATIONs. A label the owner wants for themselves, in either registry,
+is added here on their request: Step 6 → «Add an extension row».
 
 **Context-only invariant.** Files in this section are read but never
 written by this skill. The only writes go through the «Output Files
@@ -191,7 +203,7 @@ hypothesis (option `a`) so the owner can one-click confirm instead of
 recalling values from memory. Missing a relevant principle is not a
 safety failure — at worst the skill proposes a weaker `a` and the owner
 overrides. So default to cheap (`constitution-core.md` always-on); only
-escalate to `query_constitution.py --domains <d>` when forming the
+escalate to `query_constitution.py --compact --domains <d>` when forming the
 hypothesis genuinely needs the deeper tree (typically values-bearing
 items). Skipped entirely under `--no-constitution`.
 
@@ -218,13 +230,9 @@ anti-DDoS calibration on biometric-origin action hints:
   `wikilink_add` from biometric lenses, use the cited correlation's r
   if available, else 0.5.
 
-New CLARIFICATION types and action types added by biometric pipeline:
-
-| Type | Class | Apply mechanism |
-|---|---|---|
-| `biometric-baseline-cold-start` | informational | One-time per source on its first metric-day run; resolution = dismiss with «expected cold-start» note |
-| `biometric-threshold-drift` | C (proposal) | `threshold_tune_proposal` action — writes proposed σ to `biometric_thresholds.yaml` |
-| `biometric-affect-lexicon-empty` | review | Owner audits lexicon; may add `affect_lexicon.local.yaml` overlay entries |
+`biometric-threshold-drift` is Class C: `threshold_tune_proposal` writes the proposed σ to
+`biometric_thresholds.yaml` after a yes. What the other `biometric-*` types ask:
+`_system/docs/clarifications.md → Types`.
 
 Action handlers `threshold_tune_proposal` and
 `metric_record_rerender_apply` live in
@@ -266,11 +274,11 @@ items stay in their pre-sweep state; the next nightly tick retries.
 | Failure | Recovery |
 |---|---|
 | Step A.0 — both live + template missing | Use built-in defaults (`posture: balanced`, `uncertainty_default: queue`). Log to session skipped-log. Continue. |
-| Step A.1 — `_system/agent-lens/` walk fails (FS error) | Skip ingestion entirely. Set `last-resolve-tick.txt` to current ts (so next tick doesn't reprocess the same window). Log error to session. Continue to A.2 with empty hint set. |
+| Step A.1 — `lens_hints.py fresh` fails | Skip ingestion entirely and leave the marker: the next tick sees the same outputs. Log error to session. Continue to A.2 with empty hint set. |
 | Step A.1 — individual hint fails stale-check | Drop that hint with reason; log to «Skipped lens hints». Other hints proceed. |
 | Step A.2 — LLM error / timeout / malformed JSON output | Pass all parsed hints through unchanged (no curation, no coalescing). Log to session. Continue to A.3 with raw + open clarifications. |
-| Step A.3 — LLM error / timeout / malformed JSON output | NO auto-applies this tick. NO queue annotations. All items remain in their pre-sweep state (lens hints stay in their output files; clarifications unchanged). Log error. Update `last-resolve-tick.txt` ANYWAY (avoids reprocessing storm) and exit Step A. |
-| Step A.3 — handler validation failure on apply | Demote to `lens-action-apply-failed` clarification (canonical Type per SYSTEM_CONFIG) with handler's reason text. Other auto-applies in the batch continue independently — apply is per-item atomic, not all-or-nothing. |
+| Step A.3 — LLM error / timeout / malformed JSON output | NO auto-applies this tick. NO queue annotations. All items remain in their pre-sweep state (lens hints stay in their output files; clarifications unchanged). Log error, leave the marker so that the next tick looks at the same few outputs again, and exit Step A. |
+| Step A.3 — handler validation failure on apply | Demote to `lens-action-apply-failed` clarification (`_system/docs/clarifications.md → Types`) with handler's reason text. Other auto-applies in the batch continue independently — apply is per-item atomic, not all-or-nothing. |
 | Step A.4 — session log write fails | Best-effort: write to `_system/state/resolve-sessions/{date}-{sid}.partial.md` with whatever the accumulator holds. Log error. Continue. |
 
 The principle: **never poison the queue with half-done work, never
@@ -296,26 +304,19 @@ Two checks before A.1; both noop on subsequent runs.
 
 ### Step A.1 — Ingest fresh Action Hints (deterministic)
 
-Scope:
+```bash
+python3 _system/scripts/lens_hints.py fresh
+```
 
-1. Determine the «since» marker. Read `_system/state/last-resolve-tick.txt`
-   if present; else fall back to «files modified in the last 24h». Update
-   the marker to «now» at the END of Step A (only after the sweep
-   completes; failure leaves the old marker so next run retries).
-2. Walk `_system/agent-lens/{lens-id}/{date}.md` for files modified
-   since the marker. Parse each via
-   `_system/scripts/_common.py::parse_action_hints(body)`. Drops are
-   logged to the session accumulator («Skipped lens hints») not to
-   CLARIFICATIONS — malformed YAML is the lens's problem, surfaced via
-   Stage 3 validator separately.
-3. For every parsed `ActionHint`, run the deterministic stale pre-check
-   via `lens_action_handlers.VALIDATORS[hint.type](hint.params)`. If
-   validation fails (cited path missing, target already exists,
-   wikilink already bidirectional, etc.) — drop the hint with reason in
-   the «Skipped lens hints» section. The lens's body observation still
-   stands; only the hint is dropped.
-4. Carry the surviving hints forward to Step A.2 with provenance label
-   `{lens-id}/{date}` derived from the source file path.
+It prints the lens outputs nobody has looked at (`files`), their hints that still hold
+against the base (`hints`, each with its `lens`: `{lens-id}/{date}`, the provenance label
+of Step A.2), and the others with the reason (`dropped`). Log `dropped` in the session's
+«Skipped lens hints», not in CLARIFICATIONS: the lens's observation stands, only the hint
+is gone. Take the outputs from this program alone, never from the times of the files: in a
+fresh clone every file is new. No fresh output → no hints; do not go looking for older
+ones.
+
+The marker moves at the end (Step A.4), so a sweep that failed is made again.
 
 This step is pure plumbing — no LLM call, no judgement. Runs even when
 `--auto-mode` is off (interactive mode benefits from the same triage).
@@ -334,7 +335,8 @@ A single Opus-grade LLM call. System prompt = curator role, framed as
 | `3_resources/people/PEOPLE.md` | Relationship map (some hints reference people) |
 | `1_projects/PROJECTS.md` | Active projects |
 | `_system/agent-lens/weekly-insights/*.md` (newest 4 only) | Recent narrative context |
-| `_system/state/CLARIFICATIONS.md` (open + last 30d resolved) | Existing queue + recent resolution context |
+| `python3 _system/scripts/queue_items.py list --proposals`, then `show {ids}` | The proposals that wait already, in full |
+| for each fresh hint `queue_items.py list --mentions {note, hub or thread it names}`, and the same with `--resolved` | What the queue asks, and what was answered, about the same thing; `show` only what may be the same question |
 | `_system/state/insights-config.yaml` (or `.template` if missing) | Per-class overrides + posture |
 | Recent git log paths (last 7 days, paths only) | Detect owner-edited areas to prefer / avoid |
 
@@ -342,7 +344,8 @@ A single Opus-grade LLM call. System prompt = curator role, framed as
 
 - All surviving lens hints from Step A.1 (structured: lens, type,
   params, confidence, brief_reasoning).
-- All open clarifications (raw blocks).
+- The questions shown above, word for word. The rest of the queue is not loaded: it holds
+  nothing this step decides about.
 
 **LLM output (structured JSON):**
 
@@ -356,7 +359,7 @@ For each hint: one of
 - `coalesce-with-{ids}` — merge with one or more other hints / open
   clarifications into a single combined entry with multiple options.
 
-For each open clarification: pass-through unchanged unless the LLM
+For each question shown: pass-through unchanged unless the LLM
 detects it should coalesce with a fresh hint.
 
 **After the LLM:**
@@ -390,7 +393,8 @@ focus, and prior reasoning — approve this NOW?»
 
 **User-message inputs:**
 
-- All clarifications surviving Step A.2 (existing + curated).
+- The hints and proposals surviving Step A.2 (waiting + curated). A question that
+  carries no action is the owner's and stays as it is.
 
 **LLM output per item (structured):**
 
@@ -542,6 +546,7 @@ queue.
 
 **Invocation — one `/minder:mem:check-decision` call per eligible item:**
 
+- `base` — this repository's `zettelkasten/`, as an absolute path.
 - `situation` — single paragraph distilled from the proposed action:
   `"Lens {source_lens} proposes {action.type} on {targets}. Reason
   given: {action.params.update_reason or LLM reasoning}. Should
@@ -578,7 +583,7 @@ applied — the constitution genuinely does not object, and promoting is the
 «build precedent without bothering the owner» path. `no-basis` means none were
 loaded, so nothing could have objected: reading that as approval turns an empty
 constitution into blanket consent, and on a base that has not been populated
-yet — every friend's first weeks — it would auto-apply the entire queue. The
+yet — every user's first weeks — it would auto-apply the entire queue. The
 row above already promised fail-closed on an empty tree; before the split it
 was unreachable, because check-decision returned `no-match` and this table
 matched that first.
@@ -684,8 +689,8 @@ suppress legitimate staleness signals.
    plus an `items_escalated` count in `_frontmatter` and a
    `_render_escalations` section.
 3. After A.3 completes, call `resolve_session.write_session_log(state)`.
-4. Update `_system/state/last-resolve-tick.txt` with current ISO-Z
-   timestamp.
+4. Move the marker, unless A.1 or A.3 failed:
+   `python3 _system/scripts/lens_hints.py done`.
 5. Branch on mode:
    - `--auto-mode` → release lock, exit silently. Owner sees the
      session log next time they open `_system/state/resolve-sessions/`
@@ -715,29 +720,31 @@ state is forward-compatible.
 
 ## Step 2: Load and Parse Queue
 
-Read `_system/state/CLARIFICATIONS.md`. Parse all entries under
-`## Open Items` (and any sub-section like `## maintain {batch-id}` /
-`## lint {date}` — those are open by convention until archived).
+The queue is not read whole: it can hold hundreds of questions.
 
-Each entry is a `### {date} — {title}` block followed by labelled fields:
+```bash
+python3 _system/scripts/queue_items.py list                   # the types: how many, weight, how old
+python3 _system/scripts/queue_items.py list --type {type}     # its questions, the oldest first
+python3 _system/scripts/queue_items.py show {id} {id} …       # the questions of this round, word for word
+```
+
+The first is enough for the menu (Steps 3 and 4). When a theme is chosen, take its list,
+and `show` every question of the round before it is rendered: the one-line text of the
+list is never what the owner is asked by. `list --mentions {text}` finds questions about
+one note, person or role across the types. Carry the `id` of each question to Step 7.
+
+Each question is a `### {date} — {title}` block followed by labelled fields:
 `**Type:**`, `**Subject:**`, `**Source:**`, `**Action taken:**`,
 `**Quote:**`, `**Context:**`, `**Uncertainty:**`, `**To resolve:**`,
 optionally `**Confidence tier:**`, `**Suggested action:**`, `**Status:**`.
-
-Build an in-memory list of items with parsed fields and original raw
-markdown block (for safe archiving later — never re-render, copy
-verbatim).
-
-If the schema deviates (missing fields, unexpected sub-section names) —
-continue best-effort. Surface anomalies in the round-close report;
-never delete an item that didn't parse cleanly.
+One without a type is listed as `(no type)`: continue best-effort, name it in the
+round-close report, never delete it.
 
 **Early exit:** zero open items → report «Очередь пуста — ничего разбирать»
 and stop (release lock).
 
-**Pre-resolve scan:** any item whose title or Confidence tier already
-contains `RESOLVED` — these were marked done by the producer but not yet
-archived — and any `people-backfill-pending` item while
+**Pre-resolve scan:** the ids `list` names as marked RESOLVED by their
+producer, and any `people-backfill-pending` item while
 `python3 _system/scripts/people_backfill.py status --json` reports
 `done: true`. Auto-archive them silently in Step 7 without asking the owner.
 Report count in the menu («3 уже-RESOLVED закрою без вопроса»).
@@ -746,35 +753,111 @@ Report count in the menu («3 уже-RESOLVED закрою без вопроса
 
 ## Step 3: Cluster by Type
 
-Group remaining items by `**Type:**`. Compute per-cluster size and
-weight. Standard Types (extend as new ones appear in producer skills):
+Group remaining items by `**Type:**`. The weight of a type stands in
+`_system/docs/clarifications.md → Types`: `light` five questions a round, `medium` four, `heavy`
+three, one that has no row there `medium`. Two are counted differently:
 
-| Type | Weight | Default batch |
-|---|---|---|
-| `person-cluster` | light | 20 questions — Step 5 → `### People round` |
-| `person-consistency` | medium | 4 |
-| `people-backfill-pending` | light | 5 |
-| `content-type-canon-reviewed` | light | 5 |
-| `content-type-canon-surfaced` | light | 5 |
-| `content-type-unknown` | light | 5 |
-| `content-angle-missing` | light | 5 |
-| `process-compatibility` | light | 5 |
-| `thread-closure-suggested` | medium | 4 |
-| `idea-ambiguous-match` | medium | 4 |
-| `evidence-trail-anomaly` | medium | 4 |
-| `cross-domain-link` | medium | 4 |
-| `project-identity` | medium | 4 |
-| `identity-*` (the family `/minder:mem:lint` A.8 raises — `identity-field-retired`, `identity-tag-retired`, `identity-wikilink-repoint`, `identity-node-relocate`, `identity-split-undecided`, `identity-successor-*`, `identity-gate-unproven`, …) | heavy | 3 |
-| `org-structure-tension` | heavy | 3 |
-| `principle-candidate-batch` | heavy | 3 |
-| `decision-*` | heavy | 3 |
-| `lens-action-proposed` | heavy | 3 |
-| `lens-action-veto` | heavy | 3 |
-| `lens-action-apply-failed` | medium | 4 |
-| unknown / new | medium | 4 |
+- `person-cluster`: twenty questions a round — Step 5 → `### People round`;
+- `role-repeated-error`, `role-repeated-degradation`: one question per role, four roles a round —
+  `### One question per role` below.
+
+A question whose Subject is `lint-…` asks about a whole class.
 
 `--max N` overrides. Light = quick approve/dismiss; heavy = each item
 demands reading + values-judgment.
+
+### Standing questions
+
+An item with `<!-- standing:begin -->` and `<!-- standing:end -->` in it is kept by
+a program (`_system/docs/clarifications.md → Standing questions`): it is
+rewritten with today's numbers and archived when its condition is gone. Therefore:
+
+- **Never edit between the two markers.** `**Last reviewed:**`, deferrals and the
+  owner's words go below the end marker, inside the item; they survive every
+  refresh.
+- **Answering a question about a class** (Subject `lint-…`) **does not end it.**
+  Archived while the condition holds, it comes back with the next run. Say so when the
+  owner picks dismiss. An answer about one pair (`dedup-surfaced`), one candidate
+  (`principle-automerge-llm`) or one changed principle (`principle-drift-retro`) does end
+  it, until what it is about reads differently. Write its `**Resolution-date:**`: a
+  judgement made after that day asks again. `suppress-until` ends it only until its date.
+- **A question about a single thing with the owner's words in it is theirs to end.**
+  The program does not archive it even when the condition is gone, so check that first
+  and say so.
+- **An answer about one member of a list** — «this link stays as it is» — is an item
+  of its own in the archive: the Type of the question, `**Subject:**` the member
+  exactly as the list names it, `**Resolution-action:** suppress-until`,
+  payload `date` and `reason`; nothing about it is raised before that date. The question itself stays open; the next lint run
+  drops the member from it. To quiet the whole class, the Subject is the question's
+  own `lint-…`.
+- What the owner repairs in the base needs no answer: the list shortens by itself.
+
+**`routine-step-skipped`.** A scheduled routine ended without proof of mandatory
+steps; the item names each with what to do. Lead with what the owner loses while it
+stays undone, in plain words, then offer:
+
+- a) run the routine by hand after this session (the locks exclude it until
+  then) — the item stays open, and the next complete scheduled run archives it;
+- b) the same step is missing run after run — something in the setup prevents it:
+  look for the cause named in the reason, record it as `fix-process`;
+- c) the night does not matter: `dismiss` — a further skip raises it again.
+
+Never mark a step as done on the owner's word: the next run proves it.
+
+**`credential-in-notes`.** A scheduled run delivered a file that holds something of the shape
+of a key; the item names the file and the rule. Never repeat the value, in the question, in a
+quote or in a commit message, and do not read it out of the file for the owner. Offer:
+
+- a) it is a live key: the owner revokes it where it was issued, and then it is taken out of the
+  file — show the line with the key masked. In this order: the history keeps what was committed.
+  Archive the item when both are done;
+- b) it is no key, or a dead one, and the file may stay as it is: `suppress-until` with the date
+  `2099-01-01` and the owner's reason. The path is not asked about again.
+
+**`agent-lens-compatibility` with a lens id as Subject.** The lens is out of the schedule
+because its last three outputs were rejected. Read the newest files of
+`_system/state/agent-lens-rejected/{id}/` and their reasons in `log_agent_lens.md`, say in plain
+words what the lens keeps getting wrong, then offer:
+
+- a) leave it resting: it stays out of the schedule by itself, and nothing is lost but its
+  output. `suppress-until` with a date quiets the question; dismissed, it comes back with
+  the next lint;
+- b) run it once by hand after this session (the locks exclude it until then):
+  `/minder:mem:agent-lens --lens {id}`. One accepted run puts the lens back on schedule
+  and the question closes by itself;
+- c) have its prompt repaired. Who may do that depends on the clone and the lens
+  (`AGENTS.md` → Which clone this is). In a user's clone a lens that came with the engine is
+  never edited: draft a contribution note in `upstream-notes/` (`docs/upstream-sync.md` →
+  While an engine fix is pending) and leave the lens resting meanwhile. In the
+  maintainer's clone, and for a lens the user made with `/minder:mem:agent-lens-add`,
+  correct its `prompt.md` — show the diff first — and then b);
+- d) turn it off, in any clone and whoever made the lens: `/minder:mem:agent-lens --switch {id}
+  paused` after this session, with the owner's reason. No update turns it on again.
+
+**`process-compatibility` with a Subject `reupload:{source}/{name}`.** A recording came
+again with other content. Read the original and each copy the item names, say what the new one
+adds, corrects or loses, then offer:
+
+- a) take the new copy: `/minder:mem:process --file {path of the copy}` after this session —
+  give the owner that line — and archive the item with that choice as its `**Resolution:**`;
+- b) it adds nothing: `dismiss`. The copy stays where it lies.
+
+Never move, rename or delete either copy.
+
+### One question per role
+
+All open items of one Type (`role-repeated-error` or `role-repeated-degradation`) with one
+`**Subject:**` — the role's id — are **one question**, however many ticks raised them. An
+item without a Subject belongs to the role its title names. Two Types about one role stay
+two questions. The menu counts questions and gives the items beside them: `role-repeated-degradation (2 roles, 55 items)`.
+
+Render the latest item in full; of the others say only how many there are and their dates.
+Then offer: repair the assignment, or pause the role, with `/minder:mem:role:edit` after this
+session; lift the limit it keeps hitting; or `dismiss`.
+
+**The answer closes them all.** Every item of the group goes to the archive in the same Step 7,
+each with the same `**Resolution-action:**` (`fix-role` or `dismiss`) and the same reason in
+its own `**Rationale:**`. A defer keeps them all open; its note goes into the latest.
 
 ---
 
@@ -819,6 +902,9 @@ template on top of the required blocks.
 
 `person-cluster` is asked by name, not by item — go to `### People round` below
 instead of slicing the queue.
+
+Items of `role-repeated-*` are first gathered by role (`### One question per role`); one such
+group counts as one item here.
 
 Take the chosen cluster. Slice to batch size (heavy 3 / light 5 / `--max N`).
 If cluster larger than batch → first N items by recency (oldest first —
@@ -900,7 +986,9 @@ queue items are the reminder that names wait; the round reads the state itself.
    `{tmp-dir}` lies outside the base. It returns `{"names": [{"name", "mentions",
    "clusters", "item", "prior", "file"}], "names_left", "mentions_left",
    "held_back_names"}` in the order of the queue, and writes one `name-NNN.json`
-   per name with all its mentions. Under `historical: recurring` a name met once
+   per name with all its mentions. `item` is the open queue item of the name;
+   when several are open the name also has `items`, a list of every one: an answer that
+   covers their mentions closes them all. Under `historical: recurring` a name met once
    in history is held back here exactly as in the queue.
 2. **Split each name into people.** Take the names in order. A long name goes to
    a sub-agent of its own, short ones are read several together; run them in
@@ -946,6 +1034,8 @@ queue items are the reminder that names wait; the round reads the state itself.
    person but does not say which — no surname, or somebody the registry may already
    know — has no option `a`: ask «кто это?» and name the likely person, because a
    «да» there would create a second copy of them. Show a quote that does not contain the name with its path, as something to open.
+   Roles and organisations are written in the owner's language, never as codes, and
+   nobody is called the only one of a name while the file or the registry holds another.
    When `prior` is not `none`, add it as `↩ раньше об этом имени: …` — a precedent,
    not an answer: the same first name may be somebody else.
 
@@ -963,10 +1053,12 @@ what is left with what the answers taught the base:
 1. For every person created or attached to since the last review:
    `people_core.py match --person {person-id}`, then M1 over each cluster it finds
    against the profile as it now stands. `same` → under `attach_context: auto`,
-   `people_core.py attach --lock resolve --candidate {id} … --person {person-id}
+   `people_core.py attach --lock resolve --lock-token {token} --candidate {id} … --person {person-id}
    --basis context --evidence "{what in the text says so}" --by resolve`; under
    `journal`, one list the owner confirms. `E_UNDONE` → the owner has taken this
    answer back for the mention it names: leave it out and run the call for the others.
+   `E_NAME_QUESTION` → the name may be somebody else's in the registry: the same, and
+   the mention is asked about in the next round.
    Anything else stays open.
 2. Drop the groups computed before the review and run `round-plan` again. The next
    round is split anew against the people the base now knows.
@@ -1043,7 +1135,7 @@ literally.}
 hypothesis — not gated by Type. Procedure: scan constitution-core
 (always loaded) for relevance to the item; for values-bearing items
 where core has nothing or is too coarse, escalate to
-query_constitution.py --domains <d>. If no principle is relevant —
+query_constitution.py --compact --domains <d>. If no principle is relevant —
 omit the block entirely (do not render an empty header). When
 rendering: list 1–3 principles with id + 1-line statement + verdict
 (aligned / violated / tradeoff / no-match) + one-line rationale tying
@@ -1073,7 +1165,7 @@ the reasoning ground; never just "I think X".}
   c) {one-line label}
      - ...
 
-  {For LIGHT items (people-backfill-pending, process-compatibility,
+  {For LIGHT items (people-backfill-pending, process-compatibility, routine-step-skipped,
   content-type-canon-*, content-angle-missing): one-line options are sufficient;
   add a 1-line clarifier only when the action is non-obvious. For
   content-type-canon-surfaced, present the default canonical type + the
@@ -1081,7 +1173,8 @@ the reasoning ground; never just "I think X".}
   Context block, so the owner picks insight vs observation (etc.) in one keystroke.}
 
   d) skip — оставить открытым в текущей форме (показать снова в следующий раз)
-  e) defer — оставить открытым с пометкой `**Last reviewed:** {today} — deferred`,
+  e) defer — оставить открытым с пометкой `**Last reviewed:** {today} — deferred`
+     (в постоянном вопросе — под `<!-- standing:end -->`),
      уйдёт в конец очереди при следующем выборе темы
   f) dismiss — закрыть как not-actionable, в архив с пометкой `Resolution: dismissed`
 
@@ -1113,11 +1206,11 @@ For each answered question, classify the action:
 
 **Class A — silent ops (no diff, just do):**
 - `c` skip — no-op, item stays as-is
-- `d` defer — append `**Last reviewed:** {today} — deferred` line to
-  the item block (in-place edit, append-only line)
-- `e` dismiss — move item to `CLARIFICATIONS_ARCHIVE.md` with
+- `d` defer — `**Last reviewed:** {today} — deferred` at the end of
+  the item block; Step 7 writes it
+- `e` dismiss — Step 7 moves the item to `CLARIFICATIONS_ARCHIVE.md` with
   `**Resolution:** {today} — dismissed: {one-line owner rationale or
-  "not actionable"}` appended to the block; remove from open file
+  "not actionable"}` appended to the block
 - `a/b` for `process-compatibility`, `content-angle-missing`,
   `evidence-trail-anomaly` archival cases (no content edit needed) —
   same as dismiss but with substantive `Resolution:` text.
@@ -1147,6 +1240,28 @@ For Class B: render unified diff or new-file body, ask `[y/N]` per file.
 On `y` → write. On `N` → re-prompt with the original options (a/b/c/d/e)
 for that question. The diff gate is friction — but it's the only gate
 where the owner can catch the skill misreading their answer.
+
+**Class E — add an extension row (`DOMAINS.md`, `AUDIENCES.md`):**
+
+A label of the owner's own enters a registry only here, from a
+`domain-resolution` question or because the owner asks for one, and only after
+a yes to that label and its purpose. Show both, and the note the label goes back
+into, then run:
+
+```bash
+python3 _system/scripts/add_extension.py --base . --registry domains|audiences \
+  --name <label> --purpose "<in the owner's words>" [--note <path relative to the base>]
+```
+
+`--note` is the question's `**Note:**`: the approved label returns to that note.
+For a question without that line, take the note from its Context, or ask. Exit 0 →
+archive the question with `Resolution-action: add-extension`, payload `{registry,
+label, note}`. Exit 1 → the label is taken or misspelt: say which, offer the
+spelling the registry allows, and ask again. Exit 2 → the table or the note cannot
+be read or written: say what the program said, the files it left changed included,
+change nothing, leave the question open.
+Declined → `dismiss` with the reason; the note keeps the labels it has.
+Never write a row by hand, and never change one that is there.
 
 **Class L — lens-proposal apply (Step A residue, owner-driven):**
 
@@ -1217,8 +1332,8 @@ overwrites the markdown session file with the final accumulated state
 Resolves `person-cluster`, `person-consistency` and `people-backfill-pending`
 items, and a `person-detach` the owner asks for with no item. The model of the
 lifecycle — candidates, decisions, the rule lint creates a person by — is
-`_system/docs/SYSTEM_CONFIG.md` → `## People Lifecycle`; the judgments named
-M1 and M2 below are `integrations/claude-code/skills/minder-mem-person-add/SKILL.md`
+`_system/docs/people.md`; the judgments named
+M1 and M2 below are `.claude/skills/minder-mem-person-add/SKILL.md`
 → `## Model specification`.
 
 **Interactive only.** Under `--auto-mode` these items are left in the queue
@@ -1226,7 +1341,7 @@ untouched; under `--dry-run` the round renders the commands it would run and
 calls none of them.
 
 **Every write is one `people_core.py` call** under this skill's lock:
-`--lock resolve`, and `--by resolve` wherever the operation takes `--by`. The
+`--lock resolve --lock-token {token}`, and `--by resolve` wherever the operation takes `--by`. The
 core records the decision first, then applies its edits to the notes, the
 registry and the profiles, and runs `recount` — the skill never edits those
 surfaces itself and never writes `people-resolutions.jsonl` or
@@ -1239,16 +1354,15 @@ the question, never retry blindly; `6` — the core refused and wrote nothing:
 show the error code and its message to the owner and take a new answer.
 Every decision id the core prints goes into the resolution payload.
 
-**`person-cluster` actions** (payloads: `_system/docs/SYSTEM_CONFIG.md` →
-Canonical `Resolution-action` vocabulary):
+**`person-cluster` actions** (payloads: the canonical
+`_system/docs/clarifications.md → Resolution-action vocabulary`):
 
 - **`person-create`** — M2 over every occurrence of the chosen candidates
   gives `name`, `role`, `org`, `origin`, `is_sensitive` and the `## Контекст`
-  text; the `id` follows `_system/docs/SYSTEM_CONFIG.md` → `### Entity IDs
-  (people, projects)`. Render them through the Class B diff gate and take the
+  text; the `id` follows `_system/docs/people.md → Person id`. Render them through the Class B diff gate and take the
   owner's corrections. Then:
   1. Write the `## Контекст` text to a temporary file outside the base and run
-     `people_core.py create --lock resolve --candidate {id} … --id {person-id}
+     `people_core.py create --lock resolve --lock-token {token} --candidate {id} … --id {person-id}
      --name "{name}" [--role {role}] [--org {org}] --origin {origin}
      --is-sensitive {true|false} --context-file {tmp} --basis owner --by resolve`;
      delete the temporary file afterwards. `E_ID_TAKEN` → ask for another id.
@@ -1262,10 +1376,10 @@ Canonical `Resolution-action` vocabulary):
      with evidence — `same` first, then `unknown`, then `different`, marked as
      such. A cluster whose occurrences name `{person-id}` in `exclude_ids` is
      shown as excluded and not offered. Ask which are this person.
-  3. For the ones the owner confirms: `people_core.py attach --lock resolve
+  3. For the ones the owner confirms: `people_core.py attach --lock resolve --lock-token {token}
      --candidate {id} … --person {person-id} --basis owner --by resolve`.
 - **`person-attach → {person-id}`** — for every candidate of the item, or the
-  ones the owner chose: `people_core.py attach --lock resolve --candidate {id}
+  ones the owner chose: `people_core.py attach --lock resolve --lock-token {token} --candidate {id}
   … --person {person-id} --basis owner --by resolve`. `E_EXCLUDED` → an
   occurrence's text rules this person out; show which and ask again. A person with a
   registry row and no profile gets one from the row in the same decision.
@@ -1273,16 +1387,16 @@ Canonical `Resolution-action` vocabulary):
   the person is live: tell the owner, move the file back to
   `3_resources/people/{person-id}.md` on their yes, and repeat.
 - **`person-dismiss (one_off | not_person)`** — `people_core.py dismiss --lock
-  resolve --candidate {id} … --reason {one_off|not_person} --by resolve`. The
+  resolve --lock-token {token} --candidate {id} … --reason {one_off|not_person} --by resolve`. The
   reason is the one the owner chose in the round. The
   markers return to plain text. The owner's reason also goes into the
   archived item's `**Rationale:**` (Archive Contract enforcement below).
 - **`person-split`** — the owner divides the fragments into groups. Read the
   cluster's live links from `state --json`; for every link whose two ends fall
-  in different groups run `people_core.py unlink --lock resolve --candidate
+  in different groups run `people_core.py unlink --lock resolve --lock-token {token} --candidate
   {a} --target {b} --by resolve --role-conflict {value the link carries}`; for
   every candidate of a group not yet connected to its group run
-  `people_core.py link --lock resolve --candidate {a} --target {b} --by resolve
+  `people_core.py link --lock resolve --lock-token {token} --candidate {a} --target {b} --by resolve
   --role-conflict {true|false}`, `true` when the two occurrences' roles
   contradict (M3). Then each group takes one of the three actions above, or
   stays open.
@@ -1291,7 +1405,7 @@ Canonical `Resolution-action` vocabulary):
   item («в этой строке другой Саша»). Show the line and who it links now; for the
   places the owner confirms write
   `[{"candidate_id": "{id}", "places": [{"path": "{note}", "line": {1-based}, "n": {which one of this candidate on the line, only when there are several}, "person": "{the id it names, omitted when nobody known}"}]}]`
-  to a file and run `people_core.py correct --lock resolve --by resolve
+  to a file and run `people_core.py correct --lock resolve --lock-token {token} --by resolve
   --json-file {file}`. `refused` names what was left as it was:
   `E_NOTHING_LEFT` — no place would stay with the person, so the whole answer is
   wrong and `person-detach` is the action; `E_PLACE_INVALID` — the line moved,
@@ -1300,7 +1414,7 @@ Canonical `Resolution-action` vocabulary):
   `dismiss`. The owner names a candidate, a note or a person, with or without
   an item («это не тот Саша в заметке X»); find the matching candidates in
   `state --json`, show each fragment and its decision, and for each one the
-  owner confirms run `people_core.py detach --lock resolve --candidate {id}
+  owner confirms run `people_core.py detach --lock resolve --lock-token {token} --candidate {id}
   --by resolve`. The candidate is open again and returns as a `person-cluster`
   item after the next lint. No run gives it the undone answer again; the owner
   may, with `--basis owner`. `E_NOTHING_TO_DETACH`, `E_FORGOTTEN`,
@@ -1337,7 +1451,7 @@ lock. The item is archived by a later session's pre-resolve scan once
 Two actions, `entity-retire` and `entity-reclassify`, resolve
 the `identity-*` family and identity-bearing `project-identity` items, and an
 owner's request to forget a person. Per
-`_system/docs/SYSTEM_CONFIG.md → Identity Contract` this skill is the declared
+`_system/docs/lifecycle.md → Identity Contract` this skill is the declared
 obligee when an identifier stops being valid. It writes the retirement rows of
 `1_projects/PROJECTS.md` and of `3_resources/people/PEOPLE.md` `## Removed` itself,
 with one exception: the row of a `forget` is written by `people_core.py forget` as
@@ -1382,7 +1496,7 @@ owner explicitly, naming the person and the number of notes that mention
 them, before running:
 
 ```bash
-python3 _system/scripts/people_core.py forget --lock resolve --person {person-id} --reason "{reason}"
+python3 _system/scripts/people_core.py forget --lock resolve --lock-token {token} --person {person-id} --reason "{reason}"
 ```
 
 The core computes every edit — link markup unlinked, the id removed from
@@ -1460,7 +1574,7 @@ action falls under above. Residue clears by his decisions, not by a template.
    `person/{old-id}` tag, which the gate counts as residue there too.
 4. The old row leaves `## People` / `## Stale People`: on a `rename` it becomes the
    row of the new identifier.
-5. `python3 _system/scripts/people_core.py recount --lock resolve`, then
+5. `python3 _system/scripts/people_core.py recount --lock resolve --lock-token {token}`, then
    `python3 _system/scripts/people_core.py check --scope all`. A `decision-drift`,
    `decision-not-applied` or `state-form-mismatch` that was not there before the
    change is a surface step 1 or I.3 missed: finish it before the gate.
@@ -1501,7 +1615,7 @@ mistyped id and a registry row that never landed, and a gate that reads
 Copy `ts`, `command`, `exit_code` and `residue_count` **out of the JSON line the
 gate printed** into the resolution as `gate: {ts, command, exit_code,
 residue_count}` — never from memory, and never `--no-record` here. `ts` is what
-lets `/minder:mem:lint` A.8 (9) match the archived resolution against the log line
+lets `/minder:mem:lint` A.8 (`identity-gate-unproven`) match the archived resolution against the log line
 rather than against a number that appeared in a payload. Identity Contract
 Obligation 4 makes this recorded scan part of the resolution; a resolution
 archived without it is unproven.
@@ -1534,7 +1648,7 @@ Honesty about what this gate is: the refusal binds because the failing branch
 is the cheap one — nothing to undo, nothing to reconstruct — and because it is
 not the last check. The same audit runs unattended in tonight's A.8 over the
 same base and re-raises every surface still naming the identifier, whatever
-this session recorded; A.8 (9) separately catches a resolution archived without
+this session recorded; A.8 (`identity-gate-unproven`) separately catches a resolution archived without
 its gate line. A claim of zero residue costs a re-raised item tomorrow, under
 the id of the resolution that made it.
 
@@ -1545,17 +1659,19 @@ is every surface still carrying the old category's namespace.
 
 **Archive Contract enforcement (cross-cutting, applies to any Class A or Class B action whose effect is archival):**
 
-Per `_system/docs/SYSTEM_CONFIG.md → Archive Contract`, every archival event MUST carry a reason captured **with the entity**. When applying the actions below, the skill is responsible for writing the contract-required field in the same atomic operation as the archival flag. Skipping the field is a contract violation; a follow-up `/minder:mem:lint` Archive-contract scan will surface it as `archive-note-missing` / `archive-reason-missing` CLARIFICATION.
+Per `_system/docs/lifecycle.md → Archive Contract`, every archival event MUST carry a reason captured **with the entity**. When applying the actions below, the skill is responsible for writing the contract-required field in the same atomic operation as the archival flag. Skipping the field is a contract violation; a follow-up `/minder:mem:lint` Archive-contract scan will surface it as `archive-note-missing` / `archive-reason-missing` CLARIFICATION.
 
-| Resolution-action | Archive Contract form | Required write |
-|---|---|---|
-| `archive-hub` | Form A (file-based) | Move hub `.md` from `5_meta/mocs/` to `4_archive/` per `target_path` payload AND append `## Archive Note` block at the end of the hub file with `date: today`, `reason: {payload.reason}`, `triggered_by: /minder:mem:resolve-clarifications`, optional `superseded_by` if the resolution mentioned one. Frontmatter `status: archived` + `archived_at: today` flipped if the hub file uses the `archived` status (knowledge-style); for hub-status `resolved` the Archive Note alone is the canonical record. |
-| `dismiss` | Form C (queue) | The `**Rationale:**` line on the resolved CLARIFICATION block (what Step 7 already writes). Required for archival-effect dismissals — never leave the rationale empty for these. |
-| `dismiss-duplicate` | Form C (queue) | Same as `dismiss`. |
-| `merge-notes` (the merged-away note) | Form A (file-based) | Append `## Archive Note` to the merged-away note BEFORE removing it from active surface, with `reason: "merged into [[kept-note-id]]"`, `triggered_by: /minder:mem:resolve-clarifications`, `superseded_by: [[kept-note-id]]`. Move the merged-away file to `4_archive/` (do not delete). |
-| `close-thread` | Form C (queue) | The `resolution_text` payload populates the Resolved-section entry in `OPEN_THREADS.md`. Required for every `close-thread` and `pursue-or-close` with `choice: close`. |
-| `entity-retire` | Form B (registry-row) | Write the retirement row in the registry's retirement section with kind, successor and date populated (`## Retired Identifiers` in `1_projects/PROJECTS.md`, `## Removed` in `3_resources/people/PEOPLE.md`). Successor is required for `merge` / `rename` and forbidden for `void` / `forget`. For a person the row is not written here at all — `people_core.py forget` writes it. Same atomic write as the live-surface migration — a row without its migration is a contract violation, caught by the I.5 gate before it can be committed. `entity-reclassify` is not an archival event (the identity stays alive) and requires no Archive Contract write. |
-| `person-dismiss` | Form C (queue) | The `**Rationale:**` line carries the owner's reason (`one_off` \| `not_person`); the decision `people_core.py dismiss` wrote carries the same value in `reason`. |
+What each answer has to write is `lifecycle.md → Form by entity shape`. Here in addition:
+
+- `archive-hub` — move the hub from `5_meta/mocs/` to `4_archive/` per `target_path`, with
+  `## Archive Note`, `status: archived` and `archived_at` in the same write.
+- `merge-notes` — once its content, links and open tasks are in the note kept,
+  `python3 _system/scripts/archive_duplicate.py --note {path} --into {kept path} --by resolve --lock-token {token}`
+  gives the note merged away its Archive Note and moves it to `4_archive/`; a reason the owner gave goes in
+  `--reason`. Do not delete it.
+- `entity-retire` — the row in the registry's retirement section lands together with the move of
+  the live places; a row without it is caught by the I.5 gate. For a person `people_core.py forget`
+  writes the row. `entity-reclassify` archives nothing.
 
 For all other Resolution-actions whose effect is non-archival (promotion, refresh, restructure), no Archive Contract write is required.
 
@@ -1753,24 +1869,28 @@ Step 9.3 then runs `/minder:mem:maintain` as usual when counter > 0.
 
 ## Step 7: Archive and Clean
 
-Rewrite `CLARIFICATIONS.md` in place:
+Write the answers of the round as a JSON list to `.scheduler-state/tmp/resolve-answers.json`
+at the root of the repository, and hand it over:
 
-1. Read current file fresh.
-2. Remove blocks for: pre-resolved items (Step 2 scan), all dismissed
-   items, all `a/b`-resolved items.
-3. Update in-place: deferred items get `**Last reviewed:**` line
-   appended; skipped items unchanged.
-4. Update top-of-file `**Last reviewed:**` field to today's date with
-   short summary: `(YYYY-MM-DD — resolve session: closed N, deferred
-   M, dismissed K, skipped S)`.
-5. Append removed blocks to `CLARIFICATIONS_ARCHIVE.md` under a new
-   `## Archived YYYY-MM-DD (resolve session)` section, in original order,
-   each with `**Resolution:**` line appended.
+```bash
+python3 _system/scripts/queue_items.py answer --file ../.scheduler-state/tmp/resolve-answers.json \
+  --reviewed "resolve session: closed N, deferred M, dismissed K, skipped S"
+```
 
-On any error during this step: do not leave the file half-written.
-Restore via `git checkout -- _system/state/CLARIFICATIONS.md` and
-report the failure. Owner is responsible for working from a clean tree;
-git is the rollback mechanism.
+One entry for each question: `{"id": "…", "lines": "…", "archive": true}`.
+
+- Resolved, dismissed and pre-resolved ones: `"archive": true`; `lines` holds the
+  `**Resolution:**` line and the fields of the answer
+  (`_system/docs/clarifications.md → CLARIFICATIONS format`).
+- Deferred ones: `"archive": false`; `lines` is the `**Last reviewed:** {today} — deferred` line.
+- Skipped ones have no entry.
+
+The program moves each question word for word to `CLARIFICATIONS_ARCHIVE.md` under
+`## Archived {today} (resolve session)` and appends the lines. It writes the archive first
+and replaces each file whole, so neither is ever half-written and nothing has to be
+restored. Exit 1 → it says what is wrong: correct the file and call it again. Never repair
+the queue by returning it to an earlier commit: that also throws away what this session,
+or the owner, wrote there since.
 
 ---
 
@@ -1816,17 +1936,15 @@ Tell the owner the classes it reports in one line each — class and count
 (for example `registry-row-without-provenance: 1`). It is read-only and
 fixes nothing; nightly lint turns the classes into items.
 
-Then delete `_sources/.resolve.lock` before any Step 9.2 / 9.3 / 9.3a invocation
+Then release the lock (Concurrency Lock) before any Step 9.2 / 9.3 / 9.3a invocation
 and before printing the save reminder. Two reasons:
-- `/minder:mem:save` checks `_sources/.resolve.lock` and refuses if held —
+- `/minder:mem:save` asks who holds the base and refuses while this lock does —
   the owner running save next would hit a confusing abort.
 - Cleanliness — the session's writes are committed in CLARIFICATIONS.md
   by Step 7 already; the lock has no further purpose.
 
-`/minder:mem:maintain` and `/minder:mem:regen-constitution` do NOT check
-`.resolve.lock` today, so the order of 9.1 vs 9.2/9.3 is not load-
-bearing for them — but releasing first keeps the invariant simple
-(no producer skill ever sees a stranded lock from this skill).
+The order is load-bearing for 9.3 and 9.3a as well: `/minder:mem:maintain` and
+`/minder:mem:lint` take a lock of their own and are refused while this one is held.
 
 ### 9.2 — Constitution refresh
 
@@ -1919,7 +2037,7 @@ If clean → print «Working tree clean — nothing to commit». Exit.
   go through the diff gate even if the round logic could otherwise
   auto-archive them. Constitution stays signal-only.
 - **People decisions go through the core, interactive-only.** Class P and
-  `forget` call `people_core.py` with `--lock resolve` (`--by resolve` where
+  `forget` call `people_core.py` with `--lock resolve --lock-token {token}` (`--by resolve` where
   the operation takes it) and never edit a people surface by hand; under
   `--auto-mode` and `--dry-run` no people operation is called.
 - **Identity change is interactive-only and gated on a recorded scan.**
@@ -1943,8 +2061,8 @@ If clean → print «Working tree clean — nothing to commit». Exit.
 - **Save is never auto-invoked.** Step 9.4 prints a reminder; the
   owner runs `/minder:mem:save` themselves. This preserves `/minder:mem:save`'s
   contract («never auto-fired by other skills»).
-- **Lock released before any 9.2/9.3/9.4 step.** `/minder:mem:save` checks
-  `.resolve.lock` and would refuse if held; releasing in 9.1 keeps
+- **Lock released before any 9.2/9.3/9.4 step.** `/minder:mem:save` and
+  the pipelines would refuse if held; releasing in 9.1 keeps
   the invariant simple regardless of which sub-steps fire.
 - **Extraction evaluation is structural, not optional.** Step 6 output
   MUST include the `## Extraction proposals` section even when no
@@ -1972,7 +2090,7 @@ If clean → print «Working tree clean — nothing to commit». Exit.
 Direct writes by this skill (Steps 1–8):
 - `_system/state/CLARIFICATIONS.md` — items removed / deferred-line appended
 - `_system/state/CLARIFICATIONS_ARCHIVE.md` — resolved blocks appended
-- `_sources/.resolve.lock` — created/deleted
+- `_sources/.resolve.lock` — through `locks.py`
 - `_system/state/people-resolutions.jsonl` — Class P decisions and Class I
   `forget`, appended by `people_core.py`, never by this skill directly. This
   skill does not write `_system/state/people-candidates.jsonl`
@@ -1986,6 +2104,9 @@ Direct writes by this skill (Steps 1–8):
 - `_records/{meetings,observations}/{note}.md` — frontmatter `projects:` / `threads:` updates
 - `5_meta/mocs/{hub}.md` — open questions / current understanding edits when thread-closure
 - `_system/state/OPEN_THREADS.md` — thread state moves
+- `_system/registries/{DOMAINS,AUDIENCES}.md` `## Extensions`, and the
+  `domains:` / `audience_tags:` of the note a label returns to — Class E,
+  through `add_extension.py`
 - `0_constitution/{type}/{domain}/{slug}.md` — principle accepts (creates only)
 - `1_projects/PROJECTS.md` — Class I retirement / reclassification rows
 - `3_resources/people/PEOPLE.md` `## Removed` — Class I retirement rows (`forget` rows through `people_core.py forget`)
@@ -2011,8 +2132,8 @@ Step A direct writes (lens-action handlers + session log):
 - `_system/state/lens-resolution-history.jsonl` — append-only precedent
   index. **Interactive mode owner clicks only**; auto-mode does not
   write here.
-- `_system/state/last-resolve-tick.txt` — high-water marker for the
-  «modified since» scan.
+- `_system/state/last-resolve-tick.txt` — when lens outputs were last looked at, and
+  which of the last 30 days; written by `lens_hints.py done`.
 - `_system/state/insights-config.yaml` — created from
   `insights-config.yaml.template` on first run when missing; never
   rewritten thereafter (owner-mutable).
@@ -2037,8 +2158,7 @@ Indirect writes via Step 9 chained skills:
 
 (Concept/audience format issues do NOT pass through this skill —
 autonomous resolution by `/minder:mem:lint` Scan A.7 handles them
-upstream. AUDIENCES.md Extensions table is owner-curated outside
-the pipeline.)
+upstream. A new label of the owner's own does: Class E.)
 
 ## What This Skill Does NOT Do
 
@@ -2049,8 +2169,8 @@ the pipeline.)
 - Does not reorder or rewrite open items beyond the deferred-line append.
 - Does not auto-resolve Class B without diff confirmation, even on
   unambiguous owner answers.
-- Does not back up CLARIFICATIONS.md before writing — git is the
-  rollback mechanism.
+- Does not discard anything uncommitted: no `git checkout`, `git restore` or
+  `git stash` over the queue or any other file, whatever failed.
 - Does not write extraction artefacts (knowledge-note / soul-update /
   people-update) without the Class B diff gate — every Step 6.5
   approval still shows the full draft before commit.

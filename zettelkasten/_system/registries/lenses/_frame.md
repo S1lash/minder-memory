@@ -606,8 +606,9 @@ On validator failure:
   `_system/state/agent-lens-rejected/{lens-id}/{run_at}.md` for owner
   inspection
 - A line goes into `agent-lens-runs.jsonl` with `status: rejected`
-- 3 consecutive rejections of the same lens → runner flips status to
-  `paused` in registry and surfaces in log; owner intervenes
+- 3 consecutive rejections of the same lens → its runs pause it: the
+  schedule passes it over until a run by name is accepted
+  (`AGENT_LENSES.md` → Cadence semantics)
 
 The validator does NOT check semantic content. It does not verify the
 observation is "good", "honest", or "well-grounded" — that is the

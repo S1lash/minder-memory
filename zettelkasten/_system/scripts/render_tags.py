@@ -16,7 +16,9 @@ Everything outside the markers — the preamble with its three-axis table and
 the `## Notes` section — is owner-owned and never touched, same contract as
 the SOUL.md Values zone and the cognitive-model hub.
 
-Scope (the `## Notes` section of TAGS.md is the spec; this mirrors it):
+Scope — owned by this renderer's constants (`EXCLUDED_ROOTS`), and stated in
+the zone's `Source:` line it writes on every run, so the registry always says
+what the census it carries covers:
 
     every `*.md` under the base EXCEPT the five layers that own their own
     pipelines — `_records/`, `_sources/`, `_system/`, `0_constitution/`,
@@ -69,13 +71,14 @@ from _common import (
 TAGS_REL = "registries/TAGS.md"
 
 # Layers that own their own pipeline / store and never feed the tag census.
-EXCLUDED_ROOTS: frozenset[str] = frozenset({
+# The census scope; the zone's `Source:` line is rendered from it.
+EXCLUDED_ROOTS: tuple[str, ...] = (
     "_records",
     "_sources",
     "_system",
     "0_constitution",
     "6_posts",
-})
+)
 
 ZONE_START = (
     "<!-- AUTO-GENERATED: tag-registry — DO NOT EDIT BETWEEN MARKERS "
@@ -84,9 +87,9 @@ ZONE_START = (
 ZONE_END = "<!-- END AUTO-GENERATED: tag-registry -->"
 
 SOURCE_COMMENT = (
-    "<!-- Source: `tags:` frontmatter across the knowledge layer "
-    "(everything except `_records/`, `_sources/`, `_system/`, "
-    "`0_constitution/`, `6_posts/`). Scope spec: the Notes section below. -->"
+    "<!-- Source: `tags:` frontmatter across the knowledge layer (everything except "
+    + ", ".join(f"`{root}/`" for root in EXCLUDED_ROOTS)
+    + "); the scope is render_tags.py's EXCLUDED_ROOTS. -->"
 )
 REGEN_PREFIX = "<!-- Last regenerated: "
 

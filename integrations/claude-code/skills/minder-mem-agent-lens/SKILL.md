@@ -16,6 +16,14 @@ disable-model-invocation: false
 
 # /minder:mem:agent-lens — Agent-Lens Observation Runner
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Autonomous observer of the Minder Memory base. Each registered lens is a narrow
 intent (stalled threads, stated-vs-lived gap, recurring reaction, etc.)
 that runs on its own cadence and produces structured observations the
@@ -82,20 +90,19 @@ in user's language, machine state in English.
 command in this file is written relative to it; `scripts/` (the shared shell
 libraries) sits one level above, at the repo root.
 
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
-
 **Contracts:**
 - `_system/docs/ENGINE_DOCTRINE.md` — operating philosophy (load first):
   §3.1 surface-don't-decide, §3.3 idempotency, §3.4 lock matrix,
   §3.5 logs, §3.6 owner-LLM contract (this skill never auto-promotes)
-- `_system/docs/SYSTEM_CONFIG.md` — log file ownership, cross-skill
-  exclusion matrix, CLARIFICATIONS format
+- `_system/docs/clarifications.md → CLARIFICATIONS format` — when a question is
+  raised
 - `_system/registries/AGENT_LENSES.md` — lens registry schema, cadence
   semantics, lens lifecycle, registry validation rules
 - `_system/registries/lenses/_frame.md` — two-stage frame (thinker +
   structurer), validator rules, self-history stances
+
+A document of `_system/docs/` named in this skill that is not there: read the section of the same subject in
+`_system/docs/SYSTEM_CONFIG.md`.
 
 > **Schema expectations.** Skill polagaется на наличие системных
 > файлов: `AGENT_LENSES.md` registry, `lenses/_frame.md` frame,
@@ -112,15 +119,18 @@ version/phase/rename-history narratives.
 `$ARGUMENTS` supports:
 - `--all-due` (default if no other mode flag) — run every active lens
   whose cadence indicates it is due today. Used by the scheduled tick.
-- `--lens <id>` — run a single named lens regardless of due-status.
-  Owner-driven testing.
+- `--lens <id>` — run a single named lens regardless of due-status, also one
+  its own runs have paused. Owner-driven testing.
 - `--include-draft` — only meaningful with `--lens`; allows running a
-  lens with `status: draft`. Without this flag, draft lenses are
+  lens whose status is `draft`. Without this flag, draft lenses are
   skipped even when explicitly named.
+- `--list` — print `python3 _system/scripts/lens_due.py --list --base .`: every lens, whether
+  it is on, where that comes from, and its reason. Takes no lock, runs nothing, ends there.
+- `--switch <id> active|paused|draft` — turn a lens on or off («Switching a lens»), then end.
+  Words of the owner that ask for the same («turn that lens off») mean this too.
 - `--dry-run` — execute the full pipeline including the thinker calls,
   but write nothing under `_system/` except the log entry: no output in
-  `_system/agent-lens/`, no runs.jsonl line, no raw or rejected copy, no
-  lens status change. Print the thinker's text and the formatted
+  `_system/agent-lens/`, no runs.jsonl line, no raw or rejected copy. Print the thinker's text and the formatted
   artefact (or the validator's verdict) for inspection. Used during lens
   prompt iteration.
 - `--force` — bypass the «another agent-lens run completed <30min ago»
@@ -138,8 +148,12 @@ Multi-device safeguard. If `origin` has commits not yet pulled, the
 agent-lens may produce observations on a stale view of the records,
 duplicating work another device's tick already completed.
 
-Skip with `--no-sync-check` (the scheduled tick passes this implicitly
-because Step 1 of the scheduler-prompt runs `/minder:mem:sync-data` first).
+Skip with `--no-sync-check`.
+An unattended run, a scheduler tick above all, passes `--no-sync-check`, and goes that way
+also when its prompt forgot: nobody is there to answer.
+
+The question comes before the lock: an answer may take a day, and the base would be held
+for as long.
 
 ```bash
 remote_ahead=0
@@ -195,8 +209,8 @@ Severity → action map:
 | **Catastrophic** (cannot proceed at all) | missing `_frame.md`, missing `AGENT_LENSES.md`, registry table unparseable, lock acquisition failed mid-tick, unhandled exception | Append CLARIFICATION «agent-lens: {cause}» under `## Open Items`, write log entry, release lock (finally), exit with non-success status. **Do NOT** continue to other lenses. |
 | **Lens-level** (one lens broken, others fine) | lens folder missing, frontmatter incomplete, `id` collision, `cadence_anchor`/`cadence` mismatch, `self_history` invalid, lens prompt unreadable | Append CLARIFICATION «agent-lens: lens {id} {cause}», log entry, **skip this lens, continue** with remaining due lenses. |
 | **Run-level recoverable** (transient) | LLM timeout, rate-limit, 5xx, partial network failure | Retry per §4.5.4 (2 retries, each a clean call). After exhaustion → log `status: error` only (no CLARIFICATION — transient, not actionable by owner). Continue to next lens. |
-| **Quality issue** (output produced but invalid) | structurer output fails validator, cited paths don't resolve, schema mismatch | Save raw to `_system/state/agent-lens-rejected/`, log `status: rejected`, continue. CLARIFICATION raised ONLY on auto-pause trigger (3 consecutive rejections per §5.5). |
-| **Owner-action-required** (system needs attention) | auto-pause after 3 rejections, registry collision, `cadence_anchor` impossible | Append CLARIFICATION explicitly naming what owner should do, log entry, continue. |
+| **Quality issue** (output produced but invalid) | structurer output fails validator, cited paths don't resolve, schema mismatch | Save raw to `_system/state/agent-lens-rejected/`, log `status: rejected`, continue. No CLARIFICATION: three in a row pause the lens (Step 3), and the nightly lint asks about it (G.5). |
+| **Owner-action-required** (system needs attention) | registry collision, `cadence_anchor` impossible | Append CLARIFICATION explicitly naming what owner should do, log entry, continue. |
 
 Defaults if condition is novel and not classified above: treat as
 **Catastrophic** (CLARIFICATION + exit) — better to surface a stop than
@@ -214,35 +228,54 @@ Never write a CLARIFICATION without all five fields. Doctrine §3.1.
 
 ---
 
-## Step 0 — Early Exit Check + Cross-Skill Lock Awareness
+## Step 0 — The lock, the ledger and the early exits
 
-**FIRST action.** No context load, no work until passed.
+No context load, no work until passed.
+
+### 0.0 Open the run
+
+**The first actions after the freshness question:**
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire agent-lens
+python3 "$(git rev-parse --show-toplevel)"/scripts/scheduler/run_steps.py begin agent-lens --token {token}
+```
+
+`acquire` prints the token of the lock it took: carry it through the run, for every
+`{token}` below is that word. Exit code 1 means that another run holds the base, and it
+says which: report that line and stop, with nothing opened. Exit code 3 of `begin` means
+the same, found a moment later: release the lock and stop, and verify nothing, for the
+ledger is the other run's.
+
+**Every way out of the run from here on releases the lock** — the normal end, an early
+exit, an error:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py release agent-lens --token {token}
+```
+
+The rules of the locks, a leftover one included: `_system/docs/locks.md`.
+
+`--dry-run` and `--lens <id>` go in as `--mode dry-run` and `--mode lens=<id>`.
+`--force` does not: as a mode it would take the ledger of a run still going. The command keeps the list of lenses this run owes (`run_steps.py show agent-lens`); Step 7
+compares it with what the run left. A lens that ran on an earlier night proves nothing
+about this one.
 
 ### 0.1 Early exit check
 
 If `--all-due`: note the UTC date now — the tick's date — and run
-`lens_due.py due` with it (Step 3). If it prints nothing → report
-«no lenses due today» and **exit immediately**. No lock, no further
-context loading.
+`lens_due.py due` with it (Step 3). A lens it names on stderr cannot be read:
+go on to Step 2, which raises the question about it. Exit 2 — the registry or the
+history of runs cannot be read — is a catastrophic error, not a night without lenses.
+If it prints nothing at all → report
+«no lenses due today», close the run with `run_steps.py verify agent-lens`,
+release the lock and **exit**. No further context loading.
 
-If `--lens <id>`: skip this check (owner explicitly named a target).
+If `--lens <id>`: skip this check (owner explicitly named a target); Step 3
+asks whether that lens may run.
 
-This saves a full registry parse + lock churn on no-op days (most days,
+This saves a full registry parse on no-op days (most days,
 since most lenses have weekly+ cadence).
-
-### 0.2 Cross-skill lock check (HARD contract — symmetric mutual exclusion)
-
-Read every pipeline lock under `_sources/` and abort on any that exists,
-with `"{holder} running, try again later"` — or, for this skill's own
-`.agent-lens.lock`, `"another /minder:mem:agent-lens run in progress"`. The lock
-set is owned whole by `_system/docs/SYSTEM_CONFIG.md` → «Cross-skill
-exclusion»; read it there rather than keeping a second copy that drifts.
-
-Stale lock (>2h old, parse ISO timestamp from file content) → warn,
-report PID if present, **offer manual removal, do NOT auto-delete.**
-Auto-clean is the scheduler-prompt's responsibility, not the skill's
-— skills are conservative because human may still be inspecting the
-crashed-run side effects.
 
 ### 0.3 Recent-run check
 
@@ -263,30 +296,17 @@ The scheduled tick passes `--force` implicitly via cron timing alignment
 
 ---
 
-## Step 0.5 — Concurrency Lock
-
-Create `_sources/.agent-lens.lock` with content:
-```
-{ISO UTC timestamp} — agent-lens run, PID {pid}, mode: {all-due|lens X|dry-run}, args: {$ARGUMENTS}
-```
-
-**Finally semantics mandatory:** lock release in every exit path
-(normal completion, skip, exception, malformed abort). Wrap Steps 1-9
-in try/finally; delete lock in finally. If crashed mid-run, next
-invocation detects stale lock → warn owner, manual removal recommended.
-
-`--dry-run` still acquires the lock (we're using LLMs, holding the
-exclusive resource), and releases it identically.
+`--dry-run` takes the lock as well (we're using LLMs, holding the exclusive resource),
+and releases it identically.
 
 ---
 
 ## Step 1 — Context Load
 
 Read in this order:
-1. `_system/docs/ENGINE_DOCTRINE.md` (operating philosophy + lock matrix)
-2. `_system/docs/SYSTEM_CONFIG.md` (log ownership, exclusion matrix)
-3. `_system/registries/AGENT_LENSES.md` (registry table + concept doc)
-4. `_system/registries/lenses/_frame.md` (Stage 1/2/3 frame bodies)
+1. `_system/docs/ENGINE_DOCTRINE.md` (operating philosophy)
+2. `_system/registries/AGENT_LENSES.md` (registry table + concept doc)
+3. `_system/registries/lenses/_frame.md` (Stage 1/2/3 frame bodies)
 
 If any of these is missing → write CLARIFICATION «agent-lens: required
 context file missing: {path}», release lock (finally), exit.
@@ -295,15 +315,16 @@ context file missing: {path}», release lock (finally), exit.
 
 ## Step 2 — Registry Validation
 
-Parse `AGENT_LENSES.md`. Extract Active and Draft lens tables.
+The folders are the registry: every one under `_system/registries/lenses/` whose
+name does not begin with `_` is a lens, with or without a row in
+`AGENT_LENSES.md` (a lens the owner made has none). Whether a lens is on is what
+`lens_due.py --list` says, never what you read in a prompt or a row.
 
-For each lens row in scope (Active for `--all-due`; Active+Draft for
-`--lens X --include-draft`; Active for `--lens X` without
-`--include-draft`):
+For each lens in scope (the ones that are on for `--all-due`; the named one for
+`--lens X`):
 
-1. Resolve folder `_system/registries/lenses/{id}/`. Missing → record
-   `registry-error: folder missing for {id}`, append CLARIFICATION,
-   skip lens.
+1. The folder `_system/registries/lenses/{id}/`. A `--lens` that names none →
+   say so and stop.
 2. Resolve `prompt.md` inside that folder. Missing → record
    `registry-error: prompt.md missing for {id}`, skip.
 3. Concatenate all `*.md` files in the folder (prompt.md first,
@@ -327,9 +348,10 @@ For each lens row in scope (Active for `--all-due`; Active+Draft for
 6. Check id uniqueness across all lenses. Collisions → skip both,
    raise CLARIFICATION «agent-lens: id collision {id}».
 
-Lens-level errors → log and skip individual lens, continue. Registry-
-level table parse failure (whole `AGENT_LENSES.md` malformed) → write
-CLARIFICATION, release lock, exit.
+Lens-level errors → log and skip individual lens, continue. Exit 2 of
+`lens_due.py` — the switch, the registry or the history of runs cannot be read →
+write a CLARIFICATION with what it printed, release the lock, exit: a guess could
+start a lens the owner had stopped.
 
 ---
 
@@ -348,12 +370,14 @@ Apply mode flags:
   (a lens whose thinker ended `status: error` on its day — its in-run
   retries of §4.5.4 exhausted — tried again on the next two nights);
   nothing printed means nothing is due. Step 0.1 and this step use the
-  same date and the same set; Step 3 does not recompute it.
-- `--lens <id>`: keep only the matching lens. Status check:
-  - `active` → run
-  - `draft` → require `--include-draft`, else abort with message
-  - `paused` → abort with message «lens {id} is paused; un-pause in
-    registry to run»
+  same date and the same set; Step 3 does not recompute it. A lens whose
+  last three verdicts are `rejected` is paused by its runs and is not
+  named; `lens_due.py --paused` lists those.
+- `--lens <id>`: keep only the matching lens, when
+  `python3 _system/scripts/lens_due.py --lens {id} --base .` (with `--include-draft` when it was
+  given) exits 0. It does whatever the lens's runs say: one `ok` or `empty` puts a lens its runs
+  have paused back on schedule. Exit 1 → abort and pass on the line it printed: the status, where
+  it comes from and the reason.
 
 The rule the script applies — once a day at most, the cadence, and the
 retry of a lens whose thinker failed — is canonical in `AGENT_LENSES.md`
@@ -361,12 +385,44 @@ Cadence semantics section; the script is its only implementation.
 
 ---
 
+## Switching a lens
+
+Whether a lens is on belongs to the owner, and so does the place it is kept:
+`lenses:` in `_system/state/insights-config.yaml`, which no update touches.
+Never edit `status:` in a shipped prompt or a row of `AGENT_LENSES.md` for it.
+
+1. A lens that is to be turned off (`paused`, `draft`) needs a reason. Ask for it in
+   one sentence when the owner gave none; never write one of your own.
+2. Is the file missing, copy `insights-config.yaml.template` beside it first. Show the
+   owner the lines before writing them, and keep everything else in the file:
+
+   ```yaml
+   lenses:
+     stalled-thread:
+       status: paused
+       reason: "{the owner's reason}"
+       since: 2026-01-31
+   ```
+3. Directly before writing, `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check
+   --for agent-lens-switch`. Exit 1 → say what holds the base, and write once it is free.
+4. Read it back: `python3 _system/scripts/lens_due.py --list --base .` shows the lens with
+   the new status and `(switch)`. `unreadable` or `absent` → your entry has a wrong status or
+   id, and the line says which. Exit 2 → the file no longer parses: put your lines
+   right before anything else, for until then no lens runs.
+
+A device lens (one that ships as a draft) turned on this way stays on through every update. Without the
+data of its collector it costs a model call on every due day and finds nothing: say so first.
+
+---
+
 ## Step 4 — Order Lenses
 
 Sort the due list:
-1. `input_type == records` first (in registry order)
-2. `input_type == lens-outputs` middle (in registry order)
-3. `input_type == multi-source` last (in registry order)
+1. `input_type == records` first
+2. `input_type == lens-outputs` middle
+3. `input_type == multi-source` last
+
+Within a group: the order `lens_due.py` printed.
 
 Rationale: meta-lenses (`lens-outputs`) read other lenses' outputs
 from the current run, so non-meta must complete first within the
@@ -388,7 +444,10 @@ the design.
 
 Every Stage 1 runs through `_system/scripts/lens_think.py`, which makes
 one headless Claude Code call per lens (`claude -p`, the owner's own
-login and subscription):
+login and subscription). From Codex the command is the same: it needs the
+`claude` program, signed in, and the network, so run it outside Codex's sandbox,
+with the owner's approval. Without the program every lens ends in `stage1-spawn`:
+say that, and that the lenses run from Claude Code.
 
 - **System prompt** = exactly the `_frame.md` Stage 1 body for the
   lens's `input_type`, extracted by the script. Nothing prepended or
@@ -455,7 +514,7 @@ with the other lenses.
 ## Step 5 — Per-Lens Execution
 
 For each cohort (Step 4 order), run Step 5.2 once for all its due
-lenses, then Steps 5.3-5.5 for each of them in registry order. Errors in
+lenses, then Steps 5.3-5.4 for each of them in registry order. Errors in
 one lens do NOT abort the loop.
 
 ### 5.1 What the thinker receives
@@ -600,26 +659,12 @@ Then apply the branch matching the lens's `output_schema`:
   `rejection_reason: {validator-failure-summary}`.
 - Do NOT write to `_system/agent-lens/`.
 
-### 5.5 Consecutive-rejection auto-pause
-
-After updating runs.jsonl, look at the last 3 entries for this
-`lens_id`. If all 3 have `status: rejected`:
-- Update lens frontmatter `status: paused` in
-  `_system/registries/lenses/{lens-id}/prompt.md`
-- **Move** the row in `AGENT_LENSES.md` from `## Active Lenses` to
-  `## Paused/Archived Lenses` (split-table per Archive Contract Form B
-  in `_system/docs/SYSTEM_CONFIG.md`), populating the row with:
-  - `Status: paused`
-  - `Paused: {today}`
-  - `Reason: "auto-pause: 3 consecutive validator rejections"`
-  Atomic write — never leave the row in Active with `Status: paused`.
-- Append CLARIFICATION «agent-lens: {id} auto-paused after 3
-  consecutive validator rejections — see
-  `_system/state/agent-lens-rejected/{id}/` for raw outputs»
+The record is all a rejection needs: neither the lens's `prompt.md` nor
+`AGENT_LENSES.md` is edited for it.
 
 ---
 
-## Step 5.9 — Privacy trio + concept fields on lens-observation entities
+## Step 5.9 — Privacy trio on lens-observation entities
 
 Lens outputs are written as markdown observation files; per
 ENGINE_DOCTRINE §3.8 they are Tier 2 entities and **must carry
@@ -637,16 +682,6 @@ every emission. Apply these defaults at write time:
   (e.g. relationship/conflict observations) — consult the lens's
   `output_sensitivity` registry field if present, default `false`
   otherwise.
-
-If a lens output references concepts by name, every concept-name
-string MUST be normalised through
-`_system/scripts/_common.py::normalize_concept_name()` at write
-time (same autonomous-resolution contract as `/minder:mem:process`
-Q15) — drop unnormalisables, never transliterate, never raise
-CLARIFICATION. Lens outputs that wind up in the manifest pipeline
-inherit conformance via this gate, so downstream Minder consumers
-see the same clean concept/audience surface as for records and
-notes.
 
 ---
 
@@ -668,8 +703,7 @@ ALL lenses run in this tick, not one per lens. This matches the
 observations).
 
 **When to SKIP emission:** dry-run mode, or zero lenses with
-`status: ok` in the tick (every lens was empty / rejected /
-auto-paused). The manifest is opt-in evidence of state change; an
+`status: ok` in the tick (every lens was empty or rejected). The manifest is opt-in evidence of state change; an
 empty tick has nothing to write.
 
 **Where to emit:**
@@ -695,7 +729,6 @@ emitted an observation this tick (status `ok`, including hits>0; skip
   "body_markdown": "{full content of {date}.md, minus frontmatter}",
   "is_hypothesis": true,
   "generated_by_lens_run": "{runs.jsonl entry id or run_at iso}",
-  "related_concepts": ["{snake_case names referenced in observation}"],
   "related_entity_refs": {"decisions_referenced": [...], "threads_referenced": [...]},
   "prompt_version": "{lens-id}@{version from registry frontmatter, default 'unversioned'}",
   "path": "_system/agent-lens/{lens-id}/{date}.md",
@@ -784,7 +817,7 @@ Lenses run: {count}
   - ...
 Lenses skipped (registry errors): {count}
 Lenses skipped (not due): {count}
-Lenses auto-paused this run: {list or "none"}
+Lenses paused by their runs: {ids of `lens_due.py --paused`, or "none"}
 Total duration: {seconds}
 ```
 
@@ -793,16 +826,33 @@ Total duration: {seconds}
 
 ---
 
-## Step 7 — Cleanup
+## Step 7 — Verify and clean up
 
-- Delete `_sources/.agent-lens.lock` (in finally — guaranteed).
+While the lock is held:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" verify agent-lens
+```
+
+Every lens the run owed needs its line in `agent-lens-runs.jsonl`; `ok` also its output
+file and its entry in the manifest of Step 5.95; `empty` and `rejected` are results;
+`error` is not. An active lens whose definition cannot be read is owed by the name of its
+folder and stays missing until its file is right; running Step 5 for it is no use. Exit 0: complete. Exit 1: for each lens named, run Step 5 once — or do
+only the piece that is missing, when its output is there — and call `verify agent-lens`
+once more. A second call that still finds something records the run as incomplete,
+raises `routine-step-skipped` and lets it go on. Exit 2: the verification itself broke;
+say so and go on. A manifest is never rewritten: a lens run
+now gets one of its own (Step 5.95, a new `batch_id`) and joins the log entry of this run.
+
+- Release the lock (0.0; in finally — guaranteed).
 - Exit with single-line status:
   - `success` — all due lenses completed pipeline cleanly (some may
     be empty / rejected — those count as completed runs from the
     pipeline's POV)
-  - `partial` — at least one lens errored at LLM/IO level (NOT
-    validator rejection — those count as completed)
-  - `lens-locked` — aborted at Step 0.2, lock active
+  - `partial` — `verify` recorded the run as incomplete: a lens errored at
+    LLM/IO level or was left out (NOT validator rejection — those count
+    as completed)
+  - `lens-locked` — aborted at Step 0.0, the base is held by another run
   - `registry-error` — aborted at Step 2, registry malformed beyond
     individual-lens skip
   - `dry-run-complete` — `--dry-run` mode finished
@@ -815,8 +865,8 @@ Total duration: {seconds}
 - Never auto-promote a lens observation to constitution, knowledge,
   hub, or any owner-curated artefact. Outputs stay in
   `_system/agent-lens/{id}/` until owner manually promotes.
-- Never overwrite owner edits to a lens prompt. If owner has modified
-  `prompt.md` for a paused lens, do not silently un-pause.
+- Never edit a lens prompt or its registry row. Whether a lens is on is the
+  owner's word, in both directions («Switching a lens»); a run changes it never.
 - Never delete from `_sources/`. (This skill does not touch
   `_sources/` content — only writes its own `.lock` file there.)
 - Never modify `0_constitution/`, `5_meta/mocs/`, `_system/SOUL.md`,
@@ -832,7 +882,7 @@ Total duration: {seconds}
 
 ## Files written by this skill
 
-Full descriptions in `_system/docs/SYSTEM_CONFIG.md` Files Reference.
+Full descriptions: `_system/docs/write-territory.md → Files`.
 Per-run write surface:
 
 - `_system/agent-lens/{lens-id}/{date}.md` — overwrite if same date
@@ -842,12 +892,8 @@ Per-run write surface:
 - `_system/state/agent-lens-rejected/{lens-id}/{run_at-fs}.md` — append
 - `_system/state/agent-lens-raw/{lens-id}/{run_at-fs}.md` — the thinker's verbatim text, one per thinker that answered; kept for good
 - `_sources/.agent-lens.lock` — create + delete (concurrency lock)
-- `_system/registries/lenses/{lens-id}/prompt.md` — frontmatter `status`
-  only, only on auto-pause
-- `_system/registries/AGENT_LENSES.md` — status column only, only on
-  auto-pause
 - `_system/state/CLARIFICATIONS.md` — append on registry errors / lock
-  contention / auto-pause / missing context
+  contention / missing context
 
 ## Files read by this skill
 
@@ -857,7 +903,7 @@ itself reads:
 - `_system/agent-lens/**` (only when lens is `longitudinal` /
   `lens-decides`, or for meta-lenses)
 - `_system/state/agent-lens-runs.jsonl` (last_run + recent-run check)
-- `_system/docs/ENGINE_DOCTRINE.md`, `SYSTEM_CONFIG.md` (context load)
+- `_system/docs/ENGINE_DOCTRINE.md` (context load)
 
 ---
 
@@ -894,7 +940,8 @@ from the step text:
   auto-link.
 - `/minder:mem:check-decision` — independent. Owner may, on review, run
   check-decision on a lens observation that touches values. Skill-
-  to-skill linkage is owner-mediated, not automated.
+  to-skill linkage is owner-mediated, not automated. Whoever runs either of
+  these two from this session names this repository's `zettelkasten/` as its base.
 - `/minder:mem:bootstrap` — exclusive. Bootstrap reseeds system state and
   may rewrite registries.
 - `/minder:mem:save` — sequential. Save runs after agent-lens completes;
@@ -910,8 +957,8 @@ A successful tick produces:
 - Exactly N+M+R lines appended to `agent-lens-runs.jsonl` (N=ok,
   M=empty, R=rejected, all due lenses accounted for)
 - One block in `log_agent_lens.md`
-- 0 or more CLARIFICATIONS (only on registry errors / auto-pause /
-  context-file missing)
+- 0 or more CLARIFICATIONS (only on registry errors / context-file
+  missing)
 - Lock file removed
 - Exit status 0 with single-line status
 

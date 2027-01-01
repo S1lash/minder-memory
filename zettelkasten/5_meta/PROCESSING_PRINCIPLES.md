@@ -1,164 +1,161 @@
-# Принципы Обработки
+# Processing principles
 
-Разделы 1–8 — **восемь принципов обработки**: они управляют ВСЕМИ решениями при
-обработке транскриптов и inclusion-biased по духу — лучше захватить лишнее, чем
-потерять факт. Это НЕ правила маршрутизации, а ценностные ориентиры для
-LLM-суждений. Разделы после них — механические спецификации (`projects:`-ось,
-атрибуты решений, values-профиль), которые действуют вместе с принципами.
+Sections 1–8 are the **eight processing principles**. They govern every decision made while a
+transcript is processed, and they lean towards inclusion: better to capture too much than to lose a
+fact. They are not routing rules but the values a model judges by. The sections after them are
+mechanical specifications (the `projects:` axis, the attributes of a decision, the values profile)
+that apply together with the principles.
 
-Файл загружается на шаге Load Context каждого пайплайна и действует на всех
-последующих шагах.
+A pipeline that reads or judges transcripts loads this file when it loads its context, and it holds
+for every step after that.
 
 ---
 
 ## 1. Capture First, Filter Never
 
-Всё, что сказано с намерением (не оговорка, не повтор), фиксируется.
-Не существует «слишком мелкого» факта — мелкие факты образуют кросс-доменные связи.
+Everything said with intent (not a slip, not a repetition) is captured. No fact is too small: small
+facts are what links between domains are made of.
 
-**Практика:**
-- Мимолётное упоминание → строка в record (не отбрасывается)
-- «Кстати, у грузинских клиентов тоже проблемы с этим API» — одна строка в Key Points,
-  но именно она может создать связь с проектом локализации через полгода
-- Сомневаешься, включать ли? Включай. Ложноположительные дёшевы (минута при sweep),
-  ложноотрицательные — дороги (потерянная связь навсегда)
+**In practice:**
+- A passing mention becomes a line in the record; it is not dropped.
+- "By the way, the clients in the other region have trouble with this API too" is one line in Key
+  Points, and half a year later it may be the link to a localisation project.
+- Not sure whether to include it? Include it. A false positive is cheap (a minute at a sweep); a false
+  negative is expensive (a link lost for good).
 
-**Антипаттерн:** «Это мелочь, не буду записывать» — ЗАПРЕЩЕНО.
+**Antipattern:** "This is a trifle, I will not write it down" is FORBIDDEN.
 
 ---
 
 ## 2. Importance Gradient — Weight, Don't Discard
 
-Не всё захваченное одинаково важно. Вес определяется СТРУКТУРОЙ, а не фильтрацией:
+Not everything captured matters equally. The weight is given by STRUCTURE, not by filtering:
 
-| Уровень важности | Формат |
+| Importance | Format |
 |-----------------|--------|
-| Решение (выбор из альтернатив) | Отдельный Knowledge Note |
-| Ключевая мысль / инсайт | Секция «Ключевые мысли» + возможно Knowledge Note |
-| Факт / контекст | Строка в record Key Points |
-| Мимолётное упоминание | Строка в record Key Points (не в knowledge) |
+| A decision (a choice between alternatives) | A knowledge note of its own |
+| A key thought or insight | The section of key thoughts, and possibly a knowledge note |
+| A fact, context | A line in the record's Key Points |
+| A passing mention | A line in the record's Key Points (not in knowledge) |
 
-Градиент определяет ФОРМАТ, но НЕ фильтрацию. Мимолётное упоминание всё равно
-попадает в record — просто не становится отдельной knowledge note.
+The gradient decides the FORMAT and never filters. A passing mention still lands in the record; it
+only does not become a knowledge note.
 
-**Антипаттерн:** Решить, что что-то «не достаточно важно» и пропустить совсем.
+**Antipattern:** deciding that something is "not important enough" and leaving it out altogether.
 
 ---
 
 ## 3. Connection Awareness
 
-При обработке каждого транскрипта активно ищи связи трёх типов:
+While processing each transcript, look actively for three kinds of links:
 
-- **Каузальные:** это решение было принято ПОТОМУ ЧТО произошло то
-- **Эволюционные:** эта мысль РАЗВИВАЕТ / ПРОТИВОРЕЧИТ предыдущей мысли
-- **Структурные:** это принадлежит к ТОМУ ЖЕ домену / проекту / теме
+- **Causal:** this was decided BECAUSE that happened
+- **Evolutionary:** this thought DEVELOPS or CONTRADICTS an earlier one
+- **Structural:** this belongs to the SAME domain, project or topic
 
-Связи оформляются через:
-- `[[wikilinks]]` в секции «Связи» knowledge notes
-- Hub updates (хронологическая карта + текущее понимание)
-- `extracted_from` в frontmatter (record → knowledge note)
+Links are written as:
+- `[[wikilinks]]` in the links section (`## Связи`) of a knowledge note
+- hub updates (the chronological map and the current understanding)
+- `extracted_from` in the frontmatter (record → knowledge note)
 
-**Практика:** При чтении транскрипта, держи в голове загруженный контекст (Step 3.3).
-Каждый новый факт — проверяй: «Это подтверждает, развивает, или противоречит
-чему-то, что я уже знаю?»
+**In practice:** read the transcript with the loaded context in mind. Ask of every new fact: "Does it
+confirm, develop or contradict something I already know?"
 
 ---
 
 ## 4. Cross-Domain Permeability
 
-Самые ценные инсайты живут НА СТЫКЕ доменов. При обработке КАЖДОГО транскрипта
-проверяй: есть ли здесь что-то, что меняет понимание В ДРУГОМ домене?
+The most valuable insights live WHERE DOMAINS MEET. For EVERY transcript ask: does anything here
+change the understanding in ANOTHER domain?
 
-**Порог: ~30% уверенности.** Если мысль МОЖЕТ быть релевантна другому домену —
-фиксируй связь. Ложноположительные дёшевы, ложноотрицательные — нет.
+**Threshold: about 30% confidence.** If a thought MAY matter to another domain, record the link. False
+positives are cheap, false negatives are not.
 
-**Примеры cross-domain связей:**
-- Терапевтический инсайт про делегирование → рабочий контекст (P2P, управление командой)
-- Рабочее архитектурное решение → идея для личного проекта
-- Карьерное размышление → влияние на подход к командным процессам
+**Examples:**
+- An insight about delegation from therapy → work (handing over a project, leading a team)
+- An architecture decision at work → an idea for a personal project
+- A reflection on career → the way the team works
 
-**Результат:** Дополнительные `[[wikilinks]]` и hub updates в неочевидных местах.
+**Result:** more `[[wikilinks]]` and hub updates in places that are not obvious.
 
 ---
 
 ## 5. Evolution Tracking — Accumulate, Don't Deduplicate
 
-Знание НАКАПЛИВАЕТСЯ, а не ДЕДУПЛИЦИРУЕТСЯ. Если в январе принято решение X,
-а в марте то же решение изменено на Y — обе записи сохраняются.
+Knowledge ACCUMULATES; it is not DEDUPLICATED. If X was decided in January and changed to Y in March,
+both notes stay.
 
-Hub отслеживает эволюцию:
-- «Текущее понимание» отражает ПОСЛЕДНЕЕ состояние (перезаписывается)
-- «Changelog» показывает КАК мы сюда пришли (append-only)
-- «Хронологическая карта» показывает ВСЕ точки на таймлайне (append-only)
+A hub follows the evolution:
+- `## Текущее понимание` holds the LATEST state
+- `## Changelog` shows HOW we got here (append-only)
+- `## Хронологическая карта` shows EVERY point on the timeline
 
-**Антипаттерн:** «Это уже есть в заметке от января, не буду дублировать» —
-НЕПРАВИЛЬНО. Новое упоминание может содержать новый контекст, эмоцию, или нюанс.
-Зафиксируй его, hub-механизм покажет эволюцию.
+**Antipattern:** "January's note says this already, I will not repeat it" is WRONG. The new mention may
+carry a new context, a feeling or a nuance. Record it; the hub shows the evolution.
 
 ---
 
 ## 6. Action vs Knowledge
 
-Задачи и знания часто живут в одном предложении:
-«Нужно переделать API, потому что текущая вложенность не масштабируется.»
+Tasks and knowledge often live in one sentence: "The API has to be redone, because the present nesting
+does not scale."
 
-**Dual-nature items фиксируются ДВАЖДЫ:**
-- Action → `- [ ] Переделать API v2 — вложенность payment_details` (задача в record/note)
-- Knowledge → «Текущая вложенность не масштабируется при добавлении новых способов оплаты»
-  (инсайт → knowledge note или запись в hub)
+**An item of both kinds is recorded TWICE:**
+- Action → `- [ ] Redo API v2: the nesting of payment_details` (a task in the record or note)
+- Knowledge → "The present nesting does not scale when payment methods are added" (an insight → a
+  knowledge note or an entry in a hub)
 
-Не выбирай одно. Фиксируй оба аспекта.
+Do not choose one. Record both.
 
 ---
 
 ## 7. People — Capture Every Deliberate Mention
 
-Каждое ПРЕДНАМЕРЕННОЕ упоминание человека фиксируется. Не только участники встречи,
-но и люди, О КОТОРЫХ говорили.
+Every DELIBERATE mention of a person is captured: those who took part, and those who were TALKED
+ABOUT.
 
-**Три уровня** (для человека из реестра):
-1. **Участник** → backlink в профиле + запись в record «Упоминания людей»
-2. **Обсуждаемый** → backlink в профиле + контекст обсуждения
-3. **Новый контекст** (роль, компетенция, отношения) → обновление профиля
+**Three levels** (for a person in the registry):
+1. **Participant** → a backlink in the profile and an entry among the people mentioned in the record
+2. **Discussed** → a backlink in the profile and the context of the discussion
+3. **New context** (role, skill, relation) → the profile is updated
 
-**Узнанный человек** — имя с фамилией или выученный псевдоним совпадает ровно с
-одним человеком реестра:
-- id — в `people:` заметки, ссылка на него — в тексте
-- Тег `person/{id}` — в `tags:` заметки. В `_system/registries/TAGS.md`
-  руками ничего не добавляют: это перепись употреблений, её рендерит
-  `_system/scripts/render_tags.py`, и новый тег появится там сам
+**A recognised person:** first name with surname, or a learned alias, matches exactly one person of the
+registry:
+- the id goes into the note's `people:`, and a link to the person into the text
+- the tag `person/{id}` goes into the note's `tags:`. Nothing is added to
+  `_system/registries/TAGS.md` by hand: it is a census of use, rendered by
+  `_system/scripts/render_tags.py`, and a new tag appears there by itself
 
-**При обнаружении нового человека:** новый человек становится кандидатом с
-меткой; человеком его делает lint или владелец.
-- Всё, что не узнано точно, — кандидат: метка `<!--cand:ID-->` в тексте, номер
-  кандидата в `people_pending:` frontmatter, вхождение в
+**A person not known yet** becomes a candidate with a marker; lint or the owner makes a person of it.
+- Everything not recognised exactly is a candidate: the marker `<!--cand:ID-->` in the text, the
+  candidate's number in `people_pending:` of the frontmatter, an occurrence in
   `_system/state/people-candidates.jsonl`
-- Профиль и строку в `3_resources/people/PEOPLE.md` при обработке не создают:
-  человек рождается только из кандидата — `/minder:mem:lint` по измеренному
-  правилу или решение владельца (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`)
+- No profile and no row of `3_resources/people/PEOPLE.md` is created while processing. A person is born
+  only from a candidate: through `/minder:mem:lint` by its measured rule, or by the owner's decision
+  (`_system/docs/people.md → Invariants`)
 
-**Антипаттерн:** «Этот человек упомянут мимоходом, не буду фиксировать» — ЗАПРЕЩЕНО
-(если упоминание преднамеренное, а не оговорка).
+**Antipattern:** "This person was only mentioned in passing, I will not record them" is FORBIDDEN (when
+the mention is deliberate and not a slip).
 
 ---
 
 ## 8. Preserve Texture and Narrative
 
-Транскрипты содержат ТЕКСТУРУ: эмоции, точные формулировки, метафоры,
-нарративные арки. Это не шум — это контекст, который делает заметки ЖИВЫМИ.
+Transcripts have TEXTURE: feelings, exact wording, metaphors, narrative arcs. That is not noise; it is
+the context that keeps a note ALIVE.
 
-**Что сохраняем в knowledge notes:**
-- Прямые цитаты, если формулировка точнее пересказа (в формате `> "цитата"`)
-- Эмоциональный контекст («был раздражён», «впервые почувствовал уверенность»)
-- Метафоры и аналогии автора
-- Нарративную арку (было → произошло → осознал → решил)
+**Kept in knowledge notes:**
+- Direct quotes, where the wording says more than a retelling (as `> "quote"`)
+- The emotional context ("was irritated", "felt sure for the first time")
+- The author's metaphors and analogies
+- The narrative arc (how it was → what happened → what was understood → what was decided)
 
-**Что НЕ сохраняем:**
-- Речевые паразиты, повторы, заикания (артефакты транскрипции)
-- Логистику встречи («давай перенесём на 15:00» — если нет контекста)
+**Not kept:**
+- Filler words, repetitions, stutter (artifacts of transcription)
+- The logistics of a meeting ("let's move it to 15:00", unless it carries context)
 
-**В records:** текстура менее важна. Records = факты + решения + задачи.
-Но если ключевая формулировка important — цитата допустима.
+**In records** texture matters less: records are facts, decisions and tasks. A quote is fine where the
+key wording itself matters.
 
 ---
 
@@ -175,9 +172,9 @@ relevance, or graph-style backlinks; those signals already live in
 A project is `primary` for a record if removing all references to that
 project would make the record lose its core meaning. The test:
 
-> «Если убрать упоминания этого проекта из записи — она теряет смысл?»
+> "Take every mention of this project out of the record: does it lose its meaning?"
 
-«Касается», «затрагивает», «упоминает» — НЕ primary. Only «*about*».
+"Concerns", "touches", "mentions" are not primary. Only "is *about*" is.
 
 ### Cardinality
 
@@ -210,7 +207,7 @@ the tag without the membership, and retiring an identifier migrates the two
 surfaces separately.
 
 **Eligibility** — whether a given identifier may occupy the `projects:` axis at
-all is decided by the Identity Contract in `_system/docs/SYSTEM_CONFIG.md`; this
+all is decided by the Identity Contract (`_system/docs/lifecycle.md → Surfaces — roles, not paths`); this
 section owns only what requires judgment at extraction time.
 
 ### Why this matters
@@ -225,7 +222,7 @@ section owns only what requires judgment at extraction time.
 ### Migration & enforcement
 
 - `/minder:mem:process` projects-extraction prompt enforces primary-only at write.
-- `/minder:mem:lint` Scan A.X catches drift in existing records.
+- `/minder:mem:lint` Scan A.8 catches drift in existing records.
 - `/minder:mem:process --reprocess-corpus` re-derives `projects:` arrays for the
   corpus when the prompt strict-semantic changes (rare).
 
@@ -236,53 +233,51 @@ section owns only what requires judgment at extraction time.
 
 ## Enhanced Decision Tracking
 
-Решения — один из самых ценных типов knowledge notes. При фиксации решений
-записываются дополнительные атрибуты:
+Decisions are among the most valuable knowledge notes. A decision is recorded with:
 
-- **Alternatives considered** — какие варианты рассматривались и почему отвергнуты
-- **Who decided** — кто принял решение (и кто повлиял)
-- **Scope** — `final` (окончательное) или `tentative` (предварительное, может измениться)
-- **`supersedes:`** — если решение пересматривает предыдущее, ссылка на заменяемую заметку
+- **Alternatives considered:** which options there were and why they were rejected
+- **Who decided:** who took the decision (and who influenced it)
+- **Scope:** `final`, or `tentative` (it may still change)
+- **`supersedes:`** a link to the note it replaces, when it revises an earlier decision
 
-**Implicit consensus detection:** Не все решения оформляются словами «мы решили».
-LLM должен распознавать неявные решения: когда участники обсуждают варианты
-и переходят к следующей теме, молчаливо согласившись на один из них. Такие решения
-фиксируются с пометкой `decision_style: implicit_consensus`.
+**Implicit consensus.** Not every decision comes with the words "we decided". Recognise the silent ones
+too: the participants discuss options and move on to the next topic, having settled on one without
+saying so. Such a decision carries `decision_style: implicit_consensus`.
 
-**Decision markers to scan for:**
-- Explicit: «решили», «договорились», «будем делать», «выбрали», «утвердили», «отложили», «пока так», «по итогу»
-- Implicit: repeated agreement, lack of objection, "ну давай так и сделаем", default acceptance
+**Decision markers to scan for** (in the language of the transcript; Russian given as the example):
+- Explicit: «решили», «договорились», «будем делать», «выбрали», «утвердили», «отложили», «пока так»,
+  «по итогу»
+- Implicit: repeated agreement, lack of objection, «ну давай так и сделаем», default acceptance
 
 ---
 
-## Values Profile (калибровка)
+## Values Profile
 
-Принципы универсальны, но их ИНТЕНСИВНОСТЬ — персональна. Каждый
-инстанс Minder Memory определяет свой профиль в `_system/SOUL.md` (секция
-`## Working Style` / `## Values`). Если профиль не задан — действуют
-дефолты ниже.
+The principles are universal; how STRONGLY each applies is personal. Every instance of Minder Memory
+states its own profile in `_system/SOUL.md` (`## Working Style`, `## Values`). Where it says nothing,
+the defaults below hold.
 
-### Параметры профиля
+### Parameters
 
 ```yaml
-capture_threshold: low | medium | high   # порог захвата сигнала
-atomization_depth: fine | coarse         # дробить ли инсайты атомарно
-cross_domain_sensitivity: low|med|high   # threshold для cross-domain связей
-texture_preservation: rich | minimal     # цитаты/эмоции/нарратив или сухо
-hub_creation_threshold: low | high       # сколько notes по теме → hub
+capture_threshold: low | medium | high          # how strong a signal must be to be captured
+atomization_depth: fine | coarse                # whether insights are split into atoms
+cross_domain_sensitivity: low | medium | high   # how readily domains are linked
+texture_preservation: rich | minimal            # quotes, feelings, narrative, or plain facts
+hub_creation_threshold: low | high              # how many notes on a topic make a hub
 action_bias: knowledge-first | task-first
 ```
 
-### Дефолты (если в SOUL.md не указано)
+### Defaults
 
 ```yaml
-capture_threshold: low        # Capture First, Filter Never
-atomization_depth: fine       # один инсайт = один note
-cross_domain_sensitivity: high # 30% threshold
-texture_preservation: rich    # цитаты, эмоции, нарратив
-hub_creation_threshold: low   # 3+ knowledge notes по теме → hub
-action_bias: knowledge-first  # знания важнее задач
+capture_threshold: low          # Capture First, Filter Never
+atomization_depth: fine         # one insight = one note
+cross_domain_sensitivity: high  # 30% threshold
+texture_preservation: rich      # quotes, feelings, narrative
+hub_creation_threshold: low     # three knowledge notes on a topic → a hub
+action_bias: knowledge-first    # knowledge matters more than tasks
 ```
 
-Дефолты оптимизированы под НАКОПЛЕНИЕ и СВЯЗИ, а не task management.
-Задачи фиксируются, но не являются главной ценностью.
+The defaults favour ACCUMULATION and LINKS over task management. Tasks are captured, but they are not
+the main value.

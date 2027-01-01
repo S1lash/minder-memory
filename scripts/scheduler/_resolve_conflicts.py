@@ -32,6 +32,10 @@ Usage:
   python3 scripts/scheduler/_resolve_conflicts.py open <snapshot> <path>...
       Print the paths still unresolved: markers left, or unchanged since the
       snapshot.
+  … | python3 scripts/scheduler/_resolve_conflicts.py unsettled
+      Of the changed paths on stdin, print those that must not be committed: an
+      unmerged one, and one whose conflict markers its last commit does not have.
+      `/minder:mem:save` and stage.sh ask this.
 
 Always exits 0 unless git itself cannot be read (exit 2).
 """
@@ -40,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -47,7 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.portable import configure_std_streams  # noqa: E402
+from lib.portable import configure_stdin, configure_std_streams, emit_lines  # noqa: E402
 
 OURS = "<<<<<<< "
 BASE = "||||||| "
@@ -72,6 +77,63 @@ def has_markers(text: str) -> bool:
         if line.startswith(OURS) or line.startswith(THEIRS):
             return True
     return False
+
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def marker_lines(text: str, markdown: bool) -> int:
+    """How many lines are what a stopped merge leaves behind.
+
+    An opening line counts, and a closing one below a `=======`: alone, that is a
+    quotation nested seven deep. In Markdown nothing inside a code block counts, since a
+    note may quote a conflict. A block that opens inside the conflict comes after its
+    first marker and hides nothing.
+    """
+    found, fence, separated = 0, "", False
+    for line in text.splitlines():
+        mark = _FENCE.match(line) if markdown else None
+        if fence:
+            if mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+                fence = ""
+            continue
+        if mark:
+            fence = mark.group(1)
+        elif line.startswith(OURS):
+            found += 1
+        elif line == SEP:
+            separated = True
+        elif line.startswith(THEIRS) and separated:
+            found += 1
+            separated = False
+    return found
+
+
+def cmd_unsettled() -> int:
+    """A file the last commit does not have is no merge's: a new note or a recording may
+    quote anything, and only what stood on both sides can conflict."""
+    configure_stdin()
+    os.chdir(git("rev-parse", "--show-toplevel").strip())
+    unmerged = unmerged_paths()
+    out = list(unmerged)
+    for rel in (raw.rstrip("\r\n") for raw in sys.stdin):
+        if not rel or rel in out:
+            continue
+        markdown = rel.lower().endswith(".md")
+        try:
+            now = marker_lines(Path(rel).read_text(encoding="utf-8", errors="replace"), markdown)
+        except OSError:
+            continue
+        if not now:
+            continue
+        try:
+            before = marker_lines(git("show", f"HEAD:{rel}"), markdown)
+        except RuntimeError:
+            continue
+        if now > before:
+            out.append(rel)
+    emit_lines(out)
+    return 0
 
 
 def resolve_text(text: str) -> tuple[str, bool]:
@@ -246,6 +308,8 @@ def main(argv: list[str]) -> int:
             return cmd_auto()
         if argv and argv[0] == "markers":
             return cmd_markers(argv[1:])
+        if argv == ["unsettled"]:
+            return cmd_unsettled()
         if len(argv) >= 2 and argv[0] == "snapshot":
             return cmd_snapshot(argv[1], argv[2:])
         if len(argv) >= 2 and argv[0] == "open":
@@ -253,7 +317,7 @@ def main(argv: list[str]) -> int:
     except RuntimeError as exc:
         print(f"_resolve_conflicts: {exc}", file=sys.stderr)
         return 2
-    print("usage: _resolve_conflicts.py auto | markers <path>...", file=sys.stderr)
+    print("usage: _resolve_conflicts.py auto | markers <path>... | unsettled", file=sys.stderr)
     return 2
 
 

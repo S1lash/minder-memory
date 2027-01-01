@@ -180,9 +180,10 @@ def append_clarification_drift(path: Path, current: str, expected: str) -> None:
         f"### {entry_date} — soul-manual-edit-to-auto-zone",
         "",
         "**Type:** soul-manual-edit-to-auto-zone",
-        f"**Source:** _system/SOUL.md auto-zone (between constitution markers)",
-        "**Action taken:** render_soul_values.py detected manually-edited content "
-        "between SOUL auto-markers that does not match the deterministic render.",
+        "**Subject:** _system/SOUL.md → Values",
+        "**Source:** render_soul_values.py",
+        "**Context:** The part of `_system/SOUL.md` between the constitution markers was edited by hand: it "
+        "does not match what the principles say.",
         "**Uncertainty:** The user may have intended to edit a principle under "
         "`0_constitution/`, but edited the generated view by mistake.",
         "**To resolve:** Copy the intended change into the relevant "

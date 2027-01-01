@@ -57,4 +57,4 @@ move that prevents the expensive drift.
 This is a starter axiom shipped with the skeleton. If you don't see
 yourself making decisions this way, delete it. If close-but-not-quite,
 rewrite the wording so it matches how you'd phrase the rule to a
-trusted friend.
+person you trust.

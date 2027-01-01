@@ -59,15 +59,21 @@ def main(argv: list[str] | None = None) -> int:
     # declared is recognised as theirs here exactly as it is everywhere else.
     if base is not None and base.is_dir():
         rename_map._OWNER_BASE = base
+    from lib import landing  # noqa: PLC0415 — it reads the map in its turn
+    repo = Path(__file__).resolve().parents[2]
+    work = landing.Work(repo)
     for path in paths:
         if not path.is_file():
             continue
         try:
-            text = path.read_bytes().decode("utf-8")
+            raw = path.read_bytes()
+            text = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         new_text = rebrand_text(text)
         if new_text != text:
+            if repo in path.resolve().parents:
+                work.writes(path.resolve().relative_to(repo).as_posix(), raw, new_text.encode("utf-8"))
             with open(path, "w", encoding="utf-8", newline="") as handle:
                 handle.write(new_text)
     return 0

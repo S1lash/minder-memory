@@ -6,7 +6,7 @@ Exists so `sync_engine.sh` no longer parses the manifest through an inline
 python's text-mode stdout writes CRLF on Git Bash — so every path the shell
 read carried a trailing `\\r`, every `git cat-file` on it failed, and the script
 reported each engine path as "not in upstream, kept local" before exiting 0.
-A friend's `/minder:mem:update` silently applied nothing for weeks.
+A user's `/minder:mem:update` silently applied nothing for weeks.
 
 The fix is not "remember to reconfigure stdout in that heredoc": it is to stop
 having ad-hoc heredocs on the boundary at all. This file is the boundary, and

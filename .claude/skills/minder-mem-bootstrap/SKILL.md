@@ -4,7 +4,7 @@ description: >
   One-shot populator for Minder Memory system files on an existing Zettelkasten base.
   Scans all records and knowledge notes, registers the owner in PEOPLE.md `## Owner`,
   extracts active and resolved threads from the last 4-8 weeks, drafts SOUL.md from
-  ~/.claude/CLAUDE.md + recent focus signals, generates CURRENT_CONTEXT snapshot.
+  the describe-me profile + recent focus signals, generates CURRENT_CONTEXT snapshot.
   Disposable — after first run incremental updates are handled by /minder:mem:maintain and
   /minder:mem:lint. Keep for onboarding a new user, disaster recovery, or major refactor.
   NOT in cross-skill lock matrix — user ensures system idle before running.
@@ -13,23 +13,29 @@ disable-model-invocation: false
 
 # /minder:mem:bootstrap — One-Shot Populator
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Disposable one-shot populator for Minder Memory system files on an existing base.
 
 **Cross-skill:** bootstrap is NOT in the `process/maintain/lint` lock matrix. User
 ensures no other skill is running before invocation. Bootstrap writes `log_maintenance.md`;
-operationally this runs once at system init (or disaster recovery / friend onboarding),
+operationally this runs once at system init (or disaster recovery / user onboarding),
 so race with concurrent skills is not an operational concern.
 
 **Philosophy:** Never decide silently. At any confidence gap — log a question to
-`_system/state/CLARIFICATIONS.md` (HARD RULE from SYSTEM_CONFIG.md) and use a conservative default.
+`_system/state/CLARIFICATIONS.md` (`_system/docs/clarifications.md → When to ask`) and use a conservative default.
 
 **Disposable:** after the first run, incremental upkeep is `/minder:mem:maintain` (after each batch)
 and `/minder:mem:lint` (nightly). Keep this skill for:
-- Onboarding a friend (their Minder Memory with imported records)
+- Onboarding a user (their Minder Memory with imported records)
 - Disaster recovery if system files are corrupted
 - Major refactor (structure changes → recompute from scratch)
-
-**Documentation convention:** при любых edits этого SKILL соблюдай `_system/docs/CONVENTIONS.md` — файл описывает current behavior без version/phase/rename-history narratives.
 
 ---
 
@@ -44,11 +50,11 @@ and `/minder:mem:lint` (nightly). Keep this skill for:
 - `--skip-projects` — skip Step 3.5 PROJECTS.md seeding (hubs / principle candidates still run)
 - `--skip-hub-candidates` — skip Step 4.5 hub-candidate clustering
 - `--skip-principles` — skip Step 1.5 signal 3 (do not append to principle-candidates.jsonl)
-- `--raw-scan-only` — force a raw-only scan even when structured signal exists (friend onboarding, disaster recovery)
+- `--raw-scan-only` — force a raw-only scan even when structured signal exists (user onboarding, disaster recovery)
 - `--threads-window <N>` — weeks to scan for active threads (default: 6)
 - `--with-starter-axioms` — opt-in: copy generic starter axioms from
   `5_meta/starter-pack/axioms/` into `0_constitution/axiom/{domain}/`
-  as drafts. Default OFF — friend's constitution should grow from
+  as drafts. Default OFF — the user's constitution should grow from
   their own captured candidates, not from inherited principles. See
   Step 2.5 below
 
@@ -152,30 +158,31 @@ run.
 
 ### 0.4 Install sanity (any mode)
 
-Verify `~/.claude/skills/minder-mem-bootstrap/` (or wherever the user's
-`CLAUDE_HOME` points) symlink resolves into THIS repo. If the skill is
-loaded from a different path (e.g. another instance), surface a
-warning:
+Run `bash integrations/claude-code/install.sh check`. It writes nothing; exit 0
+means this machine's home is wired to THIS repo. When it reports another clone,
+surface a warning:
 
-> **Install path mismatch.** The skill is loaded from `{path}` but
+> **Install path mismatch.** This machine is wired to `{path}` but
 > this repo is at `{repo}`. If you have multiple Minder Memory instances, this
-> may cause writes to land in the wrong tree. Re-run
-> `bash integrations/claude-code/install.sh` from this repo, then re-
+> may cause writes to land in the wrong tree. To move the machine here, run
+> `bash integrations/claude-code/install.sh --take-over`, then re-
 > invoke. Continue anyway? (y/n)
+
+Any other finding: name it with the action `check` prints beside it, and go on.
 
 This catches the common «cloned a new instance, forgot to re-install»
 mistake.
 
 ### 0.5 Skill collision (any mode)
 
-Check `_sources/.processing.lock`, `_sources/.maintain.lock`,
-`_sources/.lint.lock`. Bootstrap is not in the cross-skill lock
-matrix, but a stale lock from a prior run is a strong signal that
-another skill crashed mid-flight. If found > 2 hours old, surface:
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for bootstrap
+```
 
-> **Stale lock found:** `_sources/.{maintain,lint,process}.lock`
-> ({age}). A previous skill run may have crashed. Inspect and
-> consider deleting before continuing.
+Bootstrap takes no lock for the length of its run, but a held base means that another
+skill is writing, or that one crashed mid-flight. Exit 1 → say which skill and since
+when; a run still going → stop until it ends; a leftover → ask, and after a yes
+`locks.py clear <skill>`.
 
 ### 0.6 Pre-flight summary + doctrine transmission
 
@@ -206,9 +213,9 @@ For `fresh-onboarding` and `mixed` modes:
 > on promotion** (cheap to add, expensive to canonise); **idempotency**
 > (re-runs add or surface, never overwrite your edits).
 >
-> Long-form: `_system/docs/ENGINE_DOCTRINE.md` (loaded, through
-> `.claude/CLAUDE.md`, in every session started at the repo root or under
-> `zettelkasten/`). The frame
+> Long-form: `_system/docs/ENGINE_DOCTRINE.md` (the repository's entry file
+> points every session at it before work that writes your base, and the
+> pipeline skills read it in their first step). The frame
 > persists from this point — every future `/minder:mem:process`, `/minder:mem:lint`,
 > `/minder:mem:maintain` operates against it.
 >
@@ -247,14 +254,15 @@ every judgement made later in the pipeline.
   + values-profile calibration. Bootstrap is the FIRST run on a fresh
   instance; read full principles even though SOUL.md may not yet
   override the defaults.
-- `zettelkasten/_system/docs/SYSTEM_CONFIG.md` — system contract
-  (canonical rules; no version check — file IS the contract per
-  CONVENTIONS.md).
-- `zettelkasten/_system/docs/CONVENTIONS.md` — documentation
-  style (binding on every edit this skill makes to engine docs / SKILLs).
+- `zettelkasten/_system/docs/formats.md` — what each file looks like.
+- `zettelkasten/_system/docs/write-territory.md` — which file this skill
+  may write.
 - `zettelkasten/0_constitution/CONSTITUTION.md` — constitution
   protocol (used by Step 1.5 signal 3 + Step 2.5 starter axioms +
   principle-candidates schema).
+
+A document of `_system/docs/` named in this skill that is not there: read the section of the same subject in
+`_system/docs/SYSTEM_CONFIG.md`.
 
 **Owner state:**
 
@@ -302,7 +310,7 @@ Skip if `--skip-raw-scan`. Force-only if `--raw-scan-only` (then skip structured
 
 The raw scan extracts THREE signal classes from the corpus. People are not
 one of them: bootstrap does not create people; people are born from candidates
-(`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`), and the only
+(`_system/docs/people.md → Invariants`), and the only
 occurrences bootstrap writes come from the owner's own «People who matter»
 table (Step 3).
 On a fresh skeleton clone with 50–500 dropped transcripts this is the
@@ -322,7 +330,8 @@ context-window size. Partition the raw corpus before dispatching:
   - chunk size ≥ **15 transcripts**
   whichever fires first. Under-filled chunks acceptable. Single-file
   oversize → solo chunk.
-- **Dispatch.** One subagent per chunk via parallel `Task` blocks,
+- **Dispatch.** One subagent per chunk via parallel `Task` blocks (in Codex:
+  `docs/runtimes.md → Sub-agents`),
   **max 3 concurrent** (matches `/minder:mem:process` Step 3.0.2). Queue the
   rest FIFO. Each subagent extracts all 3 signal classes from its
   chunk and returns a structured signal report.
@@ -347,7 +356,7 @@ for the same reason.
 
 **Time / cost note.** A 100-transcript onboarding scan on Opus typically
 runs in ~7 chunks × ~3 minutes wall-clock = 10–15 minutes if 3-wave
-parallelism holds, plus aggregation. Friend should expect this and not
+parallelism holds, plus aggregation. The user should expect this and not
 abort early. Bootstrap surface a progress line per dispatched wave.
 
 For each transcript in the raw globs above:
@@ -359,7 +368,7 @@ For each transcript in the raw globs above:
      «проект X», «инициатива Y».
    - Normalize to kebab-case candidate id.
    - **Cross-check with PROJECTS.md / `_sources/inbox/describe-me/`
-     PROFILE.md projects table** — if friend pre-declared a project, raw
+     PROFILE.md projects table** — if the user pre-declared a project, raw
      scan matches and increments mention count rather than creating a
      duplicate candidate.
    - Output: list of `(candidate-id, name-form, mention-count, first-seen, last-seen)`
@@ -489,9 +498,9 @@ SOUL.md is the canonical owner-profile source; the user's global
    spans are still unchanged, treat the file as template and skip it
    (write CLARIFICATION «Profile draft detected but mostly placeholders
    — consider editing or deleting»). This handles three failure modes:
-   (a) friend opens template, edits nothing, runs bootstrap — caught;
-   (b) friend edits one or two fields and forgets — surfaced not
-   silently consumed; (c) friend deletes some placeholders but leaves
+   (a) the user opens the template, edits nothing, runs bootstrap — caught;
+   (b) the user edits one or two fields and forgets — surfaced not
+   silently consumed; (c) the user deletes some placeholders but leaves
    the rest as TODO markers — counts edited fraction, partial profiles
    still flow through.
 
@@ -519,6 +528,11 @@ SOUL.md is the canonical owner-profile source; the user's global
    rule). If `_sources/processed/describe-me/` already has files
    (re-run, or owner's pre-existing reference set), merge — never
    overwrite existing files; collisions surface as CLARIFICATIONS.
+
+   Give every moved file its row in `_system/state/PROCESSED.md` (Source / Main
+   Note / Date): `_sources/processed/describe-me/{file}`, the note column
+   `consumed by bootstrap → SOUL.md`, today. A file in `processed/` without a row
+   reads as a source nobody took in. A row that is there already stays as it is.
 
 2. **Bootstrap interview** (primary fallback when (1) is absent or
    template-default, or to fill gaps left by (1)). Ask 3-5 short
@@ -592,7 +606,7 @@ Bootstrap writes three people artefacts: the `## Owner` row of
 of the «People who matter» table in the owner's describe-me profile. It does not
 create people and does not count mentions — a person is born only from a
 candidate, and `Mentions` / `Last` are written by `people_core.py recount` on
-the first `/minder:mem:lint` (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`).
+the first `/minder:mem:lint` (`_system/docs/people.md → Invariants`).
 
 The owner is a first-class identity: identity checks treat their identifier as
 registered by definition, and every record they took part in resolves through
@@ -649,10 +663,9 @@ above.
 consumed describe-me profile (`_sources/processed/describe-me/` after Step 2)
 become occurrences; the core assembles them, so nothing here is written by hand.
 
-1. **Locks.** Read all seven lock files in `_sources/` — `.processing.lock`,
-   `.maintain.lock`, `.lint.lock`, `.agent-lens.lock`, `.content.lock`,
-   `.roles.lock`, `.resolve.lock`. Any one present → stop this step and report
-   which; nothing is written. None present → create `_sources/.processing.lock`.
+1. **The lock.** `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py
+   acquire process` prints a token, `{token}` below. Exit 1 → stop this step and
+   report who holds the base; nothing is written.
 2. **Assemble and append**, inside a `try`:
 
    ```bash
@@ -663,7 +676,7 @@ become occurrences; the core assembles them, so nothing here is written by hand.
    It returns `{"occurrences": [...]}` — one per filled row, skipping rows still
    carrying the template's `{…}` placeholders and rows an earlier bootstrap
    already captured, so a re-run adds nothing. Each is the occurrence of
-   `SYSTEM_CONFIG.md → ## People Lifecycle` with `captured_by: bootstrap`,
+   `_system/docs/people.md → Invariants` with `captured_by: bootstrap`,
    `record_id: null`, `files: []`, `source: describe-me`, the row verbatim as a
    `note` quote, `Role` and `Relationship` in `role_hint`, `Org` in `org_hint`
    (and `domain: work` when it is filled, `personal` when not). The canonical id
@@ -671,11 +684,11 @@ become occurrences; the core assembles them, so nothing here is written by hand.
    Write each object to a temporary file outside the base and run
 
    ```bash
-   python3 _system/scripts/people_core.py append-occurrence --lock process --json-file {tmp}.json
+   python3 _system/scripts/people_core.py append-occurrence --lock process --lock-token {token} --json-file {tmp}.json
    ```
 
-3. **Release** `_sources/.processing.lock` in the `finally`, whether the step
-   succeeded or not.
+3. **Release** it in the `finally`, whether the step succeeded or not:
+   `locks.py release process --token {token}`, called as above.
 
 The automatic rule never creates a person from these occurrences (R1 counts
 `process` occurrences only), so each becomes a `person-cluster` item on the first
@@ -726,7 +739,8 @@ Signal extraction (all modes):
 For each candidate:
 
 1. Grep subsequent records/transcripts for closure signals: resolution, follow-up, decision
-2. **If clear closure** — move to Resolved section with resolution + source
+2. **If clear closure** — write the topic straight under Resolved with resolution + source. This is for
+   a topic that is not in the file yet: an entry already under Active is never moved here
 3. **If still open** — add to Active with status (waiting-for-response / needs-decision / needs-research / blocked), source, people involved, 1-2 line context
 4. **If unclear** — CLARIFICATION: "Thread <slug> — still open? last signal <date>"
 
@@ -738,7 +752,7 @@ multiple cross-referenced TASKS.md Waiting items underneath. Do NOT create 1 thr
 task — that would duplicate TASKS.md at another grain. When in doubt — CLARIFICATION asking
 user to confirm grain level.
 
-Idempotency: re-running matches by thread-id. Existing Active threads stay unless closure detected. Resolved entries never re-open.
+Idempotency: re-running matches by thread-id. An existing Active thread is never moved or closed: a closure signal for one becomes a CLARIFICATION, and `/minder:mem:resolve-clarifications` closes it on the owner's word. Resolved entries never re-open.
 
 ### Step 4.5: Hub candidates from raw scan
 
@@ -755,10 +769,10 @@ yet on a fresh clone. Instead:
    - supporting transcripts (≤ 5 paths, sorted by date)
    - suggested action: `seed-hub-after-first-process` (default) or
      `dismiss` (false-positive cluster)
-2. After the friend's first `/minder:mem:process` batch produces knowledge
+2. After the user's first `/minder:mem:process` batch produces knowledge
    notes that hit the threshold, `/minder:mem:process` Step 3.5 will create
    the corresponding hub naturally. The CLARIFICATION serves as a
-   review log — friend can compare bootstrap's expectation vs reality
+   review log — the user can compare bootstrap's expectation vs reality
    and dismiss noise early.
 
 **Why not lower the hub-creation threshold for fresh onboarding.** A
@@ -948,9 +962,10 @@ Next steps (in order — do not skip):
 philosophy is now anchored in three independent paths so it survives
 any single point of failure:
 
-- `_system/docs/ENGINE_DOCTRINE.md`, imported by the repository's
-  `.claude/CLAUDE.md` (loaded in every Claude Code session started at the
-  repo root or under `zettelkasten/`, cloud routines included)
+- `_system/docs/ENGINE_DOCTRINE.md`, which the repository's entry file
+  (`AGENTS.md`) points every session at
+  before work that writes your base, runs a pipeline skill or decides for
+  you in an unattended run — cloud routines included
 - `_system/views/CURRENT_CONTEXT.md` frontmatter `engine_doctrine`,
   `processing_principles`, `constitution_core` keys (any skill
   loading just CURRENT_CONTEXT inherits the pointers)
@@ -971,17 +986,12 @@ them in order.
 Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` header.
 
 **Mandatory fields (applied к all bootstrap items):**
-- `**Type:**` — reason code. Canonical list:
-  - `thread-closure-suggested`
-  - `focus-ambiguous`
-  - `project-candidate-suggested` (raw scan / profile suggested project row)
-  - `hub-candidate-suggested` (topic cluster crossed support threshold; no file created)
-  - `profile-gap` (profile section still on placeholder default — expected fill)
-  - `profile-merge-conflict` (multiple profile files disagree on a section)
-  - `process-compatibility` (schema mismatch noticed during raw scan)
+- `**Type:**` — `thread-closure-suggested`, `focus-ambiguous`, `project-candidate-suggested`,
+  `hub-candidate-suggested`, `profile-gap`, `profile-merge-conflict` or `process-compatibility`; what
+  each means: `_system/docs/clarifications.md → Types`
 - `**Subject:**` — primary entity id
 - `**Source:**` — `bootstrap-{YYYY-MM-DD}` or specific file path
-- `**Suggested action:**` — canonical verb from the Resolution-action vocabulary (see `_system/docs/SYSTEM_CONFIG.md`) or descriptive (reminder items)
+- `**Suggested action:**` — canonical verb from the Resolution-action vocabulary (`_system/docs/clarifications.md → Resolution-action vocabulary`) or descriptive (reminder items)
 - `**Confidence tier:**` — surfaced (bootstrap always surfaces — never auto-applies)
 - `**Quote:**` — verbatim fragment when source = транскрипт
 - `**Context:**` — 2-4 sentence paragraph (self-contained для LLM review session)
@@ -1027,7 +1037,7 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
   knowledge notes per `/minder:mem:process` Step 3.5; bootstrap surfaces только candidates → CLARIFICATIONS
 - Не трогает `_records/` (они уже корректны)
 - Не создаёт людей и профили в `3_resources/people/` — человек рождается только из
-  кандидата (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`).
+  кандидата (`_system/docs/people.md → Invariants`).
   **Исключение — строка `## Owner` и профиль владельца** (Step 3). Вхождения пишет только
   по строкам таблицы «People who matter» (Step 3, п. 5)
 - Не запускает `/minder:mem:process`
@@ -1048,7 +1058,7 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 
 Повторный запуск:
 
-- **Threads** — match by `thread-id`. Existing Active stay unless closure detected. Resolved never re-open
+- **Threads** — match by `thread-id`. Existing Active are never moved. Resolved never re-open
 - **CLARIFICATIONS** — previous answers preserved. New questions под новой `## bootstrap YYYY-MM-DD` header; не перезаписывают предыдущие
 - **SOUL.md** — если `--skip-soul` или пользователь вручную редактировал → не перезаписывается. Иначе перезапись с сохранением Working Style + Context for Agents секций при наличии текста
 - **Owner row + profile** — row added once into PEOPLE.md `## Owner`; a row with a different id surfaces a CLARIFICATION instead of being rewritten. Profile assembled per section: owner-written bodies stay, missing or still-placeholder sections are re-assembled from SOUL / constitution / registry, so a constitution that filled up after the first run reaches the profile on the next one
@@ -1074,3 +1084,4 @@ Write to `_system/state/CLARIFICATIONS.md` under `## bootstrap YYYY-MM-DD` heade
 | `3_resources/people/{owner-id}.md` | create / fill gaps | Owner profile assembled from SOUL + active constitution + registry (Step 3) |
 | `1_projects/PROJECTS.md` | append rows | Candidate rows added in fresh-onboarding mode (`Status: candidate`) |
 | `_sources/inbox/describe-me/` | move consumed files to processed | After consumption, non-template files relocate to `_sources/processed/describe-me/`; folder + `PROFILE.template.md` stay in place (registered source row) |
+| `_system/state/PROCESSED.md` | append rows | One per describe-me file moved to `processed/` |

@@ -41,8 +41,8 @@ concepts:
 # Privacy trio — set independently of parent record (a personal
 # reflection extracted from a work meeting can carry `origin: personal`).
 # Default: inherit parent record's origin.
-# audience_tags: list from canonical 5 (family / friends / work /
-#   professional-network / world) or AUDIENCES.md Extensions; [] = owner-only
+# audience_tags: canonical tags or Extensions of `_system/registries/AUDIENCES.md`;
+#   [] = owner-only
 # is_sensitive: true on NDA / salary / health / financial / intimate content
 # See _system/registries/AUDIENCES.md + ENGINE_DOCTRINE §3.8.
 origin: {personal|work|external}
@@ -60,7 +60,7 @@ status: actionable|waiting|someday|reference|archived
 priority: high|normal|low
 # content_potential: high|medium  # OPTIONAL — set when note has public sharing value
 # content_type: expert|reflection|story|insight|observation  # OPTIONAL — set with content_potential
-# content_angle: "hook" or ["hook1", "hook2"]  # OPTIONAL — string or array of angle hooks
+# content_angle: ["hook"]  # OPTIONAL — always a list, also with one hook
 # mentions: N  # OPTIONAL — for idea notes, how many times this idea surfaced
 
 # Tags

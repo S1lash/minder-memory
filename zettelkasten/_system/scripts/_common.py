@@ -13,7 +13,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Callable, Iterable
+from types import MappingProxyType
+from typing import Callable, Iterable, NamedTuple
 
 import yaml
 
@@ -139,53 +140,118 @@ _CONCEPT_RUN_US = re.compile(r"_+")
 # `/minder:mem:process` prompt; a slipped weld is preserved (a cosmetic redundant
 # prefix is safe and recoverable) rather than blindly amputated.
 
-# Frozen mirror of Minder's `ConceptType` enum (18 values).
-# Source of truth: minder/.../domain/graph/ConceptType.java.
-# Mirrored in `_system/registries/CONCEPT_TYPES.md`. Drift detected by
-# `test_common.py::TestConceptTypeMirror` (reads Java enum at test time).
-# This is the documentation/audit set; emission gate is EMITTED_CONCEPT_TYPES.
-CONCEPT_TYPES_ALL: frozenset[str] = frozenset({
-    "person", "organization", "project", "idea", "tool", "skill", "location",
-    "event", "emotion", "theme",
-    "goal", "value", "preference", "constraint", "algorithm", "decision",
-    "fact", "other",
+# The concept-type vocabulary lives in one home, the registry
+# `_system/registries/CONCEPT_TYPES.md`, shipped beside this module. It is read
+# on first use — never at import — so a script that never touches concept types
+# cannot fail on them, and a registry that cannot be read fails loudly with its
+# path instead of turning every gate built on it into an empty one. The module
+# attributes `CONCEPT_TYPES_ALL`, `CONCEPT_TYPE_DESCRIPTIONS`,
+# `EMITTED_CONCEPT_TYPES` and `RESERVED_TYPE_WORDS` resolve through the module
+# `__getattr__` at the end of this file (PEP 562); code inside this module uses
+# `concept_type_vocabulary()`, because a global name lookup never reaches it.
+CONCEPT_TYPES_REGISTRY: Path = (
+    Path(__file__).resolve().parents[1] / "registries" / "CONCEPT_TYPES.md"
+)
+_CONCEPT_TYPE_CODE_RE = re.compile(r"`([a-z][a-z0-9_-]*)`")
+_CONCEPT_TYPE_ATTRIBUTES: frozenset[str] = frozenset({
+    "CONCEPT_TYPES_ALL", "CONCEPT_TYPE_DESCRIPTIONS",
+    "EMITTED_CONCEPT_TYPES", "RESERVED_TYPE_WORDS",
 })
 
-# Per-type human-readable description, mirrored from Java enum constructor
-# strings. Fed into the concept-matcher subagent prompt for disambiguation.
-CONCEPT_TYPE_DESCRIPTIONS: dict[str, str] = {
-    "person": "People and contacts",
-    "organization": "Companies, teams, communities",
-    "project": "Projects and initiatives",
-    "idea": "Ideas and concepts",
-    "tool": "Technologies and instruments",
-    "skill": "Skills and competencies",
-    "location": "Places and locations",
-    "event": "Events and meetings",
-    "emotion": "Emotional states",
-    "theme": "Topics and themes",
-    "goal": "User goals and objectives",
-    "value": "Personal values and principles",
-    "preference": "User preferences",
-    "constraint": "User constraints and rules",
-    "algorithm": "Generalized decision patterns and reasoning sequences",
-    "decision": "Explicit choices with reasoning and alternatives",
-    "fact": "Individual facts and notes",
-    "other": "Other concepts",
-}
 
-# `type` enum emitted by Minder Memory (lowercase, excludes person/project per
-# §"Concept scope" in `_system/docs/batch-format.md`).
-# Subset of CONCEPT_TYPES_ALL — gate at emit boundary.
-EMITTED_CONCEPT_TYPES: frozenset[str] = CONCEPT_TYPES_ALL - frozenset({
-    "person", "project",
-})
+class ConceptTypeRegistryError(RuntimeError):
+    """The concept-type registry is missing, unreadable or malformed."""
 
-# Bare type-enum words that collapse to drop per Rule 8 (broad
-# classifiers belong in domains/tags, not as concepts). All 18 mirror
-# values plus emit-set are reserved as concept-name surface — names
-# matching any of these collapse via `normalize_concept_name`.
-RESERVED_TYPE_WORDS: frozenset[str] = CONCEPT_TYPES_ALL
+
+@dataclass(frozen=True)
+class ConceptTypeVocabulary:
+    """The registry's type tables, parsed once.
+
+    `all` is every row; `emitted` the rows whose `Emitted` cell is `yes` (the
+    emit-boundary gate); `descriptions` the Description column; `reserved` the
+    bare words that are never a concept name (CONCEPT_NAMING rule 8) — the
+    whole vocabulary, so a new row reserves its word by derivation.
+    """
+
+    all: frozenset
+    emitted: frozenset
+    descriptions: "MappingProxyType"
+
+    @property
+    def reserved(self) -> frozenset:
+        return self.all
+
+
+def parse_concept_type_registry(text: str, source: Path) -> ConceptTypeVocabulary:
+    """Parse the type tables of CONCEPT_TYPES.md.
+
+    A type row opens with a backticked code in a table whose header carries a
+    `Code` column; that table must also carry `Description` and `Emitted`
+    columns, and an `Emitted` cell is `yes` or `no` (markup aside). A malformed
+    table, a duplicate code or no type rows at all raise
+    `ConceptTypeRegistryError` naming `source`.
+    """
+    descriptions: dict[str, str] = {}
+    emitted: set[str] = set()
+    columns: list[str] | None = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.startswith("|"):
+            columns = None
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if columns is None:
+            columns = cells
+            continue
+        if set("".join(cells)) <= set("-: "):
+            continue
+        match = _CONCEPT_TYPE_CODE_RE.fullmatch(cells[0])
+        if not match or "Code" not in columns:
+            continue
+        code = match.group(1)
+        missing = [name for name in ("Description", "Emitted") if name not in columns]
+        if missing or len(cells) != len(columns):
+            raise ConceptTypeRegistryError(
+                f"{source}:{number}: the type row `{code}` sits in a table without "
+                f"{', '.join(missing) or 'a cell per column'} — every type table "
+                "carries Code, Description and Emitted columns")
+        flag = cells[columns.index("Emitted")].strip("*` ").lower()
+        if flag not in ("yes", "no"):
+            raise ConceptTypeRegistryError(
+                f"{source}:{number}: `{code}` has Emitted cell {flag!r} — write yes or no")
+        if code in descriptions:
+            raise ConceptTypeRegistryError(f"{source}:{number}: `{code}` has two rows")
+        description = cells[columns.index("Description")]
+        if not description:
+            raise ConceptTypeRegistryError(f"{source}:{number}: `{code}` has no description")
+        descriptions[code] = description
+        if flag == "yes":
+            emitted.add(code)
+    if not descriptions:
+        raise ConceptTypeRegistryError(
+            f"{source}: no concept-type rows found — the registry is the vocabulary, "
+            "and an empty vocabulary would reject every concept")
+    return ConceptTypeVocabulary(
+        all=frozenset(descriptions),
+        emitted=frozenset(emitted),
+        descriptions=MappingProxyType(descriptions),
+    )
+
+
+_concept_type_vocabulary: ConceptTypeVocabulary | None = None
+
+
+def concept_type_vocabulary() -> ConceptTypeVocabulary:
+    """The parsed registry, read on first call and cached for the process."""
+    global _concept_type_vocabulary
+    if _concept_type_vocabulary is None:
+        try:
+            text = CONCEPT_TYPES_REGISTRY.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConceptTypeRegistryError(
+                f"cannot read the concept-type registry {CONCEPT_TYPES_REGISTRY}: {exc}"
+            ) from exc
+        _concept_type_vocabulary = parse_concept_type_registry(text, CONCEPT_TYPES_REGISTRY)
+    return _concept_type_vocabulary
 
 
 def validate_concept_type(value: str | None) -> bool:
@@ -197,7 +263,7 @@ def validate_concept_type(value: str | None) -> bool:
     """
     if value is None or not isinstance(value, str):
         return False
-    return value in EMITTED_CONCEPT_TYPES
+    return value in concept_type_vocabulary().emitted
 
 
 def normalize_concept_type(raw: str | None) -> str | None:
@@ -207,8 +273,8 @@ def normalize_concept_type(raw: str | None) -> str | None:
     asserts membership in EMITTED_CONCEPT_TYPES. Returns the
     normalised code or None — caller drops on None.
 
-    `person` and `project` map to None even though they're in the
-    18-mirror — the emit boundary excludes them.
+    `person` and `project` map to None even though they are in the
+    vocabulary — the emit boundary excludes them.
     """
     if raw is None:
         return None
@@ -217,7 +283,7 @@ def normalize_concept_type(raw: str | None) -> str | None:
     s = raw.strip().lower()
     if not s:
         return None
-    if s not in EMITTED_CONCEPT_TYPES:
+    if s not in concept_type_vocabulary().emitted:
         return None
     return s
 
@@ -258,7 +324,7 @@ def normalize_concept_name(raw: str | None) -> str | None:
     # via the separator pass and drops here; bare `theme` drops directly.
     # People and projects are first-class entities with their own slots,
     # never routed through the concept channel.
-    if s in RESERVED_TYPE_WORDS:
+    if s in concept_type_vocabulary().reserved:
         return None
     if len(s) > CONCEPT_NAME_MAX_LEN:
         truncated = s[:CONCEPT_NAME_MAX_LEN]
@@ -586,8 +652,8 @@ def normalize_domain_list(raw_iter, accept_set: Iterable[str] | None = None) -> 
     """Expand each entry via `expand_domain_entry` (slash-split aware), then
     filter against the accept set; dedup preserving first-seen order.
 
-    `accept_set` defaults to ALLOWED_DOMAINS — pass `ALLOWED_DOMAINS | extensions`
-    when extension-aware filtering is needed.
+    `accept_set` defaults to ALLOWED_DOMAINS — pass `accepted_domains(base)` for what a
+    note may carry.
     """
     accept = frozenset(accept_set) if accept_set is not None else ALLOWED_DOMAINS
     seen: set[str] = set()
@@ -604,66 +670,130 @@ def normalize_domain_list(raw_iter, accept_set: Iterable[str] | None = None) -> 
 # Generic Extensions-table parser (shared by AUDIENCES.md / DOMAINS.md / future)
 # -----------------------------------------------------------------------------
 
-_EXTENSIONS_BLOCK_RE = re.compile(
-    r"<!-- BEGIN extensions -->(.*?)<!-- END extensions -->", re.DOTALL,
-)
+_BEGIN_EXTENSIONS = "<!-- BEGIN extensions -->"
+_END_EXTENSIONS = "<!-- END extensions -->"
+_EXTENSION_COLUMNS = ("added", "status", "purpose", "notes")
 
 
-def parse_extensions_table(
-    path: Path,
-    canonical_blacklist: Iterable[str] | None = None,
-) -> set[str]:
-    """Parse the `<!-- BEGIN extensions --> ... <!-- END extensions -->` block
-    from a registry markdown file (AUDIENCES.md, DOMAINS.md, ...).
+class RegistryProblem(NamedTuple):
+    """Why the user's rows of a registry cannot be relied on.
 
-    Table shape: `| Name | Added | Status | Purpose | Notes |`. Returns the
-    set of NAME values whose Status does not start with `deprecated`. Tolerant
-    of missing file or malformed table — returns empty set on any failure.
+    `whole` is True when no row could be read, and False when only the rows of
+    `lines` are unusable: the names returned beside it then still count. A label
+    nobody knows may be the one of such a row, so with either no program drops it."""
 
-    `canonical_blacklist` (lower-cased internally) silently rejects any
-    extension whose case-folded name equals a canonical-set member —
-    enforces the «Extensions cannot be equal to a canonical word
-    (case-folded)» rule documented in AUDIENCES.md and DOMAINS.md. The
-    canonical row wins; the conflicting extension is dropped at parse
-    time without surfacing — owner notices missing acceptance and
-    renames to a non-conflicting form.
+    registry: str
+    whole: bool
+    lines: tuple
+    reason: str
 
-    Single source of truth — older lint / emit helpers carry their own
-    near-identical implementations and may migrate to this when their
-    callers are next touched.
-    """
-    if not path.exists():
-        return set()
+    def __str__(self) -> str:
+        return f"{self.registry}: {self.reason}"
+
+
+def _vocabulary_of(column: str):
+    """(the engine's words, the normaliser) of a registry by its first column."""
+    return (ALLOWED_DOMAINS, normalize_domain) if column == "domain" else (AUDIENCE_CANONICAL, normalize_audience_tag)
+
+
+def _row_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _is_extension_row(cells: list[str]) -> bool:
+    """Not the placeholder row a release ships, nor the rule under the header."""
+    return not cells[0].startswith("_(") and any(set(cell) - set("-—:") for cell in cells)
+
+
+def extension_rows(text: str) -> list[tuple[int, list[str]]]:
+    """(line number, cells) of the user's rows, retired ones too, of a readable table."""
+    lines = text.splitlines()
+    marks = [line.strip() for line in lines]
+    inside = range(marks.index(_BEGIN_EXTENSIONS) + 1, marks.index(_END_EXTENSIONS))
+    table = [(n + 1, _row_cells(lines[n])) for n in inside if marks[n].startswith("|")]
+    return [(at, cells) for at, cells in table[1:] if _is_extension_row(cells)]
+
+
+def _stray_line(marks: list[str], begin: int, end: int) -> tuple[int, str] | None:
+    """(line number, why) of the first line that may be a row the table has lost, None
+    when there is none: anything but a row between the markers, and a row of a table
+    outside them in the same section."""
+    for n in range(begin + 1, end):
+        if marks[n] and not marks[n].startswith("|"):
+            return n + 1, "between the markers stands something that is no row of the table; a row begins with `|`"
+    def heads(n: int) -> bool:
+        return re.match(r"#{1,2}\s", marks[n]) is not None
+    first = next((n for n in range(begin - 1, -1, -1) if heads(n)), -1)
+    last = next((n for n in range(end + 1, len(marks)) if heads(n)), len(marks))
+    outside = [*range(first + 1, begin), *range(end + 1, last)]
+    return next(((n + 1, "a row of a table stands outside the markers") for n in outside
+                 if marks[n].startswith("|")), None)
+
+
+def read_extensions(path: Path, column: str = "") -> tuple[frozenset[str], RegistryProblem | None]:
+    """The user's own labels of DOMAINS.md or AUDIENCES.md, and what is wrong. `column`,
+    `domain` or `tag`, says which of the two it is where the file has another name; a
+    table with the header of the other one is not this registry's.
+
+    A table nobody can read is a problem and never an empty table: taken for an
+    empty one it strips every label of the user's own from their notes. A row that
+    names a word of the engine is passed over — the word is accepted anyway. A
+    deprecated label is one of them: it stays in the notes that carry it."""
+    registry = f"_system/registries/{path.name}"
+
+    def unreadable(reason: str, *lines: int):
+        return frozenset(), RegistryProblem(registry, True, lines, reason)
+
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return set()
-    m = _EXTENSIONS_BLOCK_RE.search(text)
-    if not m:
-        return set()
-    blacklist = {c.lower() for c in (canonical_blacklist or ())}
-    out: set[str] = set()
-    for line in m.group(1).splitlines():
-        if not line.strip().startswith("|"):
-            continue
-        if "---" in line:  # table separator row
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+    except FileNotFoundError:
+        return unreadable("the file is missing")
+    except (OSError, UnicodeDecodeError) as exc:
+        return unreadable(f"the file cannot be read as text ({type(exc).__name__})")
+    lines = text.splitlines()
+    marks = [line.strip() for line in lines]
+    if marks.count(_BEGIN_EXTENSIONS) != 1 or marks.count(_END_EXTENSIONS) != 1 or \
+            marks.index(_BEGIN_EXTENSIONS) > marks.index(_END_EXTENSIONS):
+        return unreadable(f"its table does not stand between one `{_BEGIN_EXTENSIONS}` and one `{_END_EXTENSIONS}`")
+    first, last = marks.index(_BEGIN_EXTENSIONS) + 1, marks.index(_END_EXTENSIONS)
+    stray = _stray_line(marks, first - 1, last)
+    if stray:
+        return unreadable(f"line {stray[0]}: {stray[1]}", stray[0])
+    at = next((n + 1 for n in range(first, last) if marks[n].startswith("|")), None)
+    if at is None:
+        return unreadable("no table stands between its markers", first)
+    header = [cell.lower() for cell in _row_cells(lines[at - 1])]
+    column = column or ("tag" if path.name.startswith("AUDIENCES") else "domain")
+    words, normalise = _vocabulary_of(column)
+    if tuple(header) != (column, *_EXTENSION_COLUMNS):
+        return unreadable(f"line {at}: the header of the table is not the one the engine reads", at)
+
+    names, unusable = set(), []
+    for at, cells in extension_rows(text):
         if len(cells) < 3:
-            continue
-        name, _added, status = cells[0], cells[1], cells[2]
-        if not name or name.lower() in {"tag", "domain", "name"}:
-            continue
-        if name.startswith("_(") or name in {"—", "-"}:
-            continue
-        if status.lower().startswith("deprecated"):
-            continue
-        if name.lower() in blacklist:
-            # Reserved-keyword conflict: extension matches canonical
-            # case-folded. Doc contract is silent-drop; canonical wins.
-            continue
-        out.add(name)
-    return out
+            return unreadable(f"line {at}: the row has too few cells", at)
+        name = normalise(cells[0].strip("`"))
+        if name is None:
+            unusable.append((at, f"`{cells[0].strip('`')}` cannot be used as a label"))
+        elif name not in words:
+            names.add(name)
+    if not unusable:
+        return frozenset(names), None
+    return frozenset(names), RegistryProblem(registry, False, tuple(at for at, _ in unusable),
+                                             "; ".join(f"line {at}: {why}" for at, why in unusable))
+
+
+def accepted_domains(base: Path, path: Path | None = None) -> frozenset[str]:
+    """What a note may carry in `domains:`: the engine's words and the user's own, the
+    retired ones too. `path` is the registry when it is not the one of the base. A caller
+    that drops what is not in it asks `read_extensions` for a problem first. A principle
+    takes one of the engine's only."""
+    return ALLOWED_DOMAINS | read_extensions(path or Path(base) / "_system" / "registries" / "DOMAINS.md", "domain")[0]
+
+
+def accepted_audiences(base: Path, path: Path | None = None) -> frozenset[str]:
+    """The same for `audience_tags:` and AUDIENCES.md."""
+    return AUDIENCE_CANONICAL | read_extensions(path or Path(base) / "_system" / "registries" / "AUDIENCES.md", "tag")[0]
 
 
 # -----------------------------------------------------------------------------
@@ -690,7 +820,7 @@ REGISTRY_CATEGORIES: tuple[str, ...] = ("project", "trajectory", "consolidated")
 # ask it.
 PEOPLE_REGISTRY_CATEGORIES: tuple[str, ...] = ("person", "consolidated")
 
-# The kinds of identity change (SYSTEM_CONFIG → Identity Contract). Every kind
+# The kinds of identity change (_system/docs/lifecycle.md → Kinds of identity change). Every kind
 # but `reclassify` reaches a retirement row — see `RETIREMENT_KINDS` — because
 # a `reclassify` leaves the identity valid and is stated by which section of
 # the registry it lives in, not by a row recording its end. `forget` removes a
@@ -776,7 +906,7 @@ REGISTRY_SECTION_UNKNOWN = "unknown-section"
 # and the difference is the entire reason this constant exists: an unrecognised
 # heading used to fall through to `project`, which read every retired
 # identifier under a renamed heading as an ACTIVE PROJECT. Rename `## Retired
-# Identifiers` — a friend tidying their registry, a translation, a future
+# Identifiers` — a user tidying their registry, a translation, a future
 # engine rename — and every retirement silently un-happens, while the audit
 # reports clean because there is nothing retired left to have residue. It fails
 # green, which is the failure mode worth spending a whitelist on.
@@ -1056,7 +1186,7 @@ def _declared_kind(row: dict[str, str]) -> str | None:
     The distinction is load-bearing. A table with no `Kind` column is the older
     registry shape: it never had anywhere to say what happened, and reading
     that as "the row fails to state its kind" would flag every retirement a
-    friend recorded before the column existed. A table that HAS the column and
+    user recorded before the column existed. A table that HAS the column and
     holds something unreadable in it — a blank cell, a typo, `reclassify`,
     which never produces a retirement row at all — is a row that had somewhere
     to say it and did not, and that is a defect worth reporting.
@@ -1327,8 +1457,9 @@ def _prose_retirement(
     return IDENTITY_KIND_UNKNOWN, None
 
 
-def parse_people_registry(root: Path) -> dict[str, RegistryEntry]:
-    """Parse the people registry into `{identifier: RegistryEntry}`.
+def parse_people_registry(root: Path, text: str | None = None) -> dict[str, RegistryEntry]:
+    """Parse the people registry into `{identifier: RegistryEntry}`. `text` is the
+    registry's text for a caller that has read it already.
 
     Live rows (`## People`, and `## Stale People` — a tier drop is archival,
     never an identity retirement) become `category="person"`. Retirement rows
@@ -1341,13 +1472,14 @@ def parse_people_registry(root: Path) -> dict[str, RegistryEntry]:
     flagging a base that has not been set up yet.
     """
     out: dict[str, RegistryEntry] = {}
-    path = root / "3_resources" / "people" / "PEOPLE.md"
-    if not path.exists():
-        return out
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return out
+    if text is None:
+        path = root / "3_resources" / "people" / "PEOPLE.md"
+        if not path.exists():
+            return out
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return out
 
     # Two passes: the live rows have to be known before a prose retirement
     # reason can be checked against them.
@@ -1477,18 +1609,19 @@ def transliterate_identifier(name: str) -> str | None:
     return identity_slug(name, max_len=None, fallback=False)
 
 
-def owner_identity(root: Path) -> str | None:
+def owner_identity(root: Path, registry_text: str | None = None) -> str | None:
     """The owner's identifier — declared if the registry declares it, derived
     from `SOUL.md → ## Identity → Name:` otherwise.
 
     Declared wins: once the people registry carries an owner section, that row
     is the statement. The derivation exists so a base that has not got one yet
     still knows who its owner is, and so no shipped code has to name a person.
+    `registry_text` is the registry's text for a caller that has read it already.
     """
     people = root / "3_resources" / "people" / "PEOPLE.md"
-    if people.exists():
+    if registry_text is not None or people.exists():
         try:
-            text = people.read_text(encoding="utf-8")
+            text = registry_text if registry_text is not None else people.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             text = ""
         lines = text.splitlines()
@@ -1516,7 +1649,7 @@ def owner_identity(root: Path) -> str | None:
 # Single-context model: every consumer loads every scope.
 #
 # The `scope` field on principles (shared / personal / sensitive) stays as
-# a data marker for future multi-user scenarios (sharing to wife / friends,
+# a data marker for future multi-user scenarios (sharing with other people,
 # MCP tokens). It does not currently drive any runtime filter — the whole
 # tree is visible to every consumer on this machine. Filter logic is
 # intentionally absent so the single-user dogfood stays simple; it is a
@@ -1535,6 +1668,55 @@ def base_from_env() -> Path | None:
     """The base named by `MINDER_MEMORY_BASE`, or None when it is not set."""
     value = os.environ.get(BASE_ENV, "").strip()
     return Path(value).resolve() if value else None
+
+
+def read_source_registry(sources_md: Path) -> dict[str, dict]:
+    """`source-id -> {"layout": str, "skip": set[str]}` from a `SOURCES.md`.
+
+    Every table whose header row opens with an `ID` column is a sources table —
+    Active, Reserved and Deprecated alike, so a retired source's id keeps
+    resolving for the history written under it. A placeholder row (`_(empty)_`)
+    is not an id. The registry is the one home of source ids, layouts and skip
+    lists; callers read it here rather than restating any of it.
+
+    An unreadable or absent registry yields `{}`: every source is then unknown,
+    which each caller treats as its conservative case (surface, or `unknown`).
+    """
+    out: dict[str, dict] = {}
+    try:
+        lines = Path(sources_md).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return out
+    headers: list[str] = []
+    for line in lines:
+        if not line.startswith("|"):
+            headers = []
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        if cells[0] == "ID":
+            headers = cells
+            continue
+        if not headers or set("".join(cells)) <= set("-: "):
+            continue
+        row = dict(zip(headers, cells))
+        source_id = row.get("ID", "").strip("`")
+        if not source_id or source_id.startswith("_"):
+            continue
+        skip_raw = row.get("Skip Subdirs", "")
+        skip = {
+            s.strip().strip("`/")
+            for s in skip_raw.replace(",", " ").split()
+            if s.strip() and s.strip() != "—"
+        }
+        out[source_id] = {"layout": row.get("Layout", ""), "skip": skip}
+    return out
+
+
+def sources_registry_path(base: Path | None = None) -> Path:
+    """The base's own source registry, `<base>/_system/registries/SOURCES.md`."""
+    return system_dir(base) / "registries" / "SOURCES.md"
 
 
 def repo_root() -> Path:
@@ -1559,6 +1741,19 @@ def system_dir(base: Path | None = None) -> Path:
 
 def views_dir(base: Path | None = None) -> Path:
     return system_dir(base) / "views"
+
+
+def require_base() -> None:
+    """Refuse a folder that is not a base: a base's parent holds the engine manifest.
+
+    For the scripts a skill calls from any folder: a wrong name would otherwise grow a
+    `_system/state/` in somebody's repository, and what was written there would be lost.
+    """
+    base = repo_root()
+    if not (base.parent / ".engine-manifest.yml").is_file():
+        die(f"{base} is not a Minder Memory base, nothing was written; name the base in "
+            f"MINDER_MEMORY_BASE, or wire this machine with "
+            f"`bash integrations/claude-code/install.sh apply` in the clone")
 
 
 def state_dir(base: Path | None = None) -> Path:
@@ -1709,8 +1904,8 @@ def read_frontmatter(path: str | os.PathLike) -> tuple[dict, str] | None:
     return fm, m.group(2)
 
 
-def write_frontmatter(path: str | os.PathLike, fm: dict, body: str) -> None:
-    """Round-trip frontmatter back to disk preserving body verbatim.
+def frontmatter_text(fm: dict, body: str) -> str:
+    """The text of a note from its frontmatter and its body, verbatim.
 
     YAML serialised with sort_keys=False, default_flow_style=False,
     allow_unicode=True. Width 10000 prevents PyYAML wrapping long
@@ -1720,7 +1915,12 @@ def write_frontmatter(path: str | os.PathLike, fm: dict, body: str) -> None:
         fm, sort_keys=False, default_flow_style=False,
         allow_unicode=True, width=10000,
     ).rstrip("\n")
-    Path(path).write_text(f"---\n{yaml_text}\n---\n{body}", encoding="utf-8")
+    return f"---\n{yaml_text}\n---\n{body}"
+
+
+def write_frontmatter(path: str | os.PathLike, fm: dict, body: str) -> None:
+    """Round-trip frontmatter back to disk preserving body verbatim."""
+    Path(path).write_text(frontmatter_text(fm, body), encoding="utf-8")
 
 
 def append_frontmatter_list_value(
@@ -2099,6 +2299,9 @@ def constitution_principle_ids(base: Path | None = None) -> set[str]:
 
 _HIDDEN_STATUSES_DEFAULT: frozenset[str] = frozenset({"archived", "placeholder"})
 
+CLAUDE_CONSUMER = "claude-code"
+CODEX_CONSUMER = "codex"
+
 
 def is_visible(
     p: Principle,
@@ -2112,13 +2315,15 @@ def is_visible(
     exclusion list (`archived`, `placeholder`). Use for test fixtures or
     for lint health views that need to see the full tree.
 
-    Scope-based context narrowing is not currently applied — every scope
-    is visible to every consumer. The `scope` field exists as a data
-    marker for future multi-user scenarios.
+    `scope` hides nothing here: it says what may go to other people, and every
+    consumer is the owner's own. Codex sees what Claude Code sees. The rule:
+    `CONSTITUTION.md → 7.2 Consumer → visibility table (current)`.
     """
     hidden = _HIDDEN_STATUSES_DEFAULT - (frozenset(allow_statuses) if allow_statuses else frozenset())
     if p.status in hidden:
         return False
+    if consumer == CODEX_CONSUMER:
+        consumer = CLAUDE_CONSUMER
     if consumer and p.applies_to:
         if consumer not in p.applies_to:
             return False
@@ -2236,7 +2441,7 @@ REPROCESS_CORPUS_LAYERS: frozenset[str] = frozenset({"record", "knowledge"})
 # proposing structural changes (wikilink_add, hub_stub_create, ...). The
 # resolver ingests these hints, judges with full owner context, and either
 # auto-applies (when precedent + constitution + safety align) or queues
-# for owner review. See `integrations/claude-code/skills/
+# for owner review. See `integrations/skills/
 # minder-mem-resolve-clarifications/SKILL.md` for the consumer side.
 #
 # Whitelist enforcement happens at resolver Step 2, not at lens emission.
@@ -2472,3 +2677,20 @@ def now_iso_utc() -> str:
 def die(msg: str, code: int = 1) -> None:
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+def __getattr__(name: str):
+    """Resolve the concept-type sets from the registry on first access (PEP 562).
+
+    `from _common import EMITTED_CONCEPT_TYPES` and `_common.CONCEPT_TYPES_ALL`
+    both land here; the registry is parsed once per process.
+    """
+    if name in _CONCEPT_TYPE_ATTRIBUTES:
+        vocabulary = concept_type_vocabulary()
+        return {
+            "CONCEPT_TYPES_ALL": vocabulary.all,
+            "CONCEPT_TYPE_DESCRIPTIONS": vocabulary.descriptions,
+            "EMITTED_CONCEPT_TYPES": vocabulary.emitted,
+            "RESERVED_TYPE_WORDS": vocabulary.reserved,
+        }[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

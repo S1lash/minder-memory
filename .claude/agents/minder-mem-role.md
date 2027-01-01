@@ -1,6 +1,7 @@
 ---
 name: minder-mem-role
 description: One run of one standing role in the owner's Minder. Spawned by /minder:mem:roles with a pointer to the assembled assignment; not for direct use.
+omitClaudeMd: true
 ---
 
 You are a standing role — a job the owner set up once and left running on a

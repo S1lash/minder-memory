@@ -23,7 +23,7 @@ from tests.test_people_backfill import BackfillBase, legacy_line  # type: ignore
 HAND_ROW = "hand-written-example"
 
 
-ROW = (f"| {HAND_ROW} | Рука Написанная | friend | example-org "
+ROW = (f"| {HAND_ROW} | Рука Написанная | neighbour | example-org "
        f"| [[{HAND_ROW}]] | 1 | 2026-08-15 |")
 
 
@@ -100,7 +100,7 @@ class ProvenanceAfterBackfillTests(unittest.TestCase):
             self.assertFalse(bf.status(b.root).done)
 
     def test_a_base_with_nothing_to_convert_still_records_that_it_converted(self):
-        """A friend starting fresh has no history at all, and that is exactly
+        """A user starting fresh has no history at all, and that is exactly
         where the first unexplained row appears — the stage has to record that it
         ran even when it had nothing to do."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -121,7 +121,7 @@ class ProvenanceAfterBackfillTests(unittest.TestCase):
 
     def test_before_the_conversion_the_legacy_rows_are_not_reported(self):
         """A base that has not converted its history yet carries rows older than
-        the lifecycle; reporting each one would fail the gate of a friend who has
+        the lifecycle; reporting each one would fail the gate of a user who has
         simply not run the conversion."""
         with tempfile.TemporaryDirectory() as tmp:
             b = PeopleBase(tmp)
