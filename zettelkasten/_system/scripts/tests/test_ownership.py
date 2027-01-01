@@ -46,7 +46,7 @@ class EnvNameTests(unittest.TestCase):
     def test_a_name_the_owner_declared_is_theirs_even_when_it_collides(self):
         """The engine's list is not the last word — a declaration outranks it.
 
-        A friend may have called their token `ZTN_PATH` years ago. Renaming it
+        A user may have called their token `ZTN_PATH` years ago. Renaming it
         because the engine once used that name breaks their role and names a
         variable they never wrote.
         """
@@ -92,7 +92,7 @@ class OwnNameSpanTests(unittest.TestCase):
 
     def test_a_skill_name_with_the_owners_tail_is_theirs_in_any_alphabet(self):
         """The old rule claimed only non-ASCII tails, so it protected a Cyrillic
-        friend and renamed a Latin one — wrong for most of the people it exists
+        user and renamed a Latin one — wrong for most of the people it exists
         for, and wrong on a property that has nothing to do with ownership."""
         for token in (f"ztn-process-{IV}", "ztn-process-ivanov", "ztn-lint-mine"):
             self.assertEqual(_spans(token), [token], token)
@@ -136,11 +136,11 @@ class OwnNameSpanTests(unittest.TestCase):
                     continue
                 for hit in pattern.finditer(text):
                     tail = hit.group(1).rstrip("-")
-                    if not tail or tail in ownership.ENGINE_SKILL_NAMES:
+                    if not tail or tail in ownership.ENGINE_LEGACY_SKILL_NAMES:
                         continue
                     parts = tail.split("-")
                     for n in range(len(parts) - 1, 0, -1):
-                        if "-".join(parts[:n]) in ownership.ENGINE_SKILL_NAMES:
+                        if "-".join(parts[:n]) in ownership.ENGINE_LEGACY_SKILL_NAMES:
                             derived.add("ztn-" + tail)
                             break
 
@@ -195,8 +195,8 @@ class HarnessEntryTests(unittest.TestCase):
         self.assertFalse(ownership.is_engine_retired_harness_entry("minder-memory-notes.md", "rules"))
         self.assertFalse(ownership.is_engine_retired_harness_entry("Constitution-Core.md", "rules"))
 
-    def test_the_shell_reads_the_same_decision(self):
-        """`install.sh` cannot import the module; it asks this CLI, which must not restate it."""
+    def test_only_the_engines_own_retired_rule_link_is_removable(self):
+        """A link the owner named, and a file of theirs under a retired name, both stay."""
         with tempfile.TemporaryDirectory() as tmp:
             repo, home = Path(tmp) / "repo", Path(tmp) / "home"
             rules = home / "rules"
@@ -207,14 +207,8 @@ class HarnessEntryTests(unittest.TestCase):
             (rules / "minder-memory-engine-doctrine.md").symlink_to(target)
             (rules / "my-link.md").symlink_to(target)
             (rules / "constitution-core.md").write_text("mine\n", encoding="utf-8")
-            res = subprocess.run(["python3", str(_REPO_ROOT / "scripts/lib/harness_entries.py"),
-                                  "--removable-rule-links", "--home", str(home), "--repo", str(repo)],
-                                 capture_output=True, encoding="utf-8")
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertNotIn("\r", res.stdout)
-            self.assertEqual(res.stdout.splitlines(), [str(rules / "minder-memory-engine-doctrine.md")])
             self.assertEqual([str(p) for p in ownership.removable_retired_rule_links(home, repo)],
-                             res.stdout.splitlines())
+                             [str(rules / "minder-memory-engine-doctrine.md")])
 
 
 class PathTests(unittest.TestCase):
@@ -235,11 +229,133 @@ class PathTests(unittest.TestCase):
             "$CLAUDE_HOME/.minder-memory-backup-20260101", _REPO_ROOT))
 
 
+class OwnerSpacePrecedenceTests(unittest.TestCase):
+    """`in_owner_space` under the manifest's one precedence rule (PR1-D3).
+
+    Candidates are every `engine:` / `template:` / `exclude:` entry plus the
+    owner-data prefixes and files (class owner); the most specific wins (exact
+    file entry, then path-segment count, then literal-segment count; `*` is one
+    segment); owner vs engine/template at equal specificity raises
+    `ManifestTieError`; `exclude` and owner → the owner's; nothing matches →
+    inside the base and with a readable
+    manifest → the owner's. An explicitly declared engine or template file is
+    not a name «that could be either», so the owner-wins bias does not apply.
+    """
+
+    def _root(self, manifest: str) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / ".engine-manifest.yml").write_text(manifest, encoding="utf-8")
+        return root
+
+    def test_an_engine_file_declared_under_an_owner_prefix_is_the_engines(self):
+        root = self._root(
+            "engine:\n  - scripts/\n  - zettelkasten/_system/state/batches/README.md\n"
+            "exclude:\n  - zettelkasten/_system/state/\n")
+        self.assertFalse(ownership.in_owner_space(
+            "zettelkasten/_system/state/batches/README.md", root))
+        self.assertTrue(ownership.in_owner_space(
+            "zettelkasten/_system/state/batches/20261012-process.json", root),
+            "SIBLING: the declaration names one file, its neighbours stay the owner's")
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_system/state/log.md", root))
+
+    def test_a_template_source_in_the_base_is_the_engines(self):
+        root = self._root(
+            "engine:\n  - scripts/\n"
+            "template:\n  - zettelkasten/_system/SOUL.template.md\n  - README.template.md\n")
+        self.assertFalse(ownership.in_owner_space("zettelkasten/_system/SOUL.template.md", root))
+        self.assertFalse(ownership.in_owner_space("README.template.md", root))
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_system/SOUL.md", root),
+                        "SIBLING: the seeded live file is the owner's")
+
+    def test_an_engine_dir_deeper_than_an_owner_prefix_is_the_engines(self):
+        root = self._root("engine:\n  - zettelkasten/_system/roles/_shared/\n")
+        self.assertFalse(ownership.in_owner_space(
+            "zettelkasten/_system/roles/_shared/frame.md", root))
+        self.assertTrue(ownership.in_owner_space(
+            "zettelkasten/_system/roles/digest/role.md", root))
+
+    def test_a_star_is_one_segment_not_a_prefix(self):
+        root = self._root(
+            "engine:\n  - zettelkasten/x/\n"
+            "exclude:\n  - zettelkasten/x/*/\n")
+        self.assertTrue(ownership.in_owner_space("zettelkasten/x/sub/f.md", root))
+        self.assertFalse(ownership.in_owner_space("zettelkasten/x/f.md", root),
+                         "a file beside the starred directories is under the engine dir only")
+
+    def test_the_engine_files_beside_owner_role_dirs_are_the_engines(self):
+        root = self._root(
+            "engine:\n  - zettelkasten/_system/roles/_run-frame.md\n"
+            "exclude:\n  - zettelkasten/_system/roles/*/\n")
+        self.assertFalse(ownership.in_owner_space("zettelkasten/_system/roles/_run-frame.md",
+                                                  root))
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_system/roles/digest/role.md",
+                                                 root))
+
+    def test_a_deeper_exclude_inside_an_engine_dir_is_the_owners(self):
+        """SIBLING: precedence cuts both ways."""
+        root = self._root(
+            "engine:\n  - zettelkasten/_system/scripts/\n"
+            "exclude:\n  - zettelkasten/_system/scripts/private/\n")
+        self.assertTrue(ownership.in_owner_space(
+            "zettelkasten/_system/scripts/private/mine.py", root))
+        self.assertFalse(ownership.in_owner_space("zettelkasten/_system/scripts/x.py", root))
+
+    def test_an_owner_file_beats_an_engine_dir_around_it(self):
+        """SIBLING: `OWNER_DATA_FILES` is a file entry and outranks any directory."""
+        root = self._root("engine:\n  - zettelkasten/_system/\n")
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_system/SOUL.md", root))
+        self.assertFalse(ownership.in_owner_space("zettelkasten/_system/FOLDERS.md", root))
+
+    def test_an_unlisted_path_is_the_owners_only_inside_the_base(self):
+        root = self._root("engine:\n  - scripts/\n")
+        self.assertTrue(ownership.in_owner_space(
+            "zettelkasten/заметки/x.md", root))
+        self.assertFalse(ownership.in_owner_space("presentation/index.html", root))
+
+    def test_an_unreadable_manifest_does_not_turn_the_base_into_owner_space(self):
+        """SIBLING: «unknown» must not become «the owner's»."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.assertFalse(ownership.in_owner_space("zettelkasten/x/y.md", root))
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_records/r.md", root))
+
+    def test_an_owner_prefix_and_an_engine_entry_at_equal_specificity_tie(self):
+        """Two answers of equal weight to «whose is this» are a defect, not a coin toss."""
+        from lib import manifest  # noqa: PLC0415
+        tie_error = manifest.ManifestTieError
+        root = self._root("engine:\n  - zettelkasten/_system/state/\n")
+        with self.assertRaises(tie_error) as caught:
+            ownership.in_owner_space("zettelkasten/_system/state/log.md", root)
+        self.assertIn("zettelkasten/_system/state/log.md", str(caught.exception))
+
+    def test_an_owner_prefix_and_an_equal_exclude_entry_agree(self):
+        """SIBLING: the live manifest restates owner prefixes in `exclude:`; same class."""
+        root = self._root("engine:\n  - scripts/\n"
+                          "exclude:\n  - zettelkasten/_system/state/\n"
+                          "  - zettelkasten/_system/SOUL.md\n")
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_system/state/log.md", root))
+        self.assertTrue(ownership.in_owner_space("zettelkasten/_system/SOUL.md", root))
+
+    def test_the_live_manifest_pins_the_declared_flips(self):
+        for rel in ("zettelkasten/_system/views/INDEX.template.md",
+                    "zettelkasten/_system/roles/_run-frame.md",
+                    "zettelkasten/_system/state/batches/README.md",
+                    "zettelkasten/1_projects/README.md"):
+            self.assertFalse(ownership.in_owner_space(rel, _REPO_ROOT), rel)
+        for rel in ("zettelkasten/_system/views/INDEX.md",
+                    "zettelkasten/_system/state/log_process.md",
+                    "zettelkasten/1_projects/PROJECTS.md"):
+            self.assertTrue(ownership.in_owner_space(rel, _REPO_ROOT), rel)
+
+
 class OneHomeTests(unittest.TestCase):
     def test_no_consumer_restates_the_rule(self):
         """The property that replaced four releases' worth of parity tests."""
         roots = [str(_REPO_ROOT / "scripts"), str(_REPO_ROOT / "zettelkasten/_system/scripts")]
-        for symbol in ("ENGINE_ENV_NAMES", "ENGINE_SKILL_NAMES", "ENGINE_LEGACY_HARNESS",
+        for symbol in ("ENGINE_ENV_NAMES", "ENGINE_LEGACY_SKILL_NAMES", "ENGINE_LEGACY_HARNESS",
                        "OWNER_DATA_PREFIXES"):
             found = subprocess.run(["grep", "-rn", "--include=*.py", f"^{symbol}", *roots],
                                    capture_output=True, text=True, encoding="utf-8").stdout

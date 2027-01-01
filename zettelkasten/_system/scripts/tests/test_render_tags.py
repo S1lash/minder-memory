@@ -282,5 +282,51 @@ class RenderTagsTest(unittest.TestCase):
         self.assertEqual(before, self.tags_path.read_text(encoding="utf-8"))
 
 
+class ZoneCommentTest(unittest.TestCase):
+    """`## Notes` is the owner's, so nothing the renderer writes calls it the
+    scope spec; the scope is the renderer's own constants, stated in the zone's
+    `Source:` line (PRE-FLIGHT PR1-D10, PR1-F13)."""
+
+    _NOTES_AS_SPEC = r"Notes[^\n]{0,60}\bspec\b|\bspec\b[^\n]{0,40}Notes"
+
+    def test_zone_comment(self) -> None:
+        import re  # noqa: PLC0415
+        self.assertIsNone(re.search(self._NOTES_AS_SPEC, r.SOURCE_COMMENT), r.SOURCE_COMMENT)
+        for root in r.EXCLUDED_ROOTS:
+            self.assertIn(f"`{root}/`", r.SOURCE_COMMENT, root)
+
+    def test_docstring_does_not_call_notes_the_spec(self) -> None:
+        import re  # noqa: PLC0415
+        self.assertIsNone(re.search(self._NOTES_AS_SPEC, r.__doc__ or ""))
+
+    def test_template_carries_the_renderers_comment(self) -> None:
+        template = (Path(r.__file__).resolve().parents[1] / "registries"
+                    / "TAGS.template.md").read_text(encoding="utf-8")
+        self.assertIn(r.SOURCE_COMMENT, template)
+
+    def test_render_rewrites_a_stale_comment_in_the_live_file(self) -> None:
+        """The producer reconciles its own output on its next run."""
+        with tempfile.TemporaryDirectory() as td:
+            fx = make_fixture(Path(td))
+            registries = fx.base / "_system" / "registries"
+            registries.mkdir(parents=True, exist_ok=True)
+            tags = registries / "TAGS.md"
+            stale = ("<!-- Source: `tags:` frontmatter across the knowledge layer "
+                     "(everything except `_records/`). Scope spec: the Notes section below. -->")
+            tags.write_text(
+                "# Tag Registry\n\nOwner preamble.\n\n"
+                f"{r.ZONE_START}\n{stale}\nstale body\n{r.ZONE_END}\n\n---\n\n"
+                "## Notes\n\n- owner note\n",
+                encoding="utf-8")
+            try:
+                self.assertEqual(r.main(["--base", str(fx.base), "--tags", str(tags)]), 0)
+            finally:
+                clear_minder_memory_env()
+            text = tags.read_text(encoding="utf-8")
+            self.assertNotIn(stale, text)
+            self.assertIn(r.SOURCE_COMMENT, text)
+            self.assertIn("- owner note", text)
+
+
 if __name__ == "__main__":
     unittest.main()

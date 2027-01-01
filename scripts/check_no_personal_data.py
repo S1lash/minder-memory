@@ -7,7 +7,7 @@ Reads `.engine-manifest.yml` to learn which paths are engine + template
 specific instance). Greps each path for blacklist patterns and reports.
 
 The blacklist itself ships EMPTY in this script (see `DEFAULT_BLACKLIST`
-below) — this script is engine code and reaches every friend's clone.
+below) — this script is engine code and reaches every user's clone.
 Three layers feed the final pattern list, in order:
 
 1. `DEFAULT_BLACKLIST` — always empty (see above).
@@ -36,9 +36,8 @@ Three layers feed the final pattern list, in order:
 
 The constitution-derived slice of the dynamic layer (verbatim axiom/
 principle/rule title + statement patterns) is further scoped by
-`SANCTIONED_PRINCIPLE_HOMES`: a small set of paths that legitimately ship
-verbatim owner axioms as worked examples (the onboarding starter-pack, the
-constitution protocol spec's own example, and the pipeline test fixtures).
+`SANCTIONED_PRINCIPLE_HOMES`: the two paths that legitimately ship verbatim
+axioms (the onboarding starter-pack and the pipeline test fixtures).
 `build_dynamic_blacklist_tagged` returns the constitution patterns as a
 separate tagged list; `main()` skips that list — and only that list — when
 scanning a file under one of those paths. Every other pattern class (people,
@@ -46,15 +45,25 @@ projects, identity, static blacklist) still applies there, and the
 constitution patterns still apply to every other file. See
 `SANCTIONED_PRINCIPLE_HOMES` below for the exact path list and rationale.
 
+A constitution statement is a folded YAML scalar, so a file that quotes it
+naturally wraps it across lines. Constitution patterns are therefore matched
+over a whitespace-normalised copy of each file (`normalise_for_statements`:
+leading blockquote and list markers stripped, every line break and whitespace
+run collapsed to one space), and each hit is reported on the line where the
+match starts. The other pattern classes are names and ids, matched per line.
+
 This instance's real patterns live in `<repo-root>/personal-data-blacklist.txt`,
 a git-tracked-but-never-shipped file read at runtime (see
-`load_owner_blacklist`). Friends populate their own from
+`load_owner_blacklist`). Users populate their own from
 `personal-data-blacklist.example.txt` (which does ship); the dynamic layer
 above works for them too, with zero setup, once their own registries fill in.
 
-Exit code:
+Exit code (the result protocol every gate speaks):
   0 — no leaks found
-  1 — leaks found (CI fails)
+  1 — leaks found
+  2 — could not run, the reason on stderr: PyYAML missing, no manifest, a
+      manifest that does not parse, or a shipped file the filesystem refuses
+      to read (an unread file is an unchecked one, never a clean one)
 
 Usage:
   scripts/check_no_personal_data.py            # human report
@@ -89,31 +98,35 @@ from lib.portable import emit_lines  # noqa: E402
 # Registry rows are read through the pipeline's single registry reader, so the
 # linter sees every row the people core sees — a torn table included.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "zettelkasten" / "_system" / "scripts"))
-from _common import registry_tables, table_cells  # noqa: E402
+try:
+    from _common import registry_tables, table_cells  # noqa: E402
+except ImportError as exc:
+    print(f"check_no_personal_data: the registry reader is missing: {exc}", file=sys.stderr)
+    sys.exit(2)
 
 
-# Ships EMPTY — this file is engine code, distributed to every friend's
+# Ships EMPTY — this file is engine code, distributed to every user's
 # clone. Naming the owner's identity, employer, or coworkers here would be
 # exactly the leak this linter exists to prevent. This instance's real
 # patterns are read at runtime from `<repo-root>/personal-data-blacklist.txt`
 # (git-tracked in THIS private repo, never shipped — see `load_owner_blacklist`).
-# Friends: copy `personal-data-blacklist.example.txt` to
+# Users: copy `personal-data-blacklist.example.txt` to
 # `personal-data-blacklist.txt` and add your own identifiers.
 DEFAULT_BLACKLIST: list[str] = []
 
 BLACKLIST_FILENAME = "personal-data-blacklist.txt"
 
 
-# Paths that legitimately ship a verbatim owner axiom/principle/rule as a
-# worked example — the owner's rule is "abstract principles may ship", so a
+# Paths that legitimately ship a verbatim axiom/principle/rule — a
 # constitution-derived pattern (title/statement text mined from
-# `0_constitution/`) is never a leak in these three homes:
+# `0_constitution/`) is never a leak in these two homes:
 #   - the onboarding starter-pack, which literally IS a curated set of
-#     example axioms handed to friends;
-#   - the constitution protocol spec's own worked example (`CONSTITUTION.md`
-#     documents the axiom/principle/rule shape by showing one, verbatim);
+#     example axioms handed to users;
 #   - the pipeline test fixtures, which need a realistic verbatim statement
 #     to exercise `_constitution_candidates` / the dynamic-blacklist tests.
+# The constitution protocol spec (`CONSTITUTION.md`) is not a home: its worked
+# example is written, not quoted, so an owner principle quoted there is a leak
+# like anywhere else.
 # Only the constitution-derived slice of the dynamic blacklist is skipped
 # here (see `build_dynamic_blacklist_tagged`) — people, projects, identity,
 # and the static blacklist still apply to every path below, and the
@@ -122,7 +135,6 @@ BLACKLIST_FILENAME = "personal-data-blacklist.txt"
 # one file.
 SANCTIONED_PRINCIPLE_HOMES = (
     "zettelkasten/5_meta/starter-pack/",
-    "zettelkasten/0_constitution/CONSTITUTION.md",
     "zettelkasten/_system/scripts/tests/",
 )
 
@@ -382,8 +394,8 @@ def load_quote_exceptions(root: Path) -> dict[tuple[str, str], str]:
 
     Same shape and the same promise as `personal-data-blacklist.txt`: tracked
     in this private repo, absent from `.engine-manifest.yml`, so it reaches no
-    skeleton. It exists for one case the shared engine cannot solve — a
-    friend's own recording happening to contain, word for word, an example the
+    skeleton. It exists for one case the shared engine cannot solve — the
+    user's own recording happening to contain, word for word, an example the
     engine ships. They can neither edit engine text nor delete their own
     record, so without this the gate is permanently red on something that is
     nobody's defect.
@@ -433,15 +445,14 @@ def render_corpus_hit(
 
 
 # Homes exempt from the VERBATIM-CORPUS layer. Deliberately NARROWER than
-# `SANCTIONED_PRINCIPLE_HOMES`: those two ship the owner's principles as worked
-# examples by design, so a verbatim match there is the feature. The test tree is
+# `SANCTIONED_PRINCIPLE_HOMES`: the starter pack ships example axioms by design,
+# so a verbatim match there is the feature. The test tree is
 # not on this list, and that is the point — a test plants its own corpus in a
 # temp directory, so it never needs a real owner sentence, and exempting it once
 # let exactly such a sentence ship inside a fixture. Found in the built
 # skeleton, after the gate that exists to prevent it had passed.
 SANCTIONED_QUOTE_HOMES = (
     "zettelkasten/5_meta/starter-pack/",
-    "zettelkasten/0_constitution/CONSTITUTION.md",
 )
 
 
@@ -461,7 +472,15 @@ def load_manifest(root: Path) -> dict:
     if not (root / ".engine-manifest.yml").exists():
         print(f"error: manifest not found at {root / '.engine-manifest.yml'}", file=sys.stderr)
         sys.exit(2)
-    return _load_manifest(root)
+    try:
+        manifest = _load_manifest(root)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        print(f"error: .engine-manifest.yml cannot be read: {exc}", file=sys.stderr)
+        sys.exit(2)
+    if not isinstance(manifest, dict):
+        print("error: .engine-manifest.yml is not a mapping", file=sys.stderr)
+        sys.exit(2)
+    return manifest
 
 
 def load_owner_blacklist(root: Path) -> list[str]:
@@ -469,7 +488,7 @@ def load_owner_blacklist(root: Path) -> list[str]:
 
     That file is git-tracked in THIS private repo (so CI here has it) but is
     never listed in `.engine-manifest.yml`, so it never ships to the public
-    skeleton. Absent file (e.g. a friend's fresh clone that hasn't copied
+    skeleton. Absent file (e.g. a user's fresh clone that hasn't copied
     `personal-data-blacklist.example.txt` yet) is not an error — the linter
     just runs with an empty blacklist and passes.
     """
@@ -909,14 +928,91 @@ def expand_paths(root: Path, raw: list[str]) -> list[Path]:
 def scan_file(path: Path, patterns: list[re.Pattern[str]]) -> list[tuple[int, str, str]]:
     """Return list of (line_no, pattern, line_text) for each hit."""
     hits: list[tuple[int, str, str]] = []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError):
+    text = _read_text_or_exit(path)
+    if text is None:
         return hits
     for line_no, line in enumerate(text.splitlines(), start=1):
         for pat in patterns:
             if pat.search(line):
                 hits.append((line_no, pat.pattern, line.rstrip()))
+    return hits
+
+
+# A line's leading quotation and list markers: `> `, nested `> > `, `- `, `* `,
+# `+ `, `1. `, `1) `, in any combination. Stripped before a statement is
+# matched, because a quotation reflowed inside a blockquote or a list carries
+# one of them on every continuation line.
+_LEADING_MARKERS_RE = re.compile(r"^\s*(?:(?:>\s*)|(?:[-*+]\s+)|(?:\d{1,9}[.)]\s+))*")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+
+
+def normalise_for_statements(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Collapse `text` into one line on which a wrapped statement reads whole.
+
+    Each line loses its leading quotation and list markers and has every
+    whitespace run collapsed to one space; the non-empty pieces are joined by
+    one space — the same normalisation `_constitution_candidates` applies to
+    the statement itself. Returns the normalised string and, for each piece,
+    `(offset_in_normalised, line_no)` in ascending offset order, so a match
+    offset maps back to the line it starts on (`_line_at`).
+    """
+    pieces: list[str] = []
+    starts: list[tuple[int, int]] = []
+    offset = 0
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        body = _LEADING_MARKERS_RE.sub("", line, count=1)
+        piece = _WHITESPACE_RUN_RE.sub(" ", body).strip()
+        if not piece:
+            continue
+        if pieces:
+            offset += 1  # the joining space
+        starts.append((offset, line_no))
+        pieces.append(piece)
+        offset += len(piece)
+    return " ".join(pieces), starts
+
+
+def _line_at(starts: list[tuple[int, int]], offset: int) -> int:
+    """The line whose normalised piece contains `offset`."""
+    line_no = starts[0][1] if starts else 1
+    for piece_offset, piece_line in starts:
+        if piece_offset > offset:
+            break
+        line_no = piece_line
+    return line_no
+
+
+def _read_text_or_exit(path: Path) -> str | None:
+    """The file's text; `None` for a binary file; exit 2 on an unreadable one."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None  # binary: no text to leak a name through
+    except OSError as exc:
+        print(f"error: {path} cannot be read ({exc.strerror or exc}) — an unread file is "
+              "an unchecked one", file=sys.stderr)
+        sys.exit(2)
+
+
+def scan_file_for_statements(
+        path: Path, patterns: list[re.Pattern[str]]) -> list[tuple[int, str, str]]:
+    """Constitution-derived patterns over the normalised copy of the file.
+
+    Returns `(line_no, pattern, line_text)` per hit, `line_no` being the line
+    where the match starts — one quotation is one hit however it is wrapped.
+    """
+    hits: list[tuple[int, str, str]] = []
+    if not patterns:
+        return hits
+    text = _read_text_or_exit(path)
+    if text is None:
+        return hits
+    lines = text.splitlines()
+    normalised, starts = normalise_for_statements(text)
+    for pat in patterns:
+        for match in pat.finditer(normalised):
+            line_no = _line_at(starts, match.start())
+            hits.append((line_no, pat.pattern, lines[line_no - 1].rstrip()))
     return hits
 
 
@@ -952,6 +1048,7 @@ def main() -> int:
     static_raw = DEFAULT_BLACKLIST + load_owner_blacklist(root)
     general_raw = general_dynamic + list(args.extra_pattern)
     compiled: dict[str, re.Pattern[str]] = {}
+    constitution_patterns = [re.compile(p) for p in constitution_dynamic]
 
     # Built once. Empty on a fresh clone whose corpus has not filled in,
     # which makes the layer a no-op there rather than a false green.
@@ -963,13 +1060,15 @@ def main() -> int:
     for path in targets:
         rel = path.relative_to(root)
         # Constitution-derived verbatim patterns are skipped for files under
-        # SANCTIONED_PRINCIPLE_HOMES — see that constant. Every other
-        # pattern class (people, projects, identity, static blacklist,
-        # --extra-pattern) still applies everywhere, including here.
-        patterns = [compiled.setdefault(p, re.compile(p))
-                    for p in patterns_for(rel, static_raw, general_raw, single_token_dynamic,
-                                          constitution_dynamic)]
-        hits = scan_file(path, patterns)
+        # SANCTIONED_PRINCIPLE_HOMES — see that constant — and matched over
+        # the normalised copy everywhere else. Every other pattern class
+        # (people, projects, identity, static blacklist, --extra-pattern)
+        # applies per line, by the rule of `patterns_for`.
+        line_raw = patterns_for(rel, static_raw, general_raw, single_token_dynamic, [])
+        hits = scan_file(path, [compiled.setdefault(p, re.compile(p)) for p in line_raw])
+        if not is_sanctioned_principle_home(rel):
+            hits += scan_file_for_statements(path, constitution_patterns)
+            hits.sort(key=lambda hit: hit[0])
         quote_hits = scan_file_for_corpus_quotes(path, corpus, relpath=rel.as_posix())
         if not hits and not quote_hits:
             continue

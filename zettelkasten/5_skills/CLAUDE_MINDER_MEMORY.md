@@ -6,157 +6,113 @@ tags:
 - type/reference
 - topic/zettelkasten
 - topic/claude-code
-modified: '2026-08-15'
+modified: '2026-12-29'
 ---
 
 # Claude Code: Zettelkasten Quick Reference
 
----
-
-## При каждом вызове /minder:mem:process
-
-### Обязательно прочитать:
-
-```
-0.  _system/docs/ENGINE_DOCTRINE.md        ← Загружается ПЕРВЫМ — обязывающая рамка для всех шагов
-1.  _system/docs/SYSTEM_CONFIG.md          ← Runtime config (форматы, типы)
-2.  5_meta/PROCESSING_PRINCIPLES.md        ← 8 принципов обработки + values profile
-3.  _system/SOUL.md                        ← Identity + Current Focus + Working Style
-4.  _system/views/CURRENT_CONTEXT.md       ← Live state — что актуально сейчас
-5.  _system/state/OPEN_THREADS.md          ← Незакрытые стратегические нити
-6.  3_resources/people/PEOPLE.md           ← Реестр людей (Role/Org/Mentions/Last); process читает его через индекс людей (Step 0.2)
-7.  1_projects/PROJECTS.md                 ← Реестр проектов
-8.  _system/registries/TAGS.md             ← Перепись тегов
-9.  _system/registries/CONCEPT_NAMING.md   ← Concept-name format spec (autonomous resolution)
-10. _system/registries/AUDIENCES.md        ← `audience_tags` whitelist (canonical 5 + extensions)
-11. _system/registries/DOMAINS.md          ← `domains:` whitelist (canonical 13 + extensions)
-12. _system/registries/SOURCES.md          ← Whitelist источников инбокса
-13. _system/views/HUB_INDEX.md             ← Индекс хабов
-14. _system/state/PROCESSED.md             ← Что обработано
-15. _system/state/CLARIFICATIONS.md        ← Pending clarifications
-16. _system/registries/FOLDERS.md          ← Правила маршрутизации (дословно в брифинг каждого пакета)
-```
-
-### Pipeline (Steps 0-6):
-
-```
-0. Pre-Scan — People Index + Hub Signal Matching
-1. Load Context — system files (see above)
-2. Find New Files — scan _sources/inbox/, process all found files
-3. Process Each File (sequential):
-   3.1 Read transcript
-   3.2 LLM Noise Gate
-   3.3 Semantic Context Loading
-   3.4 16-Question Classification (incl. Q14 content potential, Q15 CONCEPTS — translate non-English / never transliterate, Q16 PRIVACY TRIO inference)
-   3.5 Create Outputs (records, knowledge notes, hubs, ideas as living docs)
-   3.6 Structural Verification (concept format autofix, trio defaults)
-   3.7 Self-Review (subagent-internal coverage check)
-   3.8 People — вхождения кандидатов, контекст узнанных людей, recount
-   3.9 System Updates
-   3.10 Verify Source Integrity
-4. Post-Processing — TASKS, CALENDAR, HUB_INDEX, content potential verification, concepts.upserts aggregation, sensitive_entities aggregation
-5. Completion Gate — mandatory checklist
-5.5 Batch Artifacts — emit `{batch-id}-process.md` (markdown) + `{batch-id}-process.json` (manifest via emit_batch_manifest.py). Суффикс processor'а обязателен — каталог `batches/` общий для process / maintain / lint / agent-lens
-6. Report — текстовый отчёт о processed files + audit stats + clarifications
-```
+The map for a person or a session that opens the base for the first time. Every rule stands in the
+document named beside it; where this card and that document differ, the document holds.
 
 ---
 
-## Три слоя
+## Three layers
 
-| Слой | Путь | Формат |
+| Layer | Path | What it is |
 |------|------|--------|
-| Records | `_records/{meetings,observations}/` | Лёгкий: summary + key points (+ action items только в meetings) |
-| Knowledge | PARA (`1_projects/` — `4_archive/`) | Полный frontmatter + structured content |
-| Hubs | `5_meta/mocs/` | Living document с chronological map |
+| Records | `_records/{meetings,observations}/` | One per transcript: summary and key points; a meeting also has decisions and tasks |
+| Knowledge | `1_projects/` … `4_archive/` | One thought, decision or idea per note, with full frontmatter |
+| Hubs | `5_meta/mocs/` | A living document per topic: what is understood now, and the map of how it came about |
 
 ---
 
-## Ключевые правила
+## What `/minder:mem:process` does
 
-1. **Обрабатывать ВСЕ** новые файлы, не спрашивать
-2. **Язык контента** = язык оригинала
-3. **Теги/ID** = English, lowercase-with-dashes
-4. **Проверять registry** перед созданием сущностей
-5. **Обновлять registry** при создании новых (кроме людей: строку `PEOPLE.md` пишет только `people_core.py create`)
-6. **Source section** — ссылка на `_sources/processed/`, НЕ дублирование транскрипта
-7. **Рабочие встречи** → `_records/meetings/` (kind: meeting); **соло Plaud** → `_records/observations/` (kind: observation). НЕ `2_areas/work/meetings/`
-8. **Self-review** (3.7) — обязателен для КАЖДОГО транскрипта; целостность источника проверяется отдельно в 3.10
-9. **Идеи** — living documents (поиск существующих перед созданием)
-10. **Люди** — обязательное обогащение профиля при новом контексте
-11. **CLARIFICATIONS HARD RULE** — при `confidence < threshold` не принимать решение молча; писать вопрос в `_system/state/CLARIFICATIONS.md`, использовать conservative default, продолжать работу. **Layer-specific exception:** несколько детерминированных слоёв разрешаются автономно и никогда не поднимают CLARIFICATION. Три критерия допуска — ENGINE_DOCTRINE §3.1; квалифицированный список — `SYSTEM_CONFIG.md → Autonomous resolution layers`; здесь не дублируются
-12. **Privacy trio per entity** — каждый record / knowledge note / hub / person profile / project profile несёт `origin` (personal/work/external) + `audience_tags[]` (canonical 5 + AUDIENCES.md extensions, default `[]`) + `is_sensitive` (bool). Hub trio auto-derived через `recompute_hub_trio` (preserve owner edits)
+What it reads first is the list in Step 1 of its `SKILL.md`.
 
----
-
-## Naming
-
-- **Files**: `YYYYMMDD-short-semantic-name.md`
-- **Tags**: `category/specific-tag` (kebab-case OK; **distinct axis** from `concepts:`)
-- **Concepts**: `snake_case_ascii` (English-only; per CONCEPT_NAMING.md). Translation, never transliteration; engine drops on impossibility
-- **People**: `firstname-lastname` (transliterated, lowercase, dash). Точно узнанный человек (имя с фамилией или выученный псевдоним → ровно один в реестре) — id в `people:`. Всё остальное — кандидат: метка `<!--cand:ID-->` в тексте, номер в `people_pending:`, вхождение в `_system/state/people-candidates.jsonl`. Человека из кандидата создаёт `/minder:mem:lint` по правилу или владелец (`/minder:mem:resolve-clarifications`, `/minder:mem:person:add`) — `SYSTEM_CONFIG.md → ## People Lifecycle`
-- **Projects**: `short-descriptive-name`
+```
+0. Pre-scan: the index of people, signals for hubs
+1. Load context
+2. Find new files in _sources/inbox/, move them to _sources/processed/
+3. Each file: read → is there speech at all → classify by 16 questions → records, notes, hubs, ideas
+   → check the structure → self-review against the source → people → system files
+4. Tasks, calendar, hub index, checks over the batch
+5. Completion gate, then the batch report and its manifest
+6. Report
+```
 
 ---
 
-## Folder Routing
+## Rules worth knowing before anything else
 
-Правила живут в реестре папок — `_system/registries/FOLDERS.md` → `## Routing Rules`.
-Он владеет порядком разрешения и всеми таблицами. Читай их там.
+1. **All** new files are processed, without asking.
+2. The content keeps the language of the original; tags, ids and concept names are English.
+3. Check the registry before creating an entity, and update it after. A person is the exception: only
+   `people_core.py` writes a row of `PEOPLE.md`.
+4. A note links to its source under `_sources/processed/` and never copies the transcript.
+5. Work meetings go to `_records/meetings/`, solo recordings to `_records/observations/`.
+6. Every transcript gets its self-review; whether the source is intact is checked separately.
+7. An idea is a living document: look for the existing one before creating another.
+8. New context about a known person goes into their profile.
+9. Not sure? No silent decision: a question in `_system/state/CLARIFICATIONS.md`, a careful default,
+   and the work goes on. A few layers that a program decides completely never ask:
+   `_system/docs/autonomy.md → Layers`.
+10. Every record, note, hub and profile carries `origin`, `audience_tags` and `is_sensitive`; a hub gets
+    them from its members, and what the owner set stays.
 
 ---
 
-## Minder Memory Skills
+## Names
+
+- **Files:** `YYYYMMDD-short-semantic-name.md`
+- **Tags:** `category/specific-tag`, with dashes; an axis of its own beside `concepts:`
+- **Concepts:** `snake_case_ascii`, English, translated and never transliterated:
+  `_system/registries/CONCEPT_NAMING.md`
+- **People:** `firstname-lastname`, transliterated, lowercase, with a dash. Only an exactly recognised
+  person gets the id into `people:`; everybody else is a candidate with a marker:
+  `_system/docs/people.md → Invariants`
+- **Projects:** `short-descriptive-name`
+- **Folders:** `_system/registries/FOLDERS.md → Routing Rules`
+
+---
+
+## Skills
 
 | Skill | Purpose |
 |-------|---------|
-| `/minder:mem:process` | Обработка транскриптов → records + notes + batch report |
-| `/minder:mem:maintain` | After-batch integrator: threads, hub linkage, CURRENT_CONTEXT regen |
-| `/minder:mem:lint` | Nightly consistency, dedup, profile gen, Lint Context Store |
-| `/minder:mem:bootstrap` | One-shot populator системных файлов. Disposable. Три режима: established / fresh-onboarding / mixed |
-| `/minder:mem:recap` | Session recap → `_sources/inbox/claude-sessions/`; адаптивно сохраняет verbatim-артефакты (тост/письмо/пост) в `_sources/inbox/crafted/` (`--crafted` / `--crafted-only`), двусторонняя связь |
-| `/minder:mem:search` | Поиск по базе |
-| `/minder:mem:agent-lens` | Прогон линз «взгляда со стороны» по их каденции → `_system/agent-lens/{id}/{date}.md` |
-| `/minder:mem:agent-lens-add` | Консьерж создания линзы: разговор на обычном языке → готовая линза (папка + строка в реестре) |
-| `/minder:mem:capture-candidate` | Append одного кандидата-принципа в `_system/state/principle-candidates.jsonl`. Fire-and-forget, без локов |
-| `/minder:mem:check-decision` | Проверка решения против активного дерева конституции; вердикт + цитаты + запись Evidence Trail |
-| `/minder:mem:regen-constitution` | Регенерация производных представлений (CONSTITUTION_INDEX, constitution-core, INDEX, TAGS-зона, SOUL Values) |
-| `/minder:mem:source-add` | Регистрация нового типа источника: строка в SOURCES.md + парные папки inbox/processed |
-| `/minder:mem:content` | Status из CONTENT_MAP · `--draft <topic>` · `--maintain` (draft-maintainer: живые черновики в 6_posts/drafts/) |
-| `/minder:mem:resolve-clarifications` | Interactive разбор очереди CLARIFICATIONS — кластеризация по темам, numbered questions, hypothesis pre-forming против constitution-core, archive resolved |
-| `/minder:mem:save` | Категоризованный commit + push в `origin`. Owner-friendly обёртка над git, без auto-chain из других скиллов |
-| `/minder:mem:sync-data` | Pull данных из `origin` с rebase (мульти-девайс). Refuses auto-merge на конфликтах прозы — escalates owner |
-| `/minder:mem:update` | Pull engine updates из `upstream` (skeleton). Detects local divergence на engine paths, asks per-file, runs migrations. Никогда не трогает data |
-| `/minder:mem:roles` | Scheduled tick: прогоняет каждую due-роль последовательно, проверяет её дифф против `writes:`, пишет строку в `_system/roles/{id}/log.jsonl` |
-| `/minder:mem:role:add` | Консьерж создания роли: развивает пожелание, зондирует реальные заметки, пишет `role.md`, проверяет предполётом (validate + живой вызов сервиса + пробный прогон) |
-| `/minder:mem:role:edit` | Открыть роль, поменять что/когда/куда, провалидировать перед записью. Пауза и возобновление — тот же путь |
-| `/minder:mem:role:list` | Что есть, за чем следит, когда последний раз отработала. Read-only |
-| `/minder:mem:role:ask` | Спросить роль; отвечает из своих state-файлов и лога, роль не запускает |
-| `/minder:mem:person:add` | Владелец добавляет человека из того, что база о нём уже слышала: показывает фрагменты-кандидаты, черновик профиля только из их цитат, создаёт человека через ядро людей. Без фрагментов человека нет |
+| `/minder:mem:process` | Transcripts → records, notes, hubs and a batch report |
+| `/minder:mem:maintain` | After a batch: threads, links with hubs, `CURRENT_CONTEXT` |
+| `/minder:mem:lint` | Nightly: consistency, duplicates, profiles, the Lint Context Store |
+| `/minder:mem:bootstrap` | Fills the system files once: an established base, a fresh one, or a mixed one |
+| `/minder:mem:recap` | Saves a session to `_sources/inbox/claude-sessions/`; a text worth keeping word for word to `_sources/inbox/crafted/` (`--crafted`, `--crafted-only`), linked both ways |
+| `/minder:mem:search` | Searches the base |
+| `/minder:mem:agent-lens` | Runs the lenses that are due → `_system/agent-lens/{id}/{date}.md` |
+| `/minder:mem:agent-lens-add` | A conversation in plain language → a finished lens (folder and registry row) |
+| `/minder:mem:capture-candidate` | Appends one candidate for a principle to `_system/state/principle-candidates.jsonl`; takes no lock |
+| `/minder:mem:check-decision` | Checks a decision against the active constitution: a verdict with citations, recorded in the Evidence Trail |
+| `/minder:mem:regen-constitution` | Regenerates the derived views (constitution index and core, INDEX, the TAGS zone, the values in SOUL) |
+| `/minder:mem:source-add` | Registers a type of source: a row in `SOURCES.md` and its inbox and processed folders |
+| `/minder:mem:content` | The state of the content map; `--draft <topic>`; `--maintain` keeps the drafts in `6_posts/drafts/` alive |
+| `/minder:mem:resolve-clarifications` | Goes through the open questions with the owner, theme by theme, and archives the answered ones |
+| `/minder:mem:save` | Commits by category and pushes to `origin`; no other skill calls it |
+| `/minder:mem:sync-data` | Pulls the owner's data from `origin` with a rebase; a conflict in prose goes to the owner |
+| `/minder:mem:update` | Brings engine updates from `upstream`, asks about files changed here, runs migrations; never touches the owner's data on its own |
+| `/minder:mem:roles` | The scheduled run: every due role in turn, its changes compared with its `writes:`, one line in `_system/roles/{id}/log.jsonl` |
+| `/minder:mem:role:add` | Develops a wish into a role, tries it on real notes, writes `role.md`, tests it before it is switched on |
+| `/minder:mem:role:edit` | Changes what a role does, when or where; pauses and resumes it; validates before writing |
+| `/minder:mem:role:list` | Which roles exist, what they watch, when they last ran; reads only |
+| `/minder:mem:role:ask` | Asks a role; answers from its state and log without running it |
+| `/minder:mem:person:add` | Adds a person from what the base has already heard: shows the fragments, drafts the profile from their quotes only; no fragments, no person |
 
 ---
 
-## Documentation conventions (binding)
+## Where the rules are
 
-Перед любым edit SKILL файлов + `_system/docs/SYSTEM_CONFIG.md` + `_system/docs/batch-format.md`
-+ связанных spec files → читай [`_system/docs/CONVENTIONS.md`](../_system/docs/CONVENTIONS.md).
-
-**Короткое правило:** файлы = final spec of current behavior. Никаких version
-tags (`v4.5`, `v4.7`), phase references (`Phase 4+`, `per PHASE-4-SDD §Q8`),
-rename history (`renamed from X`), release-notes narratives (`V7 closes Phase 4
-contract`). Всё это живёт в git log. Файл описывает IS, git описывает BECAME.
-
----
-
-## Full Documentation
-
-→ `_system/docs/SYSTEM_CONFIG.md` — runtime config
-→ `_system/docs/batch-format.md` — batch output contract
-→ `5_meta/CONCEPT.md` — архитектура + ADRs
-→ `5_meta/PROCESSING_PRINCIPLES.md` — 8 принципов обработки + `projects:`-ось
-→ `~/.claude/skills/minder-mem-process/SKILL.md` — pipeline /minder:mem:process
-→ `~/.claude/skills/minder-mem-maintain/SKILL.md` — pipeline /minder:mem:maintain
-→ `~/.claude/skills/minder-mem-lint/SKILL.md` — pipeline /minder:mem:lint
-→ `~/.claude/skills/minder-mem-bootstrap/SKILL.md` — bootstrap logic
-→ `_system/docs/ARCHITECTURE.md` — system design
-→ `_system/docs/CONVENTIONS.md` — documentation style rules (binding)
+- `_system/docs/SYSTEM_CONFIG.md`: the index of the contract documents, by question
+- `_system/docs/ENGINE_DOCTRINE.md`: the philosophy every skill runs by
+- `_system/docs/batch-format.md`: what a batch leaves behind
+- `5_meta/PROCESSING_PRINCIPLES.md`: the eight principles and the `projects:` axis
+- `5_meta/CONCEPT.md`: the idea, its origins, its limits
+- `integrations/skills/<name>/SKILL.md` in the repository root: how each skill works
+- `dev/README.md` in the repository root: where to start when the engine itself is changed; how its
+  documents are written: `dev/writing.md`

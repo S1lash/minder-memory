@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Migration 031's producer — re-wire the Claude Code harness for Minder Memory.
 
-After the engine sync that carries the rename, the friend's clone holds the new
+After the engine sync that carries the rename, the user's clone holds the new
 skills, the new hot rule and the new commands, and `retire_paths.py` has removed
 the old ones. What the sync cannot reach is the harness home (`~/.claude`),
 because it is outside the repository: every symlink the installer once created
@@ -21,7 +21,13 @@ that window, in five steps that are each idempotent:
      and is moved into this run's backup directory rather than deleted. A link
      pointing anywhere else is never touched, only reported when it dangles;
      a foreign name is never touched at all.
-  C. `integrations/claude-code/install.sh` runs. Its failure is the
+  Before A the installer is asked whose the home is. When it is not this
+  clone's to wire — nobody wired it or it was unwired, another live clone owns
+  it, or this is a linked worktree — the home is left exactly as it is, former
+  names included, and only the repository steps run. When the installer would
+  refuse the home, nothing is touched and the migration fails.
+  C. The installer runs, by `scripts/install/run.sh`: the wrapper outside
+     `scripts/` may still be an older release's. Its failure is the
      migration's failure: the migration is `structural`, so the update aborts
      and retries next time rather than recording a half-wired harness. A clone
      that carries no installer has no harness to re-wire and passes.
@@ -73,11 +79,11 @@ OLD_REPO_NAME = "minder-ztn"
 NEW_REPO_NAME = "minder-memory"
 
 INSTALLER_REL = Path("integrations/claude-code/install.sh")
+# The way in that arrives with this file; an older INSTALLER_REL takes `check` for an install.
+RUN_REL = Path("scripts/install/run.sh")
+NOT_OURS = 3
+REFUSED = 2
 BACKUP_PREFIX = ".minder-memory-backup-"
-
-
-def claude_home() -> Path:
-    return Path(os.environ.get("CLAUDE_HOME") or (Path.home() / ".claude"))
 
 
 _BACKUP_DIR: Path | None = None
@@ -262,9 +268,32 @@ def sync_remote_and_branch(repo_root: Path) -> tuple[str | None, str]:
 # C — installer
 # -----------------------------------------------------------------------------
 
+def _has_former_block(home: Path) -> bool:
+    claude_md = home / "CLAUDE.md"
+    return claude_md.is_file() and LEGACY_BEGIN in read_text_utf8(claude_md)
+
+
+def ask_installer(repo_root: Path, home: Path) -> tuple[str, str]:
+    """How the installer finds the Claude Code home, and its words. Writes nothing.
+
+    `skipped` and `absent` are a home this clone does not wire. The installer knows a wired home
+    by its links and its block; the block under the former name is known here alone.
+    """
+    if not (repo_root / INSTALLER_REL).is_file():
+        return "none", ""
+    asked = subprocess.run(
+        ["bash", str(repo_root / RUN_REL), "check", "--json",
+         *([] if _has_former_block(home) else ["--if-present"])],
+        cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        found = json.loads(asked.stdout)["runtimes"]["claude-code"]
+        return found["status"], "\n".join(found["notes"] + found["actions"])
+    except (ValueError, KeyError, TypeError):
+        return "broken", (asked.stdout + asked.stderr).strip()
+
+
 def run_installer(repo_root: Path, *, dry_run: bool) -> int:
-    installer = repo_root / INSTALLER_REL
-    if not installer.is_file():
+    if not (repo_root / INSTALLER_REL).is_file():
         # A clone without the Claude Code integration has no harness to
         # re-wire: nothing to do is not a failure. (A clone WITH it whose
         # installer fails is — see below.)
@@ -274,7 +303,7 @@ def run_installer(repo_root: Path, *, dry_run: bool) -> int:
         return 0
     sys.stdout.flush()
     sys.stderr.flush()
-    return subprocess.run(["bash", str(installer)], cwd=str(repo_root)).returncode
+    return subprocess.run(["bash", str(repo_root / RUN_REL), "apply"], cwd=str(repo_root)).returncode
 
 
 # -----------------------------------------------------------------------------
@@ -306,7 +335,7 @@ def rewrite_remotes(repo_root: Path, *, dry_run: bool) -> list[dict]:
 
     An owner's own repository is theirs to name, and plenty of them carry the
     former name too — their data repository, a fork, a mirror. Rewriting every
-    remote whose URL ends in the old skeleton name repointed a friend's data
+    remote whose URL ends in the old skeleton name repointed a user's data
     `origin` at the engine's renamed skeleton, silently, discoverable only at
     their next push. Which remote the engine syncs from is not a guess: it is
     what the sync exported, else `upstream`, else the one whose URL names the
@@ -364,7 +393,10 @@ def digest(result: dict) -> str:
         lines.append(f"engine paths the previous sync could not fetch: {len(ep['missing'])}, fetched now: {len(ep.get('fetched', []))}")
         for p in still:
             lines.append(f"  - {p} — still absent; run the update once more")
-    lines.append(f"install.sh exit code: {result['install_rc']}")
+    if result["install_rc"] == NOT_OURS:
+        lines.append(f"{result['home']} is not this clone's to wire: nothing to do there, it is as it was")
+    else:
+        lines.append(f"install.sh exit code: {result['install_rc']}")
     not_ours = [r for r in result["remotes"] if r["action"] == "not-ours"]
     if not_ours:
         lines.append("your own remotes keep their names — untouched, nothing for you to do:")
@@ -409,11 +441,22 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve()
-    home = claude_home()
+    home = ownership.claude_home()
     result: dict = {"home": str(home), "repo_root": str(repo_root), "dry_run": args.dry_run}
 
-    result["markers"] = rewrite_markers(home, dry_run=args.dry_run)
-    removed, reported = prune_links(home, repo_root, dry_run=args.dry_run)
+    answer, words = ask_installer(repo_root, home)
+    if answer in ("refused", "broken"):
+        print(f"031: install.sh refuses this home, so nothing was touched:\n{words}\n"
+              "031: put that right; the next update runs this migration again.", file=sys.stderr)
+        return 1
+    ours = answer not in ("skipped", "absent")
+    if ours:
+        result["markers"] = rewrite_markers(home, dry_run=args.dry_run)
+        removed, reported = prune_links(home, repo_root, dry_run=args.dry_run)
+    else:
+        print(f"031: the home is left alone:\n{words}", file=sys.stderr if args.json else sys.stdout)
+        result["markers"] = {"file": str(home / "CLAUDE.md"), "action": "left-alone"}
+        removed, reported = [], []
     result["links_removed"] = removed
     result["links_reported"] = reported
     result["engine_paths"] = converge_engine_paths(repo_root, dry_run=args.dry_run)
@@ -429,11 +472,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 1
-    result["install_rc"] = run_installer(repo_root, dry_run=args.dry_run)
-    if result["install_rc"] != 0:
+    result["install_rc"] = run_installer(repo_root, dry_run=args.dry_run) if ours else NOT_OURS
+    if result["install_rc"] == REFUSED and ask_installer(repo_root, home)[0] == "ok":
+        # The Codex home is the one refused, for the owner to put right; Claude Code is wired.
+        result["install_rc"] = 0
+    if result["install_rc"] not in (0, NOT_OURS):
         print(f"031: install.sh exited {result['install_rc']} — the harness is not re-wired; "
               f"the update will retry this migration. To re-wire by hand, run from the repository root:\n"
-              f"    bash integrations/claude-code/install.sh", file=sys.stderr)
+              f"    bash {RUN_REL.as_posix()} apply", file=sys.stderr)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 1

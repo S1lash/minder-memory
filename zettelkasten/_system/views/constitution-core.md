@@ -19,5 +19,5 @@
 ---
 
 For the full tree — including non-core tier-1 principles, rules, and
-trade-off resolution — invoke `/check-decision` after seeding your
-constitution.
+trade-off resolution — invoke `minder:mem:check-decision` after
+seeding your constitution.

@@ -106,6 +106,23 @@ class HubStubApplyTests(unittest.TestCase):
                 back = (base / f"2_areas/personal/{n}.md").read_text(encoding="utf-8")
                 self.assertIn("[[hub-test-cluster]]", back)
 
+    def test_a_stub_takes_its_trio_from_the_cited_notes_and_goes_on_following_them(self):
+        import _common as c  # type: ignore
+        with tempfile.TemporaryDirectory() as tmp:
+            base = _make_base(Path(tmp))
+            for name, sensitive in (("n1", "false"), ("n2", "true")):
+                (base / f"2_areas/personal/{name}.md").write_text(
+                    f"---\nid: {name}\nlayer: knowledge\norigin: work\naudience_tags: [family]\n"
+                    f"is_sensitive: {sensitive}\n---\n\n# N\n", encoding="utf-8")
+            h.apply_hub_stub_create(
+                {"suggested_slug": "lamps", "cited_notes": ["2_areas/personal/n1.md", "2_areas/personal/n2.md"]},
+                source_lens="x/2026-05-04", base=base)
+            hub = base / "5_meta/mocs/hub-lamps.md"
+            fm = c.read_frontmatter(hub)[0]
+            self.assertEqual((fm["origin"], fm["audience_tags"], fm["is_sensitive"]), ("work", ["family"], True))
+            later = c.apply_hub_trio(hub, [{"origin": "personal", "audience_tags": [], "is_sensitive": False}])
+            self.assertEqual(later["trio"], {"origin": "personal", "audience_tags": [], "is_sensitive": False})
+
     def test_strips_optional_hub_prefix_from_slug(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = _make_base(Path(tmp))

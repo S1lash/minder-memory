@@ -1574,7 +1574,7 @@ class NoSecretsBaseCliTests(RolesCliTestCase):
     def test_every_verb_works_with_cryptography_absent(self):
         """§6.2 — the lazy import, simulated rather than assumed. A module-level
         `import cryptography` would satisfy every other test here and still
-        break every friend who never stores a credential."""
+        break every user who never stores a credential."""
         blocked = {name: None for name in list(sys.modules)
                    if name == "cryptography" or name.startswith("cryptography.")}
         with tempfile.TemporaryDirectory() as tmp:
@@ -2294,7 +2294,9 @@ class ScanIsStoreWideTests(RolesCliTestCase):
     """
 
     DECLARED = "ntn-declared-token-1234567890"
-    UNDECLARED = "xoxb-undeclared-token-098765"
+    # Assembled at run time: a provider-prefixed literal in a tracked file is
+    # what scripts/check_secrets.py refuses, test fixtures included.
+    UNDECLARED = "xox" + "b-" + "undeclared-token-098765"
 
     def _seed_two_credentials(self, tmp):
         repo, base = _seed(tmp, writes="[state]", secrets="[NOTION_TOKEN]")
@@ -2385,6 +2387,49 @@ class ScanIsStoreWideTests(RolesCliTestCase):
                                                   "нормальный текст без секретов")
             self.assertEqual(result["secret_leak"], [])
             self.assertIn("нормальный текст", read_text(repo_path(repo, rel)))
+
+
+
+# ==========================================================================
+# the reserved role id (review-fix round I, opus 14)
+# ==========================================================================
+
+class ReservedIdValidateTests(RolesCliTestCase):
+    """`unattributed` is the tick telemetry's sentinel. `validate` is the gate
+    `/minder:mem:role:add` runs before a role exists (its Gate 1), so a NEW
+    role under that id is refused there; a role created before the reservation
+    keeps loading and keeps running (`roles_config.load_role` accepts it), and
+    `check_update` warns with the rename remedy."""
+
+    def test_validate_refuses_a_role_under_the_reserved_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = _seed(tmp)
+            write_role(base, "unattributed", role_id="unattributed")
+            result = _json(["validate", "--base", str(base), "--repo", str(repo),
+                            "--role", "unattributed"], expect_rc=1)
+            self.assertFalse(result["ok"])
+            text = json.dumps(result["findings"], ensure_ascii=False)
+            self.assertIn("unattributed", text)
+            self.assertIn("rename", text.lower(), "the finding names the remedy")
+
+    def test_validate_accepts_an_id_that_only_contains_the_reserved_word(self):
+        """SIBLING — only the exact sentinel is reserved."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = _seed(tmp)
+            write_role(base, "unattributed-notes", role_id="unattributed-notes")
+            result = _json(["validate", "--base", str(base), "--repo", str(repo),
+                            "--role", "unattributed-notes"])
+            self.assertTrue(result["ok"], result)
+
+    def test_an_existing_role_under_the_reserved_id_is_still_listed_due(self):
+        """No regression for a user who already has one: the tick runs it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base = _seed(tmp, cadence="every tick")
+            write_role(base, "unattributed", role_id="unattributed", cadence="every tick")
+            rows = _json(["due", "--base", str(base), "--repo", str(repo), "--now", NOW])
+            by_id = _by_id(rows)
+            self.assertIn("unattributed", by_id, rows)
+            self.assertTrue(by_id["unattributed"]["due"], by_id["unattributed"])
 
 
 if __name__ == "__main__":

@@ -129,7 +129,7 @@ sensitive_entities: N       # count of entities with is_sensitive=true
 7. `## Threads` → `### Opened` + `### Resolved`
 8. `## Hubs Updated`
 9. `## CLARIFICATIONS Raised`
-10. `## People Occurrences` — per occurrence appended: `{candidate_id} | {name_display} | {record_id} | {role_hint or —}`. Count MUST equal `people_occurrences_appended` in frontmatter. Use `(none)` if empty. A mention not recognised exactly becomes an occurrence in `_system/state/people-candidates.jsonl`, never a CLARIFICATION — see `/minder:mem:process` Step 3.8 and `_system/docs/SYSTEM_CONFIG.md → People Lifecycle`.
+10. `## People Occurrences` — per occurrence appended: `{candidate_id} | {name_display} | {record_id} | {role_hint or —}`. Count MUST equal `people_occurrences_appended` in frontmatter. Use `(none)` if empty. A mention not recognised exactly becomes an occurrence in `_system/state/people-candidates.jsonl`, never a CLARIFICATION — see `/minder:mem:process` Step 3.8 and `_system/docs/people.md → Invariants`.
 11. `## Concepts Upserted` — per entry: `{name} | {type} | {subtype or —} | {related_concepts comma-list or —}`. Count MUST equal `concepts_upserted` in frontmatter. Use `(none)` if empty. Mirrors the JSON manifest's `concepts.upserts[]`. Names conform to `_system/registries/CONCEPT_NAMING.md` (snake_case ASCII, English-only, no type prefix in name).
 12. `## Sensitive Entities` — per entry: `{path or id} | {kind: record|note|hub|task|...} | audience_tags: {[...] or "[]"}`. Count MUST equal `sensitive_entities` in frontmatter. Use `(none)` if empty. Lists every entity emitted in this batch with `is_sensitive: true` so downstream sync can apply extra-friction handling without re-scanning frontmatter.
 
@@ -264,8 +264,7 @@ see `_system/registries/CONCEPT_NAMING.md` "On violation" for the full
 action table.
 
 **Audience-tag format.** All `audience_tags[]` values MUST be either one
-of the canonical five (`family`, `friends`, `work`,
-`professional-network`, `world`) or appear in the Extensions table of
+of the canonical tags or appear in the Extensions table of
 `_system/registries/AUDIENCES.md`. Unknown / non-conformant values are
 **silently dropped** by the autonomous pipeline (the engine never coins
 new extensions); the entity falls back to its remaining accept-set
@@ -339,7 +338,7 @@ location.
   CURRENT_CONTEXT regen); пишет `batches/{id}-maintain.json`
 - **`/minder:mem:lint`** (writer + reader) — сканирует `BATCH_LOG.md` для
   detect stale threads, Evidence Trail gaps, content pipeline candidates;
-  пишет `batches/{id}-lint.json`; Scan G validates every recent JSON
+  пишет `batches/{id}-lint.json`; Scan H validates every recent JSON
   manifest against the active schema
 - **`/minder:mem:agent-lens`** (writer) — пишет
   `batches/{id}-agent-lens.json` per universal manifest contract;

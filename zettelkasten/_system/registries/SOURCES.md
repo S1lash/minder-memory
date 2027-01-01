@@ -21,14 +21,14 @@ on this row.
 | `Skip Subdirs` | optional | Comma-separated list of subdirectory names (relative to `Inbox Path`) that the processor MUST ignore. Empty / `—` = scan everything. Used for reference material that lives alongside transcripts (e.g. `raw/` under `garmin`). |
 | `Description` | yes | One-line human description of what lives in this source. |
 | `Status` | yes | `active` / `reserved` / `deprecated`. Reserved = whitelisted but inbox empty by design (no error if no files). Deprecated = retain row for audit, skip during scan. |
-| `Reason` | required when `Status: deprecated` | Free-form one-sentence rationale per Archive Contract Form B (`SYSTEM_CONFIG.md`). Empty cell on a row in `## Deprecated Sources` is a contract violation — surfaces as `archive-reason-missing` CLARIFICATION on next `/minder:mem:lint`. |
+| `Reason` | required when `Status: deprecated` | Free-form one-sentence rationale per Archive Contract Form B (`_system/docs/lifecycle.md → Form by entity shape`). Empty cell on a row of the Deprecated Sources table below is a contract violation — surfaces as `archive-reason-missing` CLARIFICATION on next `/minder:mem:lint`. |
 
 ### Family routing
 
 | Family | Branch | Pipeline shape |
 |---|---|---|
 | `transcript` | Default LLM pipeline (Step 3 onward) | Subagent dispatch, classification, knowledge-note extraction, multi-domain routing. Files become record + knowledge notes. |
-| `metric-day` | Inline deterministic Python (Step 2.5, no LLM) | One file → one biometric record under `_records/biometric/{source_id}/{date}.md` (per-device namespace; each metric-day source keeps independent records + σ-baselines). Rolling baselines + σ-deviation flags + streak detection. See `_system/scripts/process_metric_day.py`. Privacy trio hard-set: `is_sensitive: true`, `audience_tags: []`, `origin: personal`. |
+| `metric-day` | Inline deterministic Python (Step 2.5, no LLM) | One file → one record under `_records/{biometric\|activity}/{source_id}/{date}.md`, by the profile of the source (per-device namespace; each metric-day source keeps independent records + σ-baselines). Rolling baselines + σ-deviation flags + streak detection. See `_system/scripts/process_metric_day.py`. Privacy trio hard-set: `is_sensitive: true`, `audience_tags: []`, `origin: personal`. |
 | `recap` | Reserved | Future short-form session-recap branch; falls back to `transcript` for now. |
 
 A single `/minder:mem:process` invocation may mix families; the metric-day
@@ -119,6 +119,8 @@ For metric-day family the filename is canonical `YYYY-MM-DD.md` — one file per
 | roles | `_sources/inbox/roles/` | transcript | flat-md | auto | — | The inbox door for the owner's Minder Memory roles — an engine-level source registered ONCE for all roles, never per role. A role that finds a fact worth the base's attention drops one human-phrased note here, flat, named `YYYY-MM-DD-{role-id}-{slug}.md` with `source: role:{role-id}` frontmatter; `/minder:mem:process` folds it in like any source. Producer: a role with `inbox` in its `writes:`, run by the `/minder:mem:roles` tick. Shape spec: `_system/roles/_minder.md`. | active |
 | resolve-clarifications | `_sources/inbox/resolve-clarifications/` | transcript | flat-md | auto | — | Knowledge the owner approved in a `/minder:mem:resolve-clarifications` session — one flat file per approved answer, holding the question and the owner's words; `/minder:mem:process` folds it in like any source. Producer and file shape: that skill's Step 6.5. | active |
 | garmin | `_sources/inbox/garmin/` | metric-day | flat-md | health | raw | Garmin daily biometric snapshots. One file per calendar day; `raw/` holds full minute-level JSON payloads (skipped by /minder:mem:process; available as escape hatch for biometric lenses). Inactive until owner wires a Garmin collector — pipeline lies dormant otherwise. | active |
+| oura | `_sources/inbox/oura/` | metric-day | flat-md | health | raw | Oura ring daily biometric snapshots. One file per calendar day; `raw/` holds the full intraday JSON (skipped by /minder:mem:process). Records land in `_records/biometric/oura/`, a per-device namespace independent of `garmin`. Inactive until owner wires an Oura collector — pipeline lies dormant otherwise. | active |
+| activitywatch | `_sources/inbox/activitywatch/` | metric-day | flat-md | auto | raw | Daily computer-usage summaries from ActivityWatch, processed by the metric-day activity profile (not biometric): records land in `_records/activity/activitywatch/`, σ-baselines under `_system/state/activity/activitywatch/`. One file per calendar day; `raw/` holds the full event dump (skipped by /minder:mem:process). Inactive until owner wires an ActivityWatch collector — pipeline lies dormant otherwise. | active |
 
 ---
 
@@ -162,7 +164,7 @@ After either route, `/minder:mem:process` picks up the new source on the next ru
 - `/minder:mem:process` Step 2.1 iterates rows in declaration order, then sorts the resulting file list chronologically (Step 2.3) — declaration order is **not** processing order.
 - `Family` column drives processing branch (see Family routing above). Default `transcript` if column absent (migration `002-sources-family-column.sh` populates).
 - Reserved sources may have empty inbox folders. That is expected and never reported as an error.
-- Deprecation protocol: retire a source by moving its row to `## Deprecated Sources` and populate the `Reason` cell. Do not delete rows. (Archive Contract Form B — `SYSTEM_CONFIG.md`.)
+- Deprecation protocol: retire a source by moving its row to `## Deprecated Sources` and populate the `Reason` cell. Do not delete rows. (Archive Contract Form B — `_system/docs/lifecycle.md → Form by entity shape`.)
 - Files named `*.template.md` are never processing candidates in ANY source — engine-wide rule (`/minder:mem:process` §2.2). They are spec/seed material shipped by the engine (e.g. `describe-me/PROFILE.template.md`).
 - `describe-me` is dual-consumed: `/minder:mem:bootstrap` reads it (inbox + processed sides) as the primary SOUL.md seed and moves consumed inbox files to the processed-side mirror; `/minder:mem:process` picks up whatever the bootstrap has not consumed — both consumers move files to `processed/` before use, so nothing is ingested twice.
 - Reference subdirs that must never reach the processing queue are declared via `Skip Subdirs` (e.g. `garmin/raw/`).

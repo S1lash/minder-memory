@@ -24,6 +24,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from ._install_fixture import clean_env, make_clone
+
 _THIS = Path(__file__).resolve()
 _SCRIPTS_DIR = _THIS.parents[1]
 _REPO_ROOT = _THIS.parents[4]
@@ -80,33 +82,15 @@ class ManifestSchemaTests(unittest.TestCase):
 class InstallerMarkersTests(unittest.TestCase):
     """install.sh refreshes its block in place and collapses a duplicate."""
 
-    def _fake_repo(self, tmp: Path) -> Path:
-        repo = tmp / "repo"
-        (repo / "integrations/claude-code/rules").mkdir(parents=True)
-        (repo / "integrations/claude-code/commands/minder/mem").mkdir(parents=True)
-        (repo / "integrations/claude-code/skills").mkdir(parents=True)
-        (repo / "zettelkasten/_system/docs").mkdir(parents=True)
-        (repo / "zettelkasten/_system/views").mkdir(parents=True)
-        shutil.copy(_REPO_ROOT / "integrations/claude-code/install.sh", repo / "integrations/claude-code/install.sh")
-        shutil.copytree(_REPO_ROOT / "scripts" / "lib", repo / "scripts" / "lib",
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        _write(repo, "integrations/claude-code/rules/minder-memory.md", "base {{MINDER_MEMORY_BASE}}\n")
-        _write(repo, "integrations/claude-code/commands/minder/mem/recap.md", "cmd\n")
-        for name in ("constitution-capture.md", "communication-baseline.md", "advisory-baseline.md", "ENGINE_DOCTRINE.md"):
-            _write(repo, f"zettelkasten/_system/docs/{name}", "x\n")
-        _write(repo, "zettelkasten/_system/views/constitution-core.md", "x\n")
-        return repo
-
-    def _run(self, repo: Path, home: Path) -> subprocess.CompletedProcess:
-        env = {**os.environ, "CLAUDE_HOME": str(home)}
+    def _run(self, repo: Path, user: Path) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", str(repo / "integrations/claude-code/install.sh")], cwd=str(repo),  # portability-ok: invoked through bash, never by the executable bit
-                              capture_output=True, text=True, encoding="utf-8", env=env)
+                              capture_output=True, text=True, encoding="utf-8", env=clean_env(user))
 
     def test_block_is_refreshed_in_place(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = self._fake_repo(Path(tmp))
-            home = Path(tmp) / "home"
-            home.mkdir()
+            repo = make_clone(Path(tmp) / "repo")
+            home = Path(tmp) / "user" / ".claude"
+            home.mkdir(parents=True)
             (home / "CLAUDE.md").write_text(textwrap.dedent("""\
                 # mine
                 - above
@@ -117,7 +101,7 @@ class InstallerMarkersTests(unittest.TestCase):
 
                 - below
                 """), encoding="utf-8")
-            r = self._run(repo, home)
+            r = self._run(repo, home.parent)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             md = (home / "CLAUDE.md").read_text(encoding="utf-8")
             self.assertEqual(md.count("BEGIN — managed by install.sh"), 1, md)
@@ -128,9 +112,9 @@ class InstallerMarkersTests(unittest.TestCase):
 
     def test_two_blocks_collapse_to_one(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = self._fake_repo(Path(tmp))
-            home = Path(tmp) / "home"
-            home.mkdir()
+            repo = make_clone(Path(tmp) / "repo")
+            home = Path(tmp) / "user" / ".claude"
+            home.mkdir(parents=True)
             (home / "CLAUDE.md").write_text(textwrap.dedent("""\
                 <!-- MINDER-MEMORY BEGIN — managed by install.sh, do not edit by hand -->
                 old
@@ -140,7 +124,7 @@ class InstallerMarkersTests(unittest.TestCase):
                 newer
                 <!-- MINDER-MEMORY END -->
                 """), encoding="utf-8")
-            r = self._run(repo, home)
+            r = self._run(repo, home.parent)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             md = (home / "CLAUDE.md").read_text(encoding="utf-8")
             self.assertEqual(md.count("BEGIN — managed by install.sh"), 1, md)

@@ -16,14 +16,20 @@ model: opus
 
 # /minder:mem:check-decision — Decision Verdict Against Constitution
 
+The verdict needs a strong model. Claude Code takes the one the header names; another runtime ignores
+that field and answers with the session's own. On a small, fast model say so beside the verdict.
+
+> **Base.** Work on the base your caller or `MINDER_MEMORY_BASE` names; otherwise on the folder in the
+> `**Minder Memory base:**` line of your instructions; otherwise, for reading only, on `zettelkasten/` of
+> the repository you are in, and say so. A base is a folder whose parent holds `.engine-manifest.yml`.
+> With no such base, or nothing but the last case and something to write, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. Paths below are relative
+> to the base.
+
 Opus-backed reasoning tool that checks a proposed decision, a recent
 record, or an observed pattern against the active constitution tree.
 Produces a structured verdict and leaves a durable citation on the
 principles it leaned on.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
 
 ## When to invoke
 
@@ -64,6 +70,7 @@ Do **not** invoke for:
 | Input | Required | Shape |
 |---|---|---|
 | `situation` | yes | 1–3 sentences describing the pending decision or observed behaviour |
+| `base` | from a calling skill | the base to work on, as an absolute path. A skill that calls this one names its own repository's, so a run on a copy never reaches the live base |
 | `domains` | no | comma-separated subset of the enum (`ethics,identity,tech,…`); narrows the candidate pool |
 | `dry_run` | no | boolean; if true, skill only returns verdict, no Evidence Trail update |
 | `record_ref` | no | Wiki-link to the artefact being cited — a record (`[[YYYYMMDD-meeting-...]]`, `[[YYYYMMDD-observation-...]]`) or a knowledge note (`[[YYYYMMDD-decision-...]]`). Cite what was actually read: `/minder:mem:process` §3.7.5 checks decisions on the note that states them and trade-offs on the record that observed them. Defaults to the calling session |
@@ -103,20 +110,24 @@ lens treats absence as observable, not as a contract violation.
 
 ## Execution plan
 
-1. **Regenerate derived views.** Invoke `/minder:mem:regen-constitution` (or run
-   `python3 _system/scripts/regen_all.py`) first. Single consistency
-   rule: every pipeline regenerates before reading.
+1. **Regenerate derived views** of that base first. Single consistency
+   rule: every pipeline regenerates before reading. `<base>` in every command
+   below is the absolute path of the base named above.
+
+   ```bash
+   MINDER_MEMORY_BASE="<base>" python3 "<base>/_system/scripts/regen_all.py"
+   ```
 
 2. **Load the filtered visible tree.** Call the helper:
 
    ```bash
-   MINDER_MEMORY_BASE="$MINDER_MEMORY_BASE" python3 "$MINDER_MEMORY_BASE/_system/scripts/query_constitution.py" \
+   MINDER_MEMORY_BASE="<base>" python3 "<base>/_system/scripts/query_constitution.py" \
        ${DOMAINS:+--domains "$DOMAINS"} \
        --compact
    ```
 
-   JSON array of visible active principles with full body, statement,
-   metadata. Fields: `id`, `title`, `type`, `domain`, `priority_tier`,
+   JSON array of visible active principles with statement, body without its
+   Evidence Trail, metadata. Fields: `id`, `title`, `type`, `domain`, `priority_tier`,
    `core`, `scope`, `applies_to`, `binding`, `framing`, `confidence`,
    `status`, `last_reviewed`, `last_applied`, `derived_from`,
    `contradicts`, `statement`, `body`, `path`.
@@ -187,7 +198,7 @@ lens treats absence as observable, not as a contract violation.
      decides whether to follow up.
 
 5. **Update Evidence Trail (L1 autonomous write).** For every principle
-   in `citations`, use the `Edit` tool on its `.md` file to:
+   in `citations`, edit its `.md` file in place to:
 
    a. Insert at the top of the `## Evidence Trail` section (newest-first,
       per `CONSTITUTION.md` §9) a line of the form:
@@ -226,7 +237,7 @@ lens treats absence as observable, not as a contract violation.
    passed when available on the current code path.
 
    ```bash
-   python3 "$MINDER_MEMORY_BASE/_system/scripts/record_decision_run.py" \
+   MINDER_MEMORY_BASE="<base>" python3 "<base>/_system/scripts/record_decision_run.py" \
        --kind run \
        --run-id "$RUN_ID" \
        --status "$STATUS" \
@@ -289,7 +300,7 @@ constitution reasoning and instead:
 3. Appends a `kind: "followup"` line to the same JSONL via the helper:
 
    ```bash
-   python3 "$MINDER_MEMORY_BASE/_system/scripts/record_decision_run.py" \
+   MINDER_MEMORY_BASE="<base>" python3 "<base>/_system/scripts/record_decision_run.py" \
        --kind followup \
        --run-id "$RUN_ID" \
        --post-confidence "$POST_CONFIDENCE" \
@@ -310,7 +321,10 @@ run are allowed (lens uses the latest).
 
 - Never create a new principle — that is `/minder:mem:capture-candidate`'s job.
 - Never change any frontmatter field except `last_applied:`.
-- Never write outside `0_constitution/` and the console.
+- Write nothing beyond four things: the Evidence Trail line and `last_applied:` of a cited
+  principle, the views Step 1 regenerates, one telemetry line in
+  `_system/state/check-decision-runs.jsonl` with the commit the helper makes of that line, and the
+  answer on the console.
 - Never invent a principle, and never present the universal floor as one of
   the owner's. When nothing is loaded or nothing applies, say so plainly and
   then give the baseline read described above. The two are different claims,
@@ -400,7 +414,7 @@ appear. Missing fields should not appear — use empty arrays / `null`.
 | `query_constitution.py` returns empty (no principles at all) | Emit `verdict: "no-basis"` with `citations: []` and the **baseline read** in the rationale; telemetry `status: "ok"`, `tree_size: 0`. Never `no-match` here — see the invariant above |
 | Principles loaded, none apply | Emit `verdict: "no-match"` with `citations: []` and the **baseline read** in the rationale; telemetry `status: "ok"`, `tree_size: N` |
 | Two tier-1 principles conflict with equal `confidence` | Emit `verdict: "tradeoff"` with both in `between` |
-| `Edit` cannot find `## Evidence Trail` in a cited principle | Telemetry line written with `status: "failed_edit"`, then skill errors out; the principle file is malformed per `CONSTITUTION.md` §4 — fix it, then re-run |
+| A cited principle has no `## Evidence Trail` | Telemetry line written with `status: "failed_edit"`, then skill errors out; the principle file is malformed per `CONSTITUTION.md` §4 — fix it, then re-run |
 | User passes an empty `situation` | Skill asks the user to supply one sentence, then stops; no telemetry line written (no run actually started) |
 | Auto-commit step fails (parallel session holds git lock, repo mid-rebase) | Helper writes the JSONL line, prints warning to stderr, returns 0 — JSONL is source of truth; commit picked up later by `/minder:mem:save` |
 | `--record-followup` references unknown run_id | Reject loud; do not append orphan followup line |
@@ -432,12 +446,9 @@ processed records). Therefore:
 
 ## Multi-environment notes
 
-- `MINDER_MEMORY_BASE` env var must resolve to the zettelkasten root.
 - Single-context model: no `CLAUDE_CONTEXT` filter applied. All scopes
   visible locally; consumer filter (`applies_to` includes `claude-code`)
   is the active narrowing.
-- Works from any repo as long as `MINDER_MEMORY_BASE` is set. Scheduler tasks
-  invoke the same way.
 - Opus model selection is declared in the frontmatter (`model: opus`).
   Do not downgrade — the reasoning requires it.
 

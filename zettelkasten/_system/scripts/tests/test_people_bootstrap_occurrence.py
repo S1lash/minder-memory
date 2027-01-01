@@ -83,9 +83,9 @@ PROFILE = """# Profile
 
 | Name (any form) | Canonical id (firstname-lastname) | Role | Org | Relationship |
 |---|---|---|---|---|
-| {how you call them} | {ivan-petrov} | {their role} | {their org — leave empty for personal-context relations} | {colleague / friend / mentor / family / partner / ...} |
+| {how you call them} | {ivan-petrov} | {their role} | {their org — leave empty for personal-context relations} | {colleague / neighbour / mentor / family / partner / ...} |
 | Ивантест Новиков | ivantest-novikov | руководитель проекта | example-org | colleague |
-| Олятест |  |  |  | friend |
+| Олятест |  |  |  | neighbour |
 
 ## Projects you care about (optional, helpful)
 
@@ -108,7 +108,7 @@ class ProfileOccurrencesTests(unittest.TestCase):
     def test_relationship_goes_to_role_hint(self):
         work, personal = self.occurrences()
         self.assertEqual(work["role_hint"], "руководитель проекта, colleague")
-        self.assertEqual(personal["role_hint"], "friend")
+        self.assertEqual(personal["role_hint"], "neighbour")
 
     def test_fields_of_the_row(self):
         work, personal = self.occurrences()

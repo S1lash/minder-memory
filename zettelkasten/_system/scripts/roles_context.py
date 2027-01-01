@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What one role is given — the assembled prompt for a single run.
 
-Reads, never writes. Six parts in a fixed order, each starting on its own
+Reads, never writes. Seven parts in a fixed order, each starting on its own
 line so a mechanic and an instruction can never share one:
 
 1. `_system/roles/_run-frame.md`, rendered. Engine-owned, ships as a
@@ -14,15 +14,18 @@ line so a mechanic and an instruction can never share one:
    for, and an invitation to fail over credentials it never had.
 2. `_system/roles/_minder.md` verbatim, or a marker. It is prose, and a role
    can still do useful work without it.
-3. `_system/views/constitution-core.md` verbatim, only when the role asked
+3. `AGENTS.local.md`, the owner's own rules for agents in this clone, whole.
+   The role's session loads no instruction file, so without this part the
+   owner's local rules would hold everywhere but in roles. Absent → no part.
+4. `_system/views/constitution-core.md` verbatim, only when the role asked
    for it, or a marker. A derived view's absence means the owner never
    regenerated it, not that the install is broken — deliberately a different
    posture from the run frame.
-4. The previous run line. Without it a role cannot detect that its
+5. The previous run line. Without it a role cannot detect that its
    predecessor died mid-flight, and it will redo an already-performed
    outward act.
-5. The role's own body, verbatim and unparsed.
-6. The inventory of its `state/` tree.
+6. The role's own body, verbatim and unparsed.
+7. The inventory of its `state/` tree.
 
 `{{NOW_LOCAL}}` exists because a role whose question is "the last week" must
 not derive today's date from the ambient harness: under an injected `--now`
@@ -46,6 +49,7 @@ decodable is listed as binary and never inlined.
 from __future__ import annotations
 
 import re
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -57,6 +61,8 @@ CONSTITUTION_VIEW_REL_TO_BASE = "_system/views/constitution-core.md"
 
 DEFAULT_BUDGET = 40_000
 
+LOCAL_INSTRUCTIONS_NAME = "AGENTS.local.md"
+LOCAL_UNREADABLE = f"[{LOCAL_INSTRUCTIONS_NAME} cannot be read — say so in your report]"
 MINDER_MISSING = "[_minder.md missing — base conventions unavailable]"
 CONSTITUTION_MISSING = (
     "[constitution-core.md missing — run /minder:mem:regen-constitution]"
@@ -65,6 +71,7 @@ PREVIOUS_RUN_NONE = "[previous run: none]"
 
 SECTION_FRAME = "### RUN FRAME"
 SECTION_BASE = "### BASE CONVENTIONS"
+SECTION_LOCAL = "### LOCAL INSTRUCTIONS"
 SECTION_CONSTITUTION = "### CONSTITUTION CORE"
 SECTION_PREVIOUS = "### PREVIOUS RUN"
 SECTION_ROLE = "### ROLE"
@@ -148,6 +155,28 @@ def _read_utf8(path: Path) -> str | None:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def local_instructions(repo: Path) -> str | None:
+    """This clone's own rules for agents, or `None` where there are none.
+
+    A linked worktree usually has no such file, because the owner wrote it in
+    the main checkout and may never have committed it; then the main one is
+    read. The role itself may not run git and could not find it.
+    """
+    path = repo / LOCAL_INSTRUCTIONS_NAME
+    if not path.exists():
+        try:
+            answer = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        common = Path(repo, answer.stdout.strip())
+        path = common.parent / LOCAL_INSTRUCTIONS_NAME
+        if answer.returncode or common.name != ".git" or not path.is_file():
+            return None
+    text = _read_utf8(path)
+    return LOCAL_UNREADABLE if text is None else text.strip() or None
 
 
 def _header_path(path: Path, repo: Path) -> str:
@@ -278,6 +307,10 @@ def build_context(base: Path, repo: Path, cfg, *, now: datetime,
     parts.append(SECTION_BASE)
     minder = _read_utf8(minder_path(base))
     parts.append(MINDER_MISSING if minder is None else minder.strip())
+
+    local = local_instructions(repo)
+    if local:
+        parts += [SECTION_LOCAL, local]
 
     if cfg.constitution:
         parts.append(SECTION_CONSTITUTION)

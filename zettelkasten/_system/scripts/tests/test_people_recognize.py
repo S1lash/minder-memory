@@ -74,7 +74,7 @@ class RecognizeTests(unittest.TestCase):
 
     def test_recognize_excludes_owner(self):
         out = recognize("Пётр", surname="Синицын")
-        self.assertEqual(out, {"exact": [], "compatible": [], "dismissed_repeat": False})
+        self.assertEqual(out, {"exact": [], "compatible": [], "dismissed_repeat": False, "ask": []})
 
     def test_dismissed_repeat_by_full_name_key(self):
         key = f"{pl.first_key('Саша', V)}|{pl.surname_stem('Бригадиров', V)}"

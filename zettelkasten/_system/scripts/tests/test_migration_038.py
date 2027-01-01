@@ -36,6 +36,7 @@ class Migration038Tests(unittest.TestCase):
         self.root = Path(self._tmp.name) / "repo"
         (self.root / "scripts" / "migrations").mkdir(parents=True)
         shutil.copy(_MIGRATIONS / MIGRATION, self.root / "scripts" / "migrations" / MIGRATION)
+        shutil.copytree(_MIGRATIONS.parent / "lib", self.root / "scripts" / "lib")
         self.mig = self.root / "scripts" / "migrations" / MIGRATION
         scripts = self.root / "zettelkasten" / "_system" / "scripts"
         scripts.mkdir(parents=True)

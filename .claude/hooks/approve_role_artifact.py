@@ -12,7 +12,7 @@ Why a hook rather than a permission rule: a cloud run clones the repository
 fresh, so the workspace is never trusted, and `permissions.allow` in a
 project's settings is documented as "Not used" there. Hooks from the
 repository ARE used in that same situation, which makes this the one
-repository-shippable mechanism that reaches a friend's scheduled run.
+repository-shippable mechanism that reaches a user's scheduled run.
 
 The scope is deliberately narrow. This approves a publish whose source file
 lives under `_system/roles/<role>/`, which is a role's own state directory and

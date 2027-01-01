@@ -14,14 +14,19 @@ disable-model-invocation: false
 
 # /minder:mem:save — Commit and push owner's working changes
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 The owner accumulates changes across `_records/`, `_sources/`, knowledge
 notes, registries, state files, and constitution as they live with the
 system. This skill is the canonical «I'm done for now, sync to my
 remote» step. Replaces the cognitive load of: which files to stage,
 what to write in the message, did I push, should I rebase first.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
 
 ## Arguments
 
@@ -50,25 +55,22 @@ what to write in the message, did I push, should I rebase first.
 
 ## Preconditions
 
-1. Current directory is the Minder Memory repo root (has `.engine-manifest.yml`).
+1. Every command runs from the clone's root (it has `.engine-manifest.yml`).
 2. `origin` remote is configured and reachable.
-3. No other Minder Memory producer skill is currently running. Read **all seven**
-   pipeline locks, in this order, and abort with a clear message naming
-   the conflicting skill if any exists:
-   - `_sources/.processing.lock` → `/minder:mem:process`
-   - `_sources/.maintain.lock` → `/minder:mem:maintain`
-   - `_sources/.lint.lock` → `/minder:mem:lint`
-   - `_sources/.agent-lens.lock` → `/minder:mem:agent-lens`
-   - `_sources/.content.lock` → `/minder:mem:content`
-   - `_sources/.resolve.lock` → `/minder:mem:resolve-clarifications`
-   - `_sources/.roles.lock` → `/minder:mem:roles`
+3. No other run holds the base:
 
-   The full set, not a subset: committing inside a running tick is
-   equally unsafe whichever tick it is. A roles tick is the sharpest
+   ```bash
+   python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for save
+   ```
+
+   Exit 1 → stop with the holder it names. A leftover of a crashed run: ask, and
+   after a yes `locks.py clear <skill>`.
+
+   Committing inside a running tick is equally unsafe whichever tick it is. A roles tick is the sharpest
    case — `roles_guard.py` attributes every write in its diff window to
    the role that is running and reverts what falls outside that role's
    zone, so a commit landing mid-tick is attributed to a role that did
-   not make it. A lock this skill does not read is a lock it walks into.
+   not make it.
 
 This skill does NOT take its own lock — it does not write to Minder Memory
 content files, only to git, plus the rename-only portable-name
@@ -78,6 +80,9 @@ pre-pass in Step 0.5 (file names, never file contents).
 
 ### Step 0.5 — Portable-name pre-pass (inbox only)
 
+Ask again who holds the base, directly before the first change — a run may have
+started since: `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for save`. Exit 1 → stop, nothing was changed.
+
 Before snapshotting, walk `_sources/inbox/{id}/` (immediate children of
 every source folder, plus files one level inside per-item folders). Any
 entry whose name fails `_system/scripts/_common.py::is_portable_name` is
@@ -86,6 +91,29 @@ renamed to `normalize_portable_name(name)` — same SoT and same rules as
 ISO timestamps, etc.) out of git entirely: a raw inbox drop committed
 from a phone or a Mac would otherwise break `git checkout` on a Windows
 device pulling it.
+
+```bash
+python3 - "<base>" <<'PY'
+import sys
+from pathlib import Path
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
+base = Path(sys.argv[1])
+sys.path.insert(0, str(base / "_system/scripts"))
+from _common import is_portable_name, normalize_portable_name
+for source in sorted(p for p in (base / "_sources/inbox").iterdir() if p.is_dir()):
+    entries = sorted(source.iterdir())
+    inner = [f for d in entries if d.is_dir() for f in sorted(d.iterdir()) if f.is_file()]
+    for old in inner + entries:          # what is inside a folder first, then the folder
+        if is_portable_name(old.name):
+            continue
+        name = normalize_portable_name(old.name)
+        if name is None or (old.parent / name).exists():
+            print(f"collision: {old.relative_to(base)}")
+        else:
+            old.rename(old.parent / name)
+            print(f"renamed: {old.relative_to(base)} -> {name}")
+PY
+```
 
 - Renames are autonomous and silent per-item (deterministic pure
   function — ENGINE_DOCTRINE §3.1 autonomous-resolution layer); list
@@ -102,12 +130,26 @@ device pulling it.
 
 ### Step 1 — Snapshot working tree
 
-Run `git -c core.quotepath=false status --porcelain=v1`. The
+First, what must not be committed:
+
+```bash
+bash -c '. scripts/lib/git.sh && git_status_paths' | python3 scripts/scheduler/_resolve_conflicts.py unsettled
+```
+
+A path it prints has a conflict nobody settled: it is unmerged, or holds
+`<<<<<<<` / `>>>>>>>` lines its last commit does not have. Stop, in `--auto` too, and
+commit nothing: name the files and take the owner through
+`/minder:mem:sync-data` Step 5. Committed, the markers would reach every device as
+part of the note. A conflict quoted in a code block and a heading underlined with
+`=======` are not printed.
+
+Run `git -c core.quotepath=false status --porcelain=v1 -uall`. The
 `core.quotepath=false` is load-bearing: with the default (`true`) git
 octal-escapes non-ASCII bytes in the output (a Cyrillic filename becomes
 `"…\320\222…"`), and a later `git add` of that escaped string fails with
 «pathspec did not match». With it off, paths print as raw UTF-8 (spaces still
-wrap a path in quotes, which you strip). Build a categorisation:
+wrap a path in quotes, which you strip). `-uall` names each file of a new folder. An
+entry `old -> new` is two paths: both are committed. Build a categorisation:
 
 | Category | Path globs | Default action |
 |---|---|---|
@@ -117,15 +159,22 @@ wrap a path in quotes, which you strip). Build a categorisation:
 | constitution | `zettelkasten/0_constitution/{axiom,principle,rule}/**` | stage |
 | system-data | `zettelkasten/_system/{SOUL,TASKS,CALENDAR,POSTS}.md`, `_system/registries/*.md`, `3_resources/people/PEOPLE.md`, `1_projects/PROJECTS.md` | stage |
 | state | `zettelkasten/_system/state/**` | stage |
-| views | `zettelkasten/_system/views/**` | stage |
-| engine | any path matching `engine:` in `.engine-manifest.yml` | **refuse unless `--include-engine`** |
+| views | `zettelkasten/_system/views/**`, `_system/agent-lens/**` | stage |
+| roles | `zettelkasten/_system/roles/**` (what the `engine` row prints is not among them) | stage |
+| engine | the paths the command below prints — a lens the owner made is not among them and is staged as system-data | **refuse unless `--include-engine`** |
 | other | anything else (e.g. ad-hoc owner files) | stage and flag for review |
+
+```bash
+bash -c '. scripts/lib/git.sh && git_status_paths' | python3 scripts/scheduler/_classify_paths.py --engine
+```
 
 If `engine` paths are dirty and `--include-engine` not passed:
 - **Interactive mode:** abort with: «engine paths have local edits —
-  these belong upstream. Use `/minder:mem:update` to pull, contribute upstream
-  via `CONTRIBUTING.md`, or pass `--include-engine` if you intentionally
-  maintain a local fork». List the dirty engine paths.
+  the next update overwrites them. Use `/minder:mem:update` to restore
+  upstream's copy; for a defect, keep a contribution note instead
+  (`docs/upstream-sync.md → While an engine fix is pending`); pass
+  `--include-engine` only in a clone the engine is developed in — the
+  source repository or a fork of it». List the dirty engine paths.
 - **`--auto` mode:** do NOT abort. Skip engine paths from staging
   (they remain dirty in working tree), append a one-line note to
   `_system/state/CLARIFICATIONS.md` under `### Scheduler failures` —
@@ -147,6 +196,8 @@ Heuristic, not LLM-generated unless category is mixed/unclear:
 | Only `state` | `state: routine update` |
 | Only `system-data` | `system: edit <PEOPLE\|PROJECTS\|...>` (most-changed first) |
 | Only `constitution` | `constitution: <N> principle(s) edited` |
+| Only `roles` | `roles: <role name(s)> updated` |
+| `engine`, always a commit of its own | `engine: <what changed>` |
 | Mixed routine (`records` + `state` + `system-data`) | `process batch: <N> records, registries refreshed` |
 | Mixed broad | `routine save: <N> file(s) across <K> areas` |
 
@@ -171,6 +222,11 @@ delivery, and `/minder:mem:lint` A.15 names any `[scheduled]` commit that lacks 
 
 ### Step 3 — Show summary
 
+With `--include-engine` and both kinds changed, show two commits, each with its files
+and its message: engine first, then owner data. They never share one:
+the engine's changes are released, the owner's are not. `--message` is for the owner data;
+ask for the engine's.
+
 Render compact:
 
 ```
@@ -188,8 +244,10 @@ Render compact:
 
 ### Step 4 — Apply
 
-- `y` (or `--auto`) → `git add <staged paths>` then `git commit -m "<message>"`
-  then, unless `--no-push` or owner picked `s`, `git push origin <current-branch>`.
+- `y` (or `--auto`) → `git add -- <paths>` then `git commit -m "<message>" -- <paths>`,
+  the same paths in both: a bare `git commit` would also take whatever stood in the index
+  before. For two commits do this twice, once per kind. Then,
+  unless `--no-push` or owner picked `s`, `git push origin <current-branch>`.
 - If push fails on rejection (non-fast-forward) — do NOT force.
   Suggest: «remote has new commits. Run `/minder:mem:sync-data` first, then
   re-run `/minder:mem:save`.» Exit non-zero.
@@ -227,21 +285,23 @@ Run `/minder:mem:save` again (without `--no-push`) when ready.
 
 ## Idempotency
 
-- No staged changes and clean tree → skill prints «nothing to save» and
+- Clean tree, no commit ahead of `origin/<branch>` → skill prints «nothing to save» and
   exits 0.
-- Already-pushed commit + clean tree → same.
+- Clean tree, commits not pushed yet (a sync that was settled, a `--no-push`) → no new
+  commit: name them, ask, push (`--auto` pushes, `--no-push` ends here).
 - Re-running after a successful save → no-op.
 
 ## Output files
 
-None. Only side-effect: a single commit on the current branch +
-optionally a push.
+None. Only side-effect: one commit on the current branch, two when engine paths are
+included, + optionally a push.
 
 ## Failure modes
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| «engine paths have local edits» | Owner edited an engine file | Re-run with `--include-engine`, or revert engine path |
+| «engine paths have local edits» | Owner edited an engine file | Restore upstream's copy with `/minder:mem:update` and keep the change as a contribution note (`docs/upstream-sync.md → While an engine fix is pending`); `--include-engine` only in a clone the engine is developed in (the source repository or a fork) |
+| «a conflict is not settled in …» | A sync left both versions in the file | `/minder:mem:sync-data` Step 5 |
 | «remote has new commits» (push rejected) | Another device pushed first | Run `/minder:mem:sync-data`, then `/minder:mem:save` again |
 | «no upstream branch» | Branch never pushed | Skill runs `git push -u origin <branch>` automatically on first push |
 | «authentication failed» | Bad credentials / SSH key | Surface git's error verbatim; this skill does not diagnose auth |

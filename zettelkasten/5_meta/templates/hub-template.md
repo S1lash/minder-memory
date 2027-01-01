@@ -44,7 +44,7 @@ first_mention: YYYY-MM-DD
 last_mention: YYYY-MM-DD
 cadence: {daily|weekly|sporadic}
 
-status: {active|dormant|resolved}
+status: {active|dormant|resolved|archived}
 priority: {high|normal|low}
 
 tags:

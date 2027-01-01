@@ -17,10 +17,11 @@ Hubs with `chronological_map_mode: curated` (or absent: default `curated`
 for backward-compat) are SKIPPED. Those keep their hand-curated maps.
 
 Usage:
-    python3 render_hub_maps.py [--root <path>] [--apply] [--hub <hub-id>]
+    python3 render_hub_maps.py [--root <path>] [--apply | --check] [--hub <hub-id>]
 
 When run without `--apply`, prints proposed changes to stdout (unified
-diff per hub). With `--apply`, writes changes to disk.
+diff per hub). With `--apply`, writes changes to disk. With `--check`,
+writes nothing, prints no diff and exits 3 if any map would change.
 """
 
 from __future__ import annotations
@@ -63,9 +64,8 @@ def _hub_project_id(hub_path: Path) -> str:
     return hub_path.stem.removeprefix("hub-")
 
 
-def _iter_member_notes(root: Path, project_id: str):
-    """Yield (path, frontmatter) for all notes whose `projects:` contains
-    project_id."""
+def _iter_notes(root: Path):
+    """Yield (path, frontmatter) for all notes that name a project."""
     for prefix in SCOPE_INCLUDE:
         base = root / prefix
         if not base.exists():
@@ -76,10 +76,17 @@ def _iter_member_notes(root: Path, project_id: str):
                 continue
             fm, _ = fm_body
             projects = fm.get("projects") or []
-            if not isinstance(projects, list):
-                continue
-            if project_id in projects:
+            if isinstance(projects, list) and projects:
                 yield path, fm
+
+
+def _member_notes(root: Path, project_id: str, read: dict) -> list:
+    """(path, frontmatter) of the notes whose `projects:` contains project_id.
+    `read` keeps the notes from one hub to the next: reading them all is what
+    a run costs, and it costs that once."""
+    if root not in read:
+        read[root] = list(_iter_notes(root))
+    return [(path, fm) for path, fm in read[root] if project_id in fm["projects"]]
 
 
 def _kind_label(fm: dict) -> str:
@@ -210,7 +217,7 @@ def _replace_auto_block(body: str, block_content: str) -> tuple[str, str]:
     return body + sep + full_block + "\n", "appended"
 
 
-def _render_hub(hub_path: Path, root: Path) -> dict | None:
+def _render_hub(hub_path: Path, root: Path, read: dict | None = None) -> dict | None:
     """Return event dict or None if hub is skipped."""
     fm_body = read_frontmatter(hub_path)
     if fm_body is None:
@@ -222,7 +229,7 @@ def _render_hub(hub_path: Path, root: Path) -> dict | None:
         return {"hub": hub_path.name, "skipped": f"mode={mode}"}
 
     project_id = _hub_project_id(hub_path)
-    members = list(_iter_member_notes(root, project_id))
+    members = _member_notes(root, project_id, {} if read is None else read)
 
     excluded_ids = list(fm.get("excluded_from_map") or [])
     excluded_reasons = list(fm.get("excluded_from_map_reasons") or [])
@@ -269,8 +276,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=None,
                         help="Minder Memory base path (defaults to repo_root(), the zettelkasten base).")
-    parser.add_argument("--apply", action="store_true",
-                        help="Write changes to disk. Without this flag, only diff is printed.")
+    how = parser.add_mutually_exclusive_group()
+    how.add_argument("--apply", action="store_true",
+                     help="Write changes to disk. Without this flag, only diff is printed.")
+    how.add_argument("--check", action="store_true",
+                     help="Exit 3 if any map would change; never write.")
     parser.add_argument("--hub", type=str, default=None,
                         help="Process a single hub by name (with or without .md). Default: all derived hubs.")
     args = parser.parse_args(argv)
@@ -300,8 +310,9 @@ def main(argv: list[str] | None = None) -> int:
         "applied": args.apply,
     }
 
+    read: dict = {}
     for hub_path in hub_paths:
-        rec = _render_hub(hub_path, root)
+        rec = _render_hub(hub_path, root, read)
         if rec is None:
             continue
         if "skipped" in rec:
@@ -315,13 +326,13 @@ def main(argv: list[str] | None = None) -> int:
             summary["hubs_changed"] += 1
         event = {k: v for k, v in rec.items() if not k.startswith("_")}
         print(json.dumps(event, ensure_ascii=False))
-        if rec["changed"] and not args.apply:
+        if rec["changed"] and not (args.apply or args.check):
             _emit_diff(rec)
         if args.apply and rec["changed"]:
             _apply(rec)
 
     print(json.dumps(summary, ensure_ascii=False), file=sys.stderr)
-    return 0
+    return 3 if args.check and summary["hubs_changed"] else 0
 
 
 if __name__ == "__main__":

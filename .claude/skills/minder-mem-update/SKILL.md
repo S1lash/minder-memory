@@ -2,34 +2,39 @@
 name: minder:mem:update
 description: >
   Pull engine updates from `upstream` (the public skeleton repo) into
-  the owner's clone — interactive wrapper around `scripts/sync_engine.sh`.
-  Reads `.engine-manifest.yml`, fetches upstream, computes VERSION
-  delta, lists pending migrations from `scripts/migrations/`, detects
-  local divergence on engine paths (where the owner customised), shows
-  a per-path diff preview, asks for confirmation before overwriting,
-  applies migrations in order, and surfaces follow-ups (re-run
-  install.sh, regen constitution view). Never touches `template:` or
-  data paths. Default UX for non-technical owners; bash script remains
-  for CI / power users. Closes with a short, personalized benefit-first
-  digest — what the update actually delivers for THIS owner, aligned to
-  how they read, honest about marginal / technical changes, with detail
-  on request.
+  the owner's clone, with a preview and the owner's word on every file
+  they changed themselves. Fetches the release, compares every engine
+  file (`scripts/lib/landing.py`, the same decisions as
+  `scripts/sync_engine.sh`), lists pending migrations, lands the files,
+  runs the migrations, refreshes the wiring in the owner's home, checks
+  the result and proposes one commit of exactly the files that changed.
+  Never touches `template:` or data paths. Default UX for non-technical
+  owners; the shell script remains for CI / power users. Closes with a
+  short, personalized benefit-first digest — what the update actually
+  delivers for THIS owner, aligned to how they read, honest about
+  marginal / technical changes, with detail on request.
 disable-model-invocation: false
 ---
 
 # /minder:mem:update — Pull engine updates from upstream
 
-Engine = code, prompts, scripts, spec docs. Friend's clone owns engine
-paths in their `main`, but they flow upstream → friend via this skill.
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
+Engine = code, prompts, scripts, spec docs. The user's clone owns engine
+paths in their `main`, but they flow upstream → user via this skill.
 Data (records, knowledge, registries, constitution principles) is never
 touched.
 
-`scripts/sync_engine.sh` does the same thing without prompts — use that
-in CI or when scripting. This skill is the interactive default.
-
-**Documentation convention:** on any edit to this SKILL, follow
-`_system/docs/CONVENTIONS.md` — the file describes current behaviour,
-no version / phase / rename-history narratives.
+`scripts/sync_engine.sh` takes the same steps without prompts — use that
+in CI or when scripting. This skill is the interactive default. What happens
+to each file is decided by `scripts/lib/landing.py` for both: never re-decide
+it here with git commands of your own.
 
 ## Arguments
 
@@ -37,26 +42,23 @@ no version / phase / rename-history narratives.
 - `--remote <name>` — default `upstream`
 - `--branch <name>` — default `main`
 - `--dry-run` — show plan, apply nothing
-- `--yes` — skip per-path confirmations (still aborts on dirty engine
-  paths or unknown migrations)
+- `--yes` — skip the confirmations; a file the owner changed is kept. What
+  stops an update still stops it. Typed by the owner for this update, it is also their
+  yes to connect Codex, unless they have said no before (Step 6.6)
 - `--no-migrations` — apply file overwrites only, skip running scripts
   under `scripts/migrations/`
 
 ## Preconditions
 
 1. Repo root has `.engine-manifest.yml` and `integrations/VERSION`.
-2. No pipeline lock present under `_sources/` — `.processing.lock`,
-   `.maintain.lock`, `.lint.lock`, `.agent-lens.lock`, `.content.lock`,
-   `.roles.lock`, `.resolve.lock`. Abort naming the one found.
-3. Working tree clean on engine paths (script-style requirement —
-   uncommitted engine edits would be lost). Say the wider version out loud
-   before an update that crosses 1.0.0: migration 032 rewrites the product
-   name in **every file in the clone**, engine and owner data alike, including
-   notes the owner has open and has not committed. That is the contract and it
-   is reversible — git holds the previous text under the old name — but an
-   owner who is told afterwards reads it as data loss. Ask them to commit what
-   they are in the middle of; if they proceed anyway, carry the migration's own
-   count of what it rewrote unsaved into the digest at Step 8.
+2. No run holds the base: `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for update`.
+   Exit 1 → stop with the holder it names. `sync_engine.sh` asks again itself before
+   it writes. A leftover of a crashed run: ask, and after a yes
+   `locks.py clear <skill>`. A clone without that program goes on.
+3. Uncommitted changes to **engine** files stop the update (Step 1 names them);
+   notes may stay open. A clone below `1.0.0` is the exception: read
+   `docs/upgrade-1.0.0.md` → «Before the update» of the release first
+   (`git show <commit>:docs/upgrade-1.0.0.md`, after Step 1).
 4. `upstream` remote configured. If missing — offer to add it
    interactively:
    ```
@@ -67,88 +69,107 @@ no version / phase / rename-history narratives.
 
 ## Pipeline
 
-### Step 1 — Fetch upstream
+Run every command from the repository root. `<commit>` below is always the one
+commit Step 1 pinned: never write the branch name in its place, because the
+branch can move while the owner is reading. Shell variables do not outlive one
+command, so set `plan` and `list` as in Step 1 again wherever they are used.
 
-```
-git fetch <remote> <branch>
-```
-
-### Step 1.5 — Repair the updater before trusting it
-
-**Runs on every update, before anything else is read.** Land `scripts/` from
-upstream first, then re-read the manifest, the migration list and the ledger
-helpers from the copy that just arrived.
+### Step 1 — Fetch, pin, compare
 
 ```bash
-git checkout <remote>/<branch> -- scripts/
+plan="$(git rev-parse --git-dir)/minder-update.plan"
+list="$(git rev-parse --git-dir)/minder-update.list"
+bash scripts/lib/interpreter.sh scripts/lib/landing.py plan --remote <remote> --branch <branch> > "$plan"
+bash scripts/lib/interpreter.sh scripts/lib/landing.py pick --plan "$plan" --to "$list"
 ```
 
-Why this is unconditional and first. The engine's update machinery ships
-*through* the update. A clone carrying a broken copy of that machinery can
-never receive its own repair by the normal path — which is exactly what
-happened to a Windows clone whose `sync_engine.sh` silently applied nothing for
-weeks, including the fix for itself. Refreshing `scripts/` before reading it
-makes the updater self-repairing from **any** prior version, permanently. That
-property is the point; the specific bug that revealed it is not.
+`plan` writes nothing into the tree. Its first two lines are the pinned
+`commit` and the `version` here and there; then one line per engine file.
+`pick` turns them into the list of files that land and says what stands in
+the way. With `--dry-run` pass the flag to `plan` too, show what `pick`
+printed, preview Step 9 and stop: nothing was written, not even a ref.
 
-This step is safe to do blind:
-
-- `scripts/` is engine surface end to end — it holds no owner data, so there is
-  nothing to lose by taking upstream's copy.
-- Step 4's divergence detection still runs over it afterwards. A friend who
-  deliberately customised something under `scripts/` sees the same
-  keep-or-overwrite prompt they would have seen anyway, one step later.
-- `git checkout <ref> -- <path>` takes no `<ref>:<path>` argument, so it is
-  immune to the MSYS path rewriting that breaks the bash script's own manifest
-  reader on Git Bash. This skill is therefore the recovery path for a clone
-  that the script cannot reach.
-
-If the checkout fails, say so plainly and stop: an updater that cannot update
-itself must not proceed to update everything else.
-
-### Step 2 — VERSION diff
-
-Read `integrations/VERSION` from `HEAD` and from `<remote>/<branch>`.
-
-| Local | Upstream | Action |
+| `pick` | Meaning | What you do |
 |---|---|---|
-| same | same | print «engine already current», exit 0 |
-| local > upstream | (impossible in friend clone) | warn, ask explicit confirm to proceed |
-| local < upstream | upstream ahead | proceed |
-| local < `0.69.0` | any | **the floor** — see below, do not proceed |
+| exit 0 | nothing stands in the way | go on, whatever the two versions are |
+| exit 3, `collision` | the owner keeps a file of their own where the release brings one | stop. Offer to rename theirs, and commit that; then start again |
+| exit 3, `open` | an engine file has uncommitted changes | stop. Commit those files alone (their notes must not go into that commit) or put them back, on the owner's word; then start again |
+| (`plan` itself fails, exit 1) | nothing could be compared: no network, no such branch, or a release with no engine in it. Nothing was written | show its message, which names the cause, and stop. Only when it says that no engine path was found, or the program does not start, go to «A broken updater» below |
 
-**The version floor.** The migration chain starts at `031`; a clone below
-`0.69.0` never reached the shape those migrations assume, so the update is two
-steps and never one. Run the first step as a command, then start this skill
-again from Step 1:
+**Equal versions are no reason to leave.** An earlier update may have been
+interrupted, or run by an older text that did not know a folder the release
+ships. Every step below does nothing when there is nothing to do; run them
+all, and say «engine already current» only when all of them had nothing to do.
+
+A local version **ahead** of upstream does not happen in a user's clone: warn,
+and go on only on the owner's explicit word.
+
+**The version floor.** A local version below `0.69.0` cannot go to the current
+release in one step: the migration chain starts at `031` and assumes a shape
+that clone never reached. Run the first step as a command, commit it, then start
+this skill again from Step 1:
 
 ```bash
-bash scripts/sync_engine.sh --self-heal --branch release/0.69.0
+bash scripts/sync_engine.sh --self-heal --branch release/0.69.0 --remote <remote>
 ```
 
-`--self-heal` puts that release's own `scripts/` in place before running it;
-Step 1.5 has just landed the CURRENT copy, which the floor release's sync would
-refuse as a dirty tree. `scripts/lib/version_floor.py` is the one home of the
-floor version and the branch name; the bash script refuses the same jump.
+With `--dry-run` name that first step and stop: it writes.
+
+`scripts/lib/version_floor.py` is the one home of the floor version and the
+branch name; the bash script refuses the same jump.
+
+**A broken updater.** Where `scripts/lib/landing.py` or `interpreter.sh` is
+missing or fails to start, nothing can be compared, and the repair is a whole
+update. What the owner asked for decides:
+
+- `--dry-run`: stop. Say that no preview is possible, why, and that the repair
+  below would update the clone. Nothing was written, and you run nothing more.
+- `--no-migrations`: the repair runs the migrations too. Say so and go on only
+  on the owner's word; with `--yes` stop.
+- otherwise repair and update in one go, with the remote and branch of this run,
+  `bash scripts/sync_engine.sh --self-heal --remote <remote> --branch <branch>`,
+  then continue at Step 7. It asks nothing and keeps every file the owner changed.
+
+### Step 2 — The update machinery first
+
+`scripts/` lands before anything else of it runs, so a clone with a broken copy
+of the machinery receives its repair, and the migrations and helpers used below
+are the release's own.
+
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py begin --commit <commit>
+bash scripts/lib/interpreter.sh scripts/lib/landing.py pick --plan "$plan" --to "$list" --under scripts/
+bash scripts/lib/interpreter.sh scripts/lib/landing.py land --commit <commit> --paths-file "$list"
+```
+
+From `begin` until the commit of Step 8 the clone keeps a record of what the
+update writes: `land` adds its files, and `landing.py step -- <command>` those of
+the command it runs, whose output and exit code stay its own. A note the owner saves
+meanwhile is not taken in. Run every step below
+that is written that way through it, or its files miss the commit. Exit 70 means
+that the record failed, not the step: show the reason and stop; a rerun goes on.
+Pass on what `begin` says: files of an interrupted update that join this commit,
+and scripts of the owner's that an older updater removed and `begin` gave back.
+
+A file under `scripts/` the owner changed and committed is kept (`=` in the
+output): name it now with the owner's commits on it, and settle it in Step 4 with the
+others. If `land` fails, say so and stop: an updater that cannot update itself
+must not go on to everything else. Running the skill again finishes the landing.
 
 ### Step 3 — Migration inventory
-
-List `scripts/migrations/*.sh` on `<remote>/<branch>` not
-present locally — those between local VERSION and upstream VERSION are
-candidates. Read each migration's first 30 lines (header comment) to
-extract the human-readable summary.
 
 Ask the runner what is pending rather than reading a marker file directly:
 
 ```bash
-python3 scripts/run_migrations.py --dry-run --json
+bash scripts/lib/interpreter.sh scripts/run_migrations.py --inventory
 ```
 
 It returns `{"pending": N, "ran": [{"name", "kind", "outcome"}, ...]}`. The
 ledger (`.engine-migrations.jsonl`, with the legacy flat
 `.engine-migrations-applied` folded in) is its business, not this skill's — one
 owner of "what has run here". Each entry carries the migration's declared
-`kind`, which is what Step 6 acts on.
+`kind`, which is what Step 6 acts on. The header comment of each pending script
+(its first 30 lines) holds the human-readable summary.
 
 Render:
 ```
@@ -165,72 +186,103 @@ Pending migrations:
 [d] show full migration scripts   [n] abort
 ```
 
-### Step 4 — Local divergence detection
+What each answer runs:
 
-For each path in `.engine-manifest.yml` `engine:` section, compute
-`git diff --name-only HEAD <remote>/<branch> -- <path>`. Cross-check
-against owner's local commits touching that path
-(`git log <merge-base>..HEAD -- <path>`).
+- `[y]` — every step below.
+- `[m]` — skips Steps 4 to 5.2 and 6.5: no other file lands, and the version stays.
+- `[f]` — skips Step 6, as `--no-migrations` does; they stay pending for the next update.
+- `[n]` — skips everything below. It leaves `scripts/` landed and uncommitted; say
+  so, and that running the update again goes on from there.
 
-Three sub-cases per path:
+### Step 4 — Files the owner changed
 
-| Local commits touch path | Upstream changed path | Meaning | Default |
-|---|---|---|---|
-| no | no | unchanged | skip silently |
-| no | yes | clean upstream update | overwrite |
-| yes | no | local-only customisation | keep local, no action |
-| yes | yes | **DIVERGENCE** | ask owner |
+The release's own `landing.py` stands in the clone now; let it judge the rest:
 
-For divergence cases — render per-path:
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py plan --remote <remote> --commit <commit> > "$plan"
+bash scripts/lib/interpreter.sh scripts/lib/landing.py pick --plan "$plan" --to "$list"
 ```
-DIVERGENCE: integrations/claude-code/skills/minder-mem-process/SKILL.md
+
+An exit of 3 stops the update here as in Step 1. The files the owner changed
+are the `=` lines of `pick`: `owner-changed`, and `unknown` where a
+shallow history cannot tell (offer `git fetch --unshallow <remote>` and a fresh
+Step 1 first). Everything else lands without a question. A file of which `pick`
+says that the release brings nothing new to it stays, without asking. Where it
+says that a file is no longer the text that runs, tell the owner both paths and
+offer to carry their change over to the new one.
+For each of the others render:
+```
+DIVERGENCE: integrations/skills/minder-mem-process/SKILL.md
   Local commits:    2 (last: «tweak process step 4 wording»)
-  Upstream commits: 5 (since 0.1.0)
   Diff stat (upstream vs local):  +47 -12
 
-  [o] overwrite with upstream  (lose local edits)
+  [o] overwrite with upstream  (your version stays in git history)
   [k] keep local                (skip this file in update)
-  [m] open merge tool           (manual three-way)
+  [m] merge by hand             (keep it now, merge after the update)
   [d] show full diff
 ```
 
-If no `--yes`, owner answers each. With `--yes`, divergence files default
-to `[k] keep local` (safe default — never silently lose work).
+A lens can have been turned on or off by hand in two places: `status:` of its `prompt.md`, and
+its row in `_system/registries/AGENT_LENSES.md`, moved to another table or given another status.
+Does the owner's version of either file differ there, name each such lens and ask whether that
+choice, on as well as off, shall stay. After a yes, and after the update,
+`/minder:mem:agent-lens --switch {id} {active, paused or draft}` keeps it through every
+update, also with `[o]`; an `archived` row becomes `paused`. Nobody has to edit the prompt or the
+table for it again.
 
-### Step 5 — Apply file overwrites
+The commits come from
+`git log --oneline --diff-filter=M <commit>..HEAD -- <path>` — the filter leaves
+out the first commit of a clone made from a template, which only added the file;
+an earlier update's commit in the list is not an edit of the owner's either. The
+diff comes from `git diff HEAD <commit> -- <path>`. Files `pick` names on one
+line are one question with one answer: a skill with its copies in
+`.claude/skills/` and `.agents/skills/`. With `--yes` every such
+file is kept — the safe default never silently loses work. For `[m]`, once the
+update is committed, put the release's text beside the owner's outside the
+repository (`git show <commit>:<path>`), merge with the owner, and commit that
+file alone.
 
-For each path marked overwrite:
+**The entry file.** Where the kept file is `AGENTS.md`, `pick` shows the lines
+that differ, each under its heading (`+` the owner's, `-` the engine's), also
+when the release brings nothing new to it. Do not ask «overwrite or keep» about
+it. Say which of the `+` lines are the owner's own instructions and which are an
+edit of the engine's text, and offer:
+
+- their instructions go, word for word, into `AGENTS.local.md`, which every
+  session here reads and no update replaces;
+- the release's `AGENTS.md` lands (`--take AGENTS.md` in Step 5).
+
+On a yes do both, and save `AGENTS.local.md` with `/minder:mem:save` after the
+update's commit: it is the owner's file and never part of that commit. On a no,
+and with `--yes`, the file stays and nothing is written; name the lines in the
+digest.
+
+### Step 5 — Land the files
+
+One `--take <path>` for each file the owner answered `[o]`:
+
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py pick --plan "$plan" --to "$list" --take <path>
+bash scripts/lib/interpreter.sh scripts/lib/landing.py land --commit <commit> --paths-file "$list"
 ```
-git checkout <remote>/<branch> -- <path>
-```
 
-**`.claude/skills/` — pre-clean before checkout.** Upstream ships this path as
-a real-file tree; a local clone may hold it as symlinks or, on a Windows clone
-(`core.symlinks=false`), as text files masquerading as symlinks. A plain
-`git checkout` then aborts on the file→dir type change. When `.claude/skills`
-is among the overwrite paths, remove it first so the real-file tree lands
-cleanly (it carries no owner data):
-```
-rm -rf .claude/skills
-git checkout <remote>/<branch> -- .claude/skills
-```
-
-For each path marked keep — leave local copy.
-
-For each path absent upstream (deleted in upstream) — leave local copy
-and note «engine path removed upstream — review and delete locally if
-appropriate».
+`land` checks out exactly the files of the list, and removes from `scripts/`,
+`.claude/skills/` and `.agents/skills/` only files the engine shipped there and
+no longer does. A skill, script or note of the owner's beside them stays. Run it
+once more after a failure: it goes on where it stopped.
 
 ### Step 5.1 — Apply retirements
 
 ```bash
-python3 scripts/retire_paths.py
+ENGINE_SYNC_REMOTE=<remote> ENGINE_SYNC_BRANCH=<branch> \
+  bash scripts/lib/interpreter.sh scripts/lib/landing.py step -- \
+  bash scripts/lib/interpreter.sh scripts/retire_paths.py
 ```
 
-Step 5 can only copy what upstream HAS. A path upstream no longer has is never
-walked, so without this every file the engine ever removed stays on the clone —
-dead modules beside live ones, dead tests still collected, a log nothing writes
-that still reads as one that stopped.
+Step 5 can only copy what the release HAS. A path upstream no longer has is
+never walked, so without this every file the engine ever removed stays on the
+clone — dead modules beside live ones, dead tests still collected, a log nothing
+writes that still reads as one that stopped.
 
 The helper removes only what `.engine-manifest.yml` lists under `retired:`, and
 it can refuse for two different reasons that want opposite things from you. The
@@ -243,17 +295,39 @@ exit code says which:
 
 Report what it removed in the closing digest — a file disappearing from an
 owner's clone is something they should read about, not discover. Report what it
-KEPT too, and why: a `retire: kept …` line means a directory the engine retired
-holds files the engine never shipped, so it was left in place with those files
-named. That is the guard working, and it is the only notice the owner gets that
-something of theirs is sitting in a directory the engine has abandoned.
+KEPT too, and why — each `retire: kept …` line says which of these it is, and
+names the history it consulted:
 
-**No `kept` line means say nothing.** Not «nothing of yours was touched», not
-«your files are safe» — the guard only exists from 1.0.8, and a clone that
-passed through 1.0.0–1.0.7 may have had such a directory removed by a release
-that had no guard at all. The engine cannot see what is already gone, so a
-reassurance it cannot check is a claim it must not make. Report what the run
-did; do not characterise what earlier runs did.
+- a retired directory holds files the engine never shipped, or shipped with another
+  text — left in place, those files named; or a file at a retired path whose text the
+  engine never shipped: the owner's own file, or their edit of the engine's. That is the guard working, and it is the only notice the owner gets
+  that something of theirs sits where the engine has abandoned a path;
+- **cannot tell** — the clone's upstream history is shallow and does not show the
+  path. Nothing was deleted; give the owner the `git fetch --unshallow <remote>`
+  command the line names, and run the update again after it;
+- no engine history is reachable — nothing was deleted; the next update with the
+  sync remote fetched answers it;
+- an engine document whose content went to a file this clone does not have as the
+  release ships it — the document stays until that file is here; the next update
+  removes it;
+- the entry's old copy, which the owner changed: while it stands, Claude Code reads
+  it instead of `AGENTS.md`. Offer the owner what the line says: their own rules go
+  word for word into `AGENTS.local.md`, then the file goes with `git rm`, and both are
+  saved with `/minder:mem:save` after the update's commit.
+
+**No `kept` line means say nothing.** Not «your files are safe»: this run cannot
+vouch for what an earlier release removed.
+
+### Step 5.2 — The vault's help pages
+
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py step -- \
+  bash integrations/obsidian/seed.sh --refresh-help
+```
+
+`<vault>/5_meta/help/` holds copies of engine docs; this brings them up to the
+docs that just landed. A failure here never fails the update: put it in the
+Step 8 recovery list with the command.
 
 ### Step 6 — Apply migrations
 
@@ -263,7 +337,9 @@ Otherwise, hand the whole chain to the runner and **capture its combined
 stdout+stderr**:
 
 ```bash
-out="$(python3 scripts/run_migrations.py 2>&1)"; rc=$?
+out="$(ENGINE_SYNC_REMOTE=<remote> ENGINE_SYNC_BRANCH=<branch> \
+  bash scripts/lib/interpreter.sh scripts/lib/landing.py step -- \
+  bash scripts/lib/interpreter.sh scripts/run_migrations.py 2>&1)"; rc=$?
 ```
 
 The runner applies each pending migration in order and records the outcome in
@@ -274,20 +350,17 @@ the ledger. It acts on the migration's declared `kind`:
 | `structural` | abort the chain, record nothing, exit non-zero — the next update resumes at exactly that migration |
 | `heal` | record `partial`, print the failure, **keep going**; retried on the next update |
 
-The `heal` arm is not leniency, it is the fix for a real failure mode: a
-best-effort repair of historical data used to abort the whole update and stay
-unrecorded, so every future update re-ran it and re-aborted at the same point.
-A friend's clone sat unable to update for weeks because of one such repair. A
-repair of old data must never be able to block a future engine update.
+A repair of old data must never be able to block a future engine update.
 
 **A migration that asks you to run a step — do it, never let it scroll past.**
 Some work only a skill or a conversation with the owner can finish; a migration
 leaves it as a request addressed to you to run a `/minder:mem:...` command after
-the update. Collect every such request verbatim into the **Post-update recovery**
+the update, or the engine's own `scripts/sync_engine.sh`. Collect every such request verbatim into the **Post-update recovery**
 list for Step 8, whatever the migration's exit code — a `heal` that keeps asking
 until the work is done exits non-zero on purpose, to be retried. After the Step 8
-commit, run the requested commands in this same session. What they write is owner
-data: it is saved with `/minder:mem:save`, never in the engine commit. A request
+commit, run the requested commands in this same session. What a skill writes is owner
+data: it is saved with `/minder:mem:save`, never in the engine commit;
+`sync_engine.sh` prints the command that commits what it wrote. A request
 that is only shown leaves the work undone.
 
 If the runner exits non-zero, a **structural** migration failed:
@@ -309,21 +382,50 @@ this — is `partial` by design on a first run, and its line says so («runs aga
 on your next update»). Pass those on in the owner's words, without dressing them
 up as something that went wrong.
 
-### Step 6.5 — Derived vault docs (already done by the sync script)
+### Step 6.5 — Engine text inside the owner's registries
 
-`sync_engine.sh` refreshes `<vault>/5_meta/help/` right after the migration
-chain — the four files there are copies of engine docs, so an update that
-rewrote their sources has to rewrite them too. There is nothing to run here;
-this step exists so the reader knows those files moved and why.
+Some registries hold the engine's explanations beside the owner's rows. The
+program brings the engine's part to this release and leaves every row alone:
 
-It lives in the sync script rather than in this skill because the script is
-what BOTH update paths run: this skill wraps it, and a friend using the CLI
-directly gets the same convergence. Wiring it here alone would have left the
-documented power-user path frozen.
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py step -- \
+  bash scripts/lib/interpreter.sh scripts/lib/spec_sections.py --apply --template-ref <commit>
+```
 
-If the sync output carried `warning: vault help docs not refreshed`, put it in
-the Step 8 recovery list with the command it names. A stale help doc never
-fails an update.
+Exit 1 names a file and the sections of it that hold the owner's own wording:
+those were left as they are. Offer to move the owner's lines below the table or
+into a note, on their word; it never fails the update.
+
+### Step 6.6 — The wiring in the owner's home
+
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py step -- \
+  bash integrations/claude-code/install.sh --if-present
+bash integrations/claude-code/install.sh check --if-present
+```
+
+**Codex is the owner's to answer.** When the output says that Codex is not connected, nothing was written for
+it. Connected, it works by the owner's rules and core principles and sends their text, sensitive principles
+included, to OpenAI in every session (`docs/privacy.md → Codex`). Tell the owner exactly that, ask, and **wait
+for their answer; never choose for them**. Then run their answer, through `landing.py step --` as above:
+
+- yes: `bash integrations/claude-code/install.sh --with codex`
+- no: `bash integrations/claude-code/install.sh --without codex`
+- no answer, or nobody there to ask: run neither. That is no fault, the update is complete, and the next one
+  asks again. Say in the digest that Codex waits for an answer.
+- the owner typed `--yes` for this update: `bash integrations/claude-code/install.sh --if-present --yes`. It connects Codex
+  unless they have said no before; an earlier no stands. When Codex is connected by it, the digest says so in
+  plain words: that it is, that it sends the text to OpenAI, and the command that leaves it out. A `--yes`
+  you added yourself is not theirs.
+
+An answer is remembered. A refusal given to an installer older than 1.9.0 left no trace, so ask even when they
+say they refused before the update.
+
+`--if-present` refreshes the wiring only where THIS clone is the one installed
+on the machine. Exit 3 says that another clone is wired, or none, or that the
+owner unwired it: no fault of the update, so say it in one line and leave it.
+Anything else `check` finds goes into Step 7.2 with the action it names; never pass
+`--take-over` or `--force-clone` without the owner's explicit word.
 
 ### Step 7 — Follow-up detection
 
@@ -331,88 +433,19 @@ Inspect what changed:
 
 | Pattern in changed files | Recommendation |
 |---|---|
-| `integrations/claude-code/{rules,commands,skills}/**` changed | «Re-run `bash integrations/claude-code/install.sh` to refresh `~/.claude/` symlinks.» |
-| `HOT_FILES` in `integrations/claude-code/install.sh` gained a row (a new global file) | «Re-run `bash integrations/claude-code/install.sh` — a new global file shipped and needs its `~/.claude/minder-memory/` link plus its `@`-import in the managed block.» A migration may already have done it; say so rather than repeating the ask when `~/.claude/minder-memory/<name>` resolves |
 | Any file under `0_constitution/` engine paths or constitution tooling changed | «Run `/minder:mem:regen-constitution` to refresh views.» |
 | `_system/scripts/**` changed | «Run tests: `pytest zettelkasten/_system/scripts/tests/`.» |
-| A NEW file added under `integrations/claude-code/scheduler-prompts/**` (git status `A`) | «A new scheduled job shipped — set up a new `/schedule` routine for it (see `docs/scheduling.md` for the cron slot + its loader prompt).» |
-| ANY file under `integrations/claude-code/scheduler-prompts/**` changed (git status `M`) | Run the routine reconciliation below. Do **not** emit a bare «re-paste the prompt» line — the owner cannot act on it without knowing which of their routines it means |
+| A NEW file added under `integrations/scheduler/**` (git status `A`), unless the clone had a file of that name under `integrations/claude-code/scheduler-prompts/` before: that is the same job at its new place, and saved loaders keep working | «A new scheduled job shipped — set up a new `/schedule` routine for it (see `docs/scheduling.md` for the cron slot + its loader prompt).» |
+| ANY file under `integrations/scheduler/**` changed (git status `M`) | Follow `docs/scheduling.md` → «When an update changed a prompt file»: it finds which of the owner's routines hold an old copy, and offers to update them. Do **not** emit a bare «re-paste the prompt» line — the owner cannot act on it without knowing which of their routines it means |
 
-### Step 7.1 — Routine reconciliation (only when a prompt file changed)
-
-A scheduler holds the prompt text it was given, verbatim and forever. So a
-changed prompt file reaches a running routine only if that routine reads the
-file (a **loader**) — and if it holds a pasted **body**, that copy is now the
-older of the two and the tick is running an old release's contract against a
-current engine.
-
-**Identify by CONTENT, never by name.** Routine names are the owner's own —
-`minder-mem-lint`, `minder-memory: lint (nightly)`, `nightly cleanup`, anything. Matching
-on a name the engine invented is how this step silently skips the routine that
-needed it most, or edits one that has nothing to do with Minder Memory.
-
-1. List the owner's routines. In Claude Code that is the `RemoteTrigger` tool
-   (`{action: "list"}`); load it with `ToolSearch select:RemoteTrigger`. If it
-   is unavailable — another runtime, no cloud routines, tool not present — say
-   so plainly, list the changed prompt FILES, and stop. Never guess.
-2. Classify each routine by its stored prompt text:
-   - **Loader** — it names a path under
-     `integrations/claude-code/scheduler-prompts/`. Already self-updating;
-     report it as up to date and change nothing.
-   - **Pasted body** — it matches one of the shipped prompt files (compare
-     against each file's content; the best match at high similarity is the
-     tick it is, whatever it is called). Report it as stale, naming the
-     routine's own name and id **and** which tick it is.
-   - **Neither** — not a Minder Memory routine. Leave it entirely alone and do not
-     mention it as an action item.
-3. **Check every stale routine for owner customisation before touching it.**
-   Diff its stored prompt against the shipped file it matched. Anything present
-   in theirs and absent from the file is the owner's, and overwriting it is
-   data loss — surface what you found and let them decide.
-
-   The case that must never be got wrong is a **credential in the prompt
-   body**. The engine's own instruction is that `MINDER_MEMORY_ROLES_KEY` belongs in the
-   routine's environment config, but an owner may well have put it in the
-   prompt instead, and a blind replace silently kills every role that reaches
-   an outside service — with nothing in the failure that points back here.
-   So: carry any such line into the new prompt **verbatim**, so the routine
-   keeps working, and then tell the owner it would be safer in the environment
-   config and offer to help move it. Never print the value back to them, into
-   a log, or into a commit — say *that* a credential was found and carried,
-   not what it is.
-
-4. Lead with the offer, not with the mechanics. The owner does not need to
-   know what a loader is: **«your scheduled routines need updating — want me to
-   do it?»** is the whole message, plus which of their routines it touches.
-   Explain the how only if they ask. Changing a live schedule is an external
-   action — act only on an explicit yes.
-5. When switching: replace the prompt content ONLY. Preserve name, cron,
-   enabled, environment, model, tool allowlist, sources, notification settings
-   and the event uuid — send them back unchanged in the update body. Verify by
-   reading the routine back after the write.
-6. Prefer proving it once over switching several at a time: convert the
-   cheapest routine first, trigger a run, read its log, and convert the rest
-   only after that run shows the loader was read and followed.
-
-This procedure is the standing answer for **every** future prompt change, not
-just this one. After a routine holds the loader, step 2 finds it already current
-and there is nothing to ask — which is the whole point of the loader.
-
-### Step 7.2 — Upgrade checklist (when the update crosses 1.0.0)
+### Step 7.1 — When the update crosses 1.0.0
 
 When `version_before` is below `1.0.0` and `version_after` is at or above it,
-walk `docs/upgrade-1.0.0.md` with the owner, item by item, in order — first the
-proofs that the update itself landed (skills, rule, managed block, remote,
-clone, dashboard, version), then everything the rename touched that lives
-OUTSIDE the repository; every item names what you do on your own, what you
-need the owner for, and the proof that closes it. Do the routine environment (item 10) first: until the
-credential key is renamed there, every role that reaches an outside service
-fails at its next tick. Never print, log or quote a credential value; rename
-the key and send the routine back otherwise unchanged. Report the checklist as
-a table of items with «closed» / «open — needs the owner: …», and do not call
-the update finished while an item is open without the owner having said so.
+`docs/upgrade-1.0.0.md` belongs to this update: walk its lists with the owner,
+and take from it what the Step 9 digest must say. Do not call the update
+finished while an item is open without the owner having said so.
 
-### Step 7.3 — Post-update self-check
+### Step 7.2 — Post-update self-check
 
 Before the owner is told anything, prove from the filesystem that the update
 did what it should have. What an update gets wrong is usually an ABSENCE — a
@@ -422,7 +455,7 @@ succeeded at the wrong thing is recorded `applied` and never runs again, so the
 proof has to be gathered now, by the run that made the change.
 
 ```bash
-python3 scripts/check_update.py            # add --json for the machine-readable report
+bash scripts/lib/interpreter.sh scripts/check_update.py    # --json: the machine-readable report
 ```
 
 The probes live in that script, not here, for two reasons: a probe described in
@@ -433,30 +466,20 @@ global-file / command / agent links, that nothing of the engine's remains in
 `~/.claude/rules/`, the skill count, leftovers and foreign dangling links
 under the harness home, the residue
 grep of `docs/upgrade-1.0.0.md` row 7, conflict markers, the dashboard,
-`_sources/`, the roles list and credential store, and the migration ledger.
-Each probe answers `ok` / `fail` / `skip`; the exit code is 0 when nothing
-failed, 1 when something did, 2 when the check could not run at all.
+`_sources/`, the roles list and credential store, the migration ledger,
+older names whose copy differs from the path the engine runs, and
+the spec sections of the spec-bearing registries (`AUDIENCES.md`,
+`DOMAINS.md`) against the engine's text. Each probe answers `ok` / `fail` /
+`warn` / `skip` — `warn` is reported and never a failure: its evidence names
+the step that closes it, and that is what you tell the owner. The exit code is
+0 when nothing failed, 1 when something did, 2 when the check could not run at
+all.
 
-**Two things the script cannot reach**, because they are read through the
-scheduler tool rather than the filesystem — do them yourself, here:
-
-- The script's credential probe runs the roles preflight for you. If you run
-  `roles_run.py validate` yourself in an ordinary shell it will also report that
-  `MINDER_MEMORY_ROLES_KEY` is not set — that is about the shell you are
-  standing in, not about the clone: the key lives in the scheduler's
-  environment. Only findings that name a **secret** are the update's business,
-  and the probe already filters to those.
-- Read each cloud routine back. The prompt body must name no command under the
-  former product namespace, and no environment KEY may still carry the former
-  product name or its `_ROLES_KEY` spelling. Never read, print or quote a
-  value — only key names.
-- Read each `role.md`. The engine's own names inside a role — the credential
-  and base environment variables, the slash commands, the skeleton repository
-  name — were already rewritten by the rename migration, so they need nothing
-  from you. What is left for the owner is only what names THEIR repository,
-  THEIR folder, or an outside service: those the engine leaves whole on
-  purpose, and only the owner knows whether the thing on the other end still
-  answers to that name. Raise them; do not rewrite them.
+The script's credential probe runs the roles preflight for you. If you run
+`roles_run.py validate` yourself it will also report that
+`MINDER_MEMORY_ROLES_KEY` is not set — that is about the shell you are standing
+in: the key lives in the scheduler's environment. Only findings that name a
+**secret** are the update's business.
 
 **Judgement.**
 
@@ -465,18 +488,14 @@ scheduler tool rather than the filesystem — do them yourself, here:
 - A `fail` that names an **engine** file — anything the manifest ships — is a
   defect of the check, not of the clone. Report it and leave the file alone.
   Editing a shipped file to satisfy a probe makes that path differ from
-  upstream forever, and the next sync refuses the tree; you would have traded a
-  wrong answer for a broken update channel.
+  upstream forever, and every later update keeps it as the owner's own; you
+  would have traded a wrong answer for a file that stops receiving fixes.
 - Two exceptions you do not act on: a remote that did not answer (nothing local
   fixes an offline host), and a credential that lives outside the repository.
 - Never repoint a remote other than the one the engine syncs from.
 - A `skip` is not a pass. Say which question could not be asked, and why, if it
   matters to the owner.
-- The former name surviving in the places the residue grep excludes is correct —
-  say nothing about them.
-- `git status` must show only what this update produced. If the rename migration
-  rewrote files the owner had not saved, name them; its own output carries the
-  count.
+- `git status` must show only what this update produced and what was open before.
 
 **What the owner sees:** one line — «checked everything after the update — all
 wired» — plus what you fixed, plus the one thing that needs them, if any. No
@@ -485,10 +504,28 @@ them.
 
 ### Step 8 — Stage + propose commit
 
-`git add` all overwritten paths + the migration ledger
-(`.engine-migrations.jsonl`, and the legacy `.engine-migrations-applied` if the
-clone still carries it) + `integrations/VERSION` (if changed). Do NOT push —
-push is `/minder:mem:save`'s job.
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py changed
+```
+
+This names every file the update wrote, the migrations' and the ledger's among
+them. A file `left to you` changed while the update ran, and the update cannot
+account for its whole text: a note the owner saved meanwhile, or a file with both
+hands in it. It stays out of the commit. Name it to the owner; a note goes with
+`/minder:mem:save`, an engine file is committed alone, on their word. Commit
+exactly the others; never `git add` a folder, and never the owner's open notes:
+
+```bash
+bash scripts/lib/interpreter.sh scripts/lib/landing.py commit --message "<message>"
+```
+
+Do NOT push — push is `/minder:mem:save`'s job. An empty list means nothing
+to commit.
+
+After the commit run `bash integrations/claude-code/install.sh --if-present` once
+more: the links of this machine follow a moved source, and a skill new in this
+release (`waiting` until then), only once it is committed, so that an update thrown
+away leaves none dead.
 
 Render:
 ```
@@ -503,10 +540,9 @@ Proposed commit:
 
   - <N> engine paths refreshed from upstream/main
   - migrations: 0001-example-structural, 0002-example-heal
-  - kept local: integrations/claude-code/skills/minder-mem-process/SKILL.md
+  - kept local: integrations/skills/minder-mem-process/SKILL.md
 
 Follow-ups:
-  • run bash integrations/claude-code/install.sh
   • run /minder:mem:regen-constitution
   • run pytest zettelkasten/_system/scripts/tests/
 
@@ -516,8 +552,7 @@ Follow-ups:
     run a /minder:mem:... command>
   (Omit this block entirely when no migration asked for one.)
 
-[y] commit now   [m] edit message   [s] stage only, I'll commit
-[n] unstage and abort
+[y] commit now   [m] edit message   [n] leave the files uncommitted
 ```
 
 After commit, suggest `/minder:mem:save` for push (skill itself never pushes).
@@ -531,22 +566,24 @@ this step does not sell the product, it sells the *value that just
 landed*.
 
 **When it runs:**
-- No-op (already current, nothing applied) → skip entirely.
+- No-op (every step had nothing to do) → skip entirely.
 - `--dry-run` → render as a PREVIEW ("here is what you'd get if you
   update"), present-tense-conditional instead of past-tense.
 - `--yes` / non-interactive → still print the digest; only the
   interactive "ask more" prompt is skipped.
 
+Where Step 6.6 connected Codex, or Codex still waits for an answer, the digest says it.
+
 **Source — what changed (in this order):**
-1. `git show <remote>/<branch>:docs/CHANGELOG.md` — the user-readable
+1. `git show <commit>:docs/CHANGELOG.md` — the user-readable
    release notes. Take every `## <version>` entry in the delta range
    (local VERSION < version ≤ upstream VERSION). This is the primary,
-   already-benefit-oriented source. Read it from `<remote>/<branch>`,
+   already-benefit-oriented source. Read it from `<commit>`,
    not the working copy, so it is correct even if CHANGELOG was
    kept-local at Step 4.
 2. Migration summaries from Step 3 + recovery nudges from Step 6 —
    technical detail and one-time actions.
-3. Changed engine paths from Step 4 — fallback when a version has no
+3. Changed engine paths from Step 8 — fallback when a version has no
    CHANGELOG entry (infer feature vs internal from the path).
 
 **Who reads it — align + personalize (reuses the lens reader-alignment
@@ -593,63 +630,14 @@ read.
 headline of the release's essence, then a benefit blurb per feature
 (most-valuable first), then at most one "under the hood" line for the
 technical remainder. Write the digest in the owner's language — match
-how their notes and SOUL read; a friend's clone writes in theirs (the
+how their notes and SOUL read; a user's clone writes in theirs (the
 illustration below is in English as the engine-doc default). Plain
-language, no jargon — a non-technical friend must get it. End with an
+language, no jargon — a non-technical user must get it. End with an
 open door: the owner can ask "tell me more about X" and this step
 expands that one item (how it works / how to enable / a concrete
 example), pulling from the CHANGELOG entry, the relevant skill doc, and
 `docs/privacy.md` when the feature reads owner-data. Do not pre-dump the
 detail — default short, depth on request.
-
-**When the update crosses into 1.0.0** (`version_before` < `1.0.0`), the
-release is a rename, and a rename is the one update where the mechanism IS the
-news: every name the owner types changed at once. The beats below are what the
-digest carries, in this order, in the owner's language. Everything above still
-applies — short, plain, no hype — but none of these may be dropped, because
-each one is a thing the owner would otherwise discover by something failing.
-
-1. **The product has its own name now.** Same notes, same repository, same
-   folder — nothing of theirs moved.
-2. **Old → new, for the commands they actually use.** A two-column table built
-   from what is on disk — `ls ~/.claude/commands/minder/mem/` for the two
-   commands AND `ls ~/.claude/skills/ | grep '^minder-mem-'` for the twenty
-   skills — not from memory. Reading only the commands directory names two of
-   the twenty-two things that moved, which reads as «almost nothing changed»
-   about the release whose whole subject is that everything did. Listing a
-   command that does not exist is still worse than listing none.
-3. **`ztn` / `зтн` / `ЗТН` still work when they speak to the assistant.** <!-- rebrand:keep -->
-   They are aliases in the global rule and stay so permanently; only the slash
-   commands changed. (The line above keeps the former spellings on purpose —
-   naming the alias is the whole point of the beat.)
-4. **Their GitHub repository name is theirs and needs no change.** The redirect
-   from the former name is permanent; renaming would drag cloud routines, inbox
-   integrations and collectors with it. Offer to help only if they ask.
-5. **The credential key rename** — what it is, what stays broken until it is
-   done (every role that reaches an outside service), and that the assistant
-   does it in the cloud routines itself.
-6. **What changed in their scheduled routines, and what is still open** — from
-   Step 7.1's reconciliation, by name.
-7. **A loader-style routine prompt keeps working unchanged**, because the
-   prompt FILE names did not change — only what is inside them.
-8. **If this update took two steps, say so.** A clone below the floor updates to
-   the floor release first, and that leaves a commit in their history that they
-   did not write and will not recognise later. Tell them it is theirs, that it
-   was the first half of this update, and that nothing further is owed on it.
-
-   Name it by what it CONTAINS, never by a subject line: the two paths through
-   this write different ones — the skill's own Step 8 proposes
-   `engine: update 0.65.0 → 0.69.0`, while a friend following the printed
-   commands types `engine 0.69.0` — so a beat that quotes either subject is
-   wrong for half the friends who read it. Show the hash the evidence gate
-   found and describe it as «the commit that landed 0.69.0».
-
-   Condition the beat on that evidence, never on a guess: the ledger
-   (`.engine-migrations.jsonl`) carries no entry from before the floor, so read
-   `git log --oneline -- integrations/VERSION` and include this beat only when a
-   commit landing `0.69.0` appears between `version_before` and now. No such
-   commit, no beat — a friend who updated in one step being told they did it in
-   two will go looking for the step they missed.
 
 The block below is an ILLUSTRATION of the stance, not a required
 layout — adapt freely per update:
@@ -677,20 +665,16 @@ Ask for more detail on any point?
   constitution principles, SOUL/TASKS/CALENDAR/POSTS, `*.template.md` —
   all left alone. One named exception, and it is not owner content:
   `<vault>/5_meta/help/` holds copies of engine docs and is refreshed in
-  Step 6.5. A DERIVED surface is regenerated, never preserved
-  (`SYSTEM_CONFIG.md → Identity Contract → Surface classes`); leaving these
+  Step 5.2. A DERIVED surface is regenerated, never preserved
+  (`_system/docs/lifecycle.md → Surface classes`); leaving these
   four alone is what froze them.
 - **Auto-resolve divergence.** Three-way merge of prompts is not safe;
   owner decides per file.
 - **Push.** Hands off to `/minder:mem:save`.
 - **Run regen-constitution or the tests automatically.** Suggests; owner runs
-  explicitly. `install.sh` is the exception and is NOT in this list: migrations
-  031 and 036 run it, because a harness left half-wired imports a rule that no
-  longer exists, or loads one that no longer belongs, in every session that
-  follows. Do not ask the owner to run it again after a migration has — a step
-  suggested twice is a step somebody performs twice and then wonders which one
-  counted. Check whether it already ran (the 031 / 036 report says so) before
-  adding it to the follow-ups.
+  explicitly.
+- **Move a machine to this clone.** Where the home is wired to another clone,
+  it stays so until the owner asks for `install.sh --take-over`.
 - **Rewrite the migration ledger.** If the owner needs to re-run a migration
   that already succeeded, they remove its line from
   `.engine-migrations.jsonl` themselves — guarded territory. A `heal` that
@@ -699,17 +683,16 @@ Ask for more detail on any point?
 
 ## Idempotency
 
-VERSION current and no pending migrations → no-op exit 0.
-Re-run immediately after success → no-op.
+A second run right after the first changes nothing and says «already current».
+An interrupted run is finished by running the skill again, from any step.
 
 ## Failure modes
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| «engine paths dirty» | Uncommitted engine edits | `/minder:mem:save --include-engine`, or `git restore` engine paths |
-| «migration failed» | Bug in migration script or unexpected local state | Inspect script, fix manually, mark applied |
+| `open: <path>` | Uncommitted engine edits | Commit those files alone, or put them back, on the owner's word |
+| `collision: <path>` | The owner keeps a file at a path the release ships | Rename theirs, commit, start again |
 | «remote not configured» | First-time use | Skill offers to add `upstream` interactively |
-| «merge tool requested but `git mergetool` not configured» | No mergetool | Owner picks `o` or `k`; manual merge stays out of scope |
 | Local VERSION ahead of upstream | Owner is the maintainer running this in the wrong repo | Skill warns, requires explicit confirm |
 
 ## Relationship to other skills

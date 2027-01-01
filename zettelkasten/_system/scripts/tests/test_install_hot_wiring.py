@@ -4,30 +4,34 @@ One mechanism: the installer links the global files into
 `$CLAUDE_HOME/minder-memory/` — a directory Claude Code does not auto-load — and
 the managed block in `$CLAUDE_HOME/CLAUDE.md` imports each of them. The block is
 therefore the complete list of what the engine puts into a session outside this
-repository. The engine doctrine is not in it: it loads only in this repository,
-through `.claude/CLAUDE.md`.
+repository. The engine doctrine is not in it: `AGENTS.md` points sessions in
+this repository at it.
 
 The six links an earlier installer placed in `$CLAUDE_HOME/rules/` (a directory
 Claude Code DOES auto-load) are removed — by exact name, and only when the link
 points into this repository. Anything else in `rules/` is somebody's.
 
-Safety contract: every repository and every harness home lives in a
-`TemporaryDirectory`; `CLAUDE_HOME` always points there.
+Safety contract: every repository and every user's home lives in a
+`TemporaryDirectory`; `HOME` always points there and nothing names another home.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
+from ._install_fixture import clean_env, fault_env, make_clone
+
 _THIS = Path(__file__).resolve()
 _REPO_ROOT = _THIS.parents[4]
-_INSTALLER = _REPO_ROOT / "integrations" / "claude-code" / "install.sh"
 
 HOT = ("minder-memory.md", "constitution-capture.md", "communication-baseline.md",
        "advisory-baseline.md", "constitution-core.md")
@@ -51,6 +55,11 @@ def _write(root: Path, rel: str, text: str) -> Path:
     with open(p, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
     return p
+
+
+def _wired(home: Path) -> list[str]:
+    """What the installer linked beside `rules/`; its own record is not one of them."""
+    return sorted(p.name for p in (home / "minder-memory").iterdir() if p.name != ".wiring.json")
 
 
 def _block(md: str) -> str:
@@ -79,10 +88,11 @@ class InstallHotWiringTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         tmp = Path(self._tmp.name)
         self.repo = tmp / "repo"
-        self.home = tmp / "home"
+        self.user = tmp / "user"
+        self.home = self.user / ".claude"
         self.elsewhere = tmp / "elsewhere"
         self._fake_repo()
-        self.home.mkdir()
+        self.home.mkdir(parents=True)
         self.elsewhere.mkdir()
 
     def tearDown(self):
@@ -91,15 +101,7 @@ class InstallHotWiringTests(unittest.TestCase):
     # -- fixtures ---------------------------------------------------------- #
 
     def _fake_repo(self) -> None:
-        repo = self.repo
-        shutil.copy(_INSTALLER, _write(repo, "integrations/claude-code/install.sh", ""))
-        shutil.copytree(_REPO_ROOT / "scripts" / "lib", repo / "scripts" / "lib",
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        _write(repo, "integrations/claude-code/rules/minder-memory.md", "base {{MINDER_MEMORY_BASE}}\n")
-        shutil.copy(_REPO_ROOT / "integrations/claude-code/uninstall.sh",
-                    _write(repo, "integrations/claude-code/uninstall.sh", ""))
-        _write(repo, "integrations/claude-code/commands/minder/mem/recap.md", "cmd\n")
-        (repo / "integrations/claude-code/skills").mkdir(parents=True)
+        repo = make_clone(self.repo)
         for name, rel in SOURCES.items():
             _write(repo, rel, f"{name}\n")
 
@@ -117,22 +119,20 @@ class InstallHotWiringTests(unittest.TestCase):
                + "".join(f"- @~/.claude/rules/{n}\n" for n in HOT)
                + END + "\n\n- below\n")
 
-    def _env(self, *, failing_awk: bool = False) -> dict[str, str]:
-        env = {**os.environ, "CLAUDE_HOME": str(self.home)}
-        if failing_awk:
-            shim = Path(self._tmp.name) / "shim"
-            _write(shim, "awk", "#!/bin/sh\nexit 2\n").chmod(0o755)
-            env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
-        return env
+    def _env(self, *, failing_block: bool = False) -> dict[str, str]:
+        tmp = Path(self._tmp.name).resolve()
+        return clean_env(self.user, **(fault_env(tmp, [tmp], "fail", on="CLAUDE.md")
+                                       if failing_block else {}))
 
-    def _run(self, repo: Path | None = None, *, failing_awk: bool = False) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, repo: Path | None = None,
+             failing_block: bool = False) -> subprocess.CompletedProcess:
         installer = (repo or self.repo) / "integrations/claude-code/install.sh"
-        return subprocess.run(["bash", str(installer)], cwd=str(repo or self.repo),  # portability-ok: invoked through bash, never by the executable bit
+        return subprocess.run(["bash", str(installer), *args], cwd=str(repo or self.repo),  # portability-ok: invoked through bash, never by the executable bit
                               capture_output=True, text=True, encoding="utf-8",
-                              env=self._env(failing_awk=failing_awk))
+                              env=self._env(failing_block=failing_block))
 
-    def _ok(self, repo: Path | None = None) -> subprocess.CompletedProcess:
-        res = self._run(repo)
+    def _ok(self, *args: str, repo: Path | None = None) -> subprocess.CompletedProcess:
+        res = self._run(*args, repo=repo)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         return res
 
@@ -141,7 +141,7 @@ class InstallHotWiringTests(unittest.TestCase):
     def test_global_files_are_linked_beside_rules_not_into_it(self):
         self._ok()
         hot = self.home / "minder-memory"
-        self.assertEqual(sorted(p.name for p in hot.iterdir()), sorted(HOT))
+        self.assertEqual(_wired(self.home), sorted(HOT))
         for name in HOT:
             self.assertTrue((hot / name).is_symlink(), name)
             self.assertTrue((hot / name).resolve().is_relative_to(self.repo.resolve()), name)
@@ -166,11 +166,12 @@ class InstallHotWiringTests(unittest.TestCase):
         self.assertNotIn(DOCTRINE_LINK, (self.home / "CLAUDE.md").read_text(encoding="utf-8"))
 
     def test_every_source_rule_is_wired(self):
-        """A rule added beside `minder-memory.md` without a table row would be rendered and never loaded."""
-        installer = _INSTALLER.read_text(encoding="utf-8")
+        """A rule added beside `minder-memory.md` without a table row would never be loaded."""
+        sys.path.insert(0, str(_REPO_ROOT / "scripts"))
+        from lib import ownership  # noqa: PLC0415
+        wired = [name for name, _ in ownership.engine_global_files(_REPO_ROOT)]
         for src in sorted((_REPO_ROOT / "integrations/claude-code/rules").glob("*.md")):
-            self.assertRegex(installer, rf"(?m)^{re.escape(src.name)}\|",
-                             f"{src.name} has no row in the installer's hot table")
+            self.assertIn(src.name, wired, f"{src.name} has no row in the installer's table")
 
     # -- converging a 1.4.0 home ------------------------------------------- #
 
@@ -192,7 +193,7 @@ class InstallHotWiringTests(unittest.TestCase):
             alias = Path(self._tmp.name) / "alias"
             os.symlink(self.repo, alias)
             self._legacy_home(target_root=self.repo)
-            self._ok(alias)
+            self._ok(repo=alias)
         else:
             self._legacy_home(target_root=physical)
             self._ok()
@@ -224,24 +225,21 @@ class InstallHotWiringTests(unittest.TestCase):
         self._ok()
         self.assertEqual(_snapshot(self.home), before)
 
-    def test_without_the_ownership_helper_the_new_wiring_lands_and_the_run_fails(self):
-        """Degraded, never broken — and never silently: an exit 0 would retire migration 036 for good."""
-        (self.repo / "scripts/lib/harness_entries.py").unlink()
+    def test_without_the_ownership_helper_nothing_is_touched_and_the_run_fails(self):
+        """Never silently: an exit 0 would retire migration 036 for good."""
+        (self.repo / "scripts/lib/ownership.py").unlink()
         self._legacy_home()
+        before = _snapshot(self.home)
         res = self._run()
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("left in place", res.stdout + res.stderr)
-        self.assertTrue((self.home / "rules" / DOCTRINE_LINK).is_symlink())
-        md = (self.home / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertNotIn("~/.claude/rules/", md)
-        self.assertEqual(md.count("@~/.claude/minder-memory/"), len(HOT))
-        self.assertEqual(len(list((self.home / "minder-memory").iterdir())), len(HOT))
+        self.assertIn("ownership", res.stdout + res.stderr)
+        self.assertEqual(_snapshot(self.home), before)
 
     def test_a_block_that_cannot_be_rewritten_keeps_the_old_links_and_fails(self):
         """The old block imports the old links: retiring them under an unchanged block kills every import."""
         self._legacy_home()
         before = (self.home / "CLAUDE.md").read_text(encoding="utf-8")
-        res = self._run(failing_awk=True)
+        res = self._run(failing_block=True)
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual((self.home / "CLAUDE.md").read_text(encoding="utf-8"), before)
         for name in RETIRED:
@@ -291,46 +289,46 @@ class InstallHotWiringTests(unittest.TestCase):
         self._ok()
         self.assertFalse(os.path.lexists(rules / DOCTRINE_LINK))
 
-    def test_the_global_files_table_is_read_in_any_heredoc_spelling_and_fails_closed(self):
-        import sys
+    def test_the_global_files_table_is_read_from_any_clone_and_fails_closed(self):
         sys.path.insert(0, str(_REPO_ROOT / "scripts"))
         from lib import ownership  # noqa: PLC0415
+        rel = "scripts/install/tables.py"
         root = Path(self._tmp.name) / "variants"
-        rows = "a.md|x/a.md|A\nb.md|x/b.md|B\n"
-        for opener in ("HOT_FILES=\"$(cat <<'TABLE'", "HOT_FILES=\"$(cat << 'TABLE'",
-                       "HOT_FILES=\"$(cat <<TABLE", 'HOT_FILES="$(cat <<\"TABLE\"'):
-            with self.subTest(opener=opener):
-                _write(root, "integrations/claude-code/install.sh", f"#!/bin/bash\n{opener}\n{rows}TABLE\n)\"\n")
-                self.assertEqual(ownership.engine_global_files(root), [("a.md", "x/a.md"), ("b.md", "x/b.md")])
-        _write(root, "integrations/claude-code/install.sh", "#!/bin/bash\necho no table\n")
-        with self.assertRaises(ownership.GlobalFilesUnreadable):
-            ownership.engine_global_files(root)
+        shutil.copy(_REPO_ROOT / rel, _write(root, rel, ""))
+        self.assertEqual([name for name, _ in ownership.engine_global_files(root)], list(HOT))
+        for name, text in {"no table": "", "not Python": "GLOBAL_FILES = (\n"}.items():
+            with self.subTest(name):
+                _write(root, rel, text)
+                with self.assertRaises(ownership.GlobalFilesUnreadable):
+                    ownership.engine_global_files(root)
         with self.assertRaises(ownership.GlobalFilesUnreadable):
             ownership.engine_global_files(Path(self._tmp.name) / "no-such-clone")
 
+    def _probes(self) -> dict[str, dict]:
+        """What the post-update check of the clone itself answers."""
+        res = subprocess.run([sys.executable, str(self.repo / "scripts/check_update.py"), "--json",
+                              "--repo-root", str(self.repo)], cwd=str(self.repo),
+                             capture_output=True, text=True, encoding="utf-8", env=self._env())
+        self.assertTrue(res.stdout.startswith("{"), res.stderr[-600:])
+        return {p["probe"]: p for p in json.loads(res.stdout)["probes"]}
+
     def test_the_check_fails_when_it_cannot_read_the_global_files(self):
-        import sys
-        sys.path.insert(0, str(_REPO_ROOT / "scripts"))
-        import check_update  # noqa: PLC0415
-        bad = Path(self._tmp.name) / "no-such-clone"
-        self.home.mkdir(exist_ok=True)
-        _write(self.home, "CLAUDE.md", f"{BEGIN}\n{END}\n")
-        for probe in (check_update.probe_harness_paths(self.home, engine_root=bad),
-                      check_update.probe_managed_block(self.home, engine_root=bad)):
-            self.assertEqual(probe["status"], check_update.FAIL, probe)
-            self.assertIn("install.sh", probe["evidence"])
+        self._ok()
+        _write(self.repo, "scripts/install/tables.py", "GLOBAL_FILES = (\n")
+        probes = self._probes()
+        for name in ("harness-paths", "managed-block"):
+            self.assertEqual(probes[name]["status"], "fail", probes[name])
 
     def test_the_post_update_check_reads_the_global_files_from_the_installer(self):
         """One list: the installer's table. The check derives its required paths from it."""
-        import sys
-        sys.path.insert(0, str(_REPO_ROOT / "scripts"))
-        from lib import ownership  # noqa: PLC0415
-        import check_update  # noqa: PLC0415
-        files = ownership.engine_global_files(_REPO_ROOT)
-        self.assertEqual([name for name, _ in files], list(HOT))
-        required = check_update.required_harness_paths(_REPO_ROOT)
+        self._ok()
+        self.assertEqual(self._probes()["harness-paths"]["status"], "ok")
         for name in HOT:
-            self.assertIn(f"minder-memory/{name}", required)
+            (self.home / "minder-memory" / name).unlink()
+        probe = self._probes()["harness-paths"]
+        self.assertEqual(probe["status"], "fail")
+        for name in HOT:
+            self.assertIn(name, probe["evidence"])
 
     def test_a_claude_md_kept_in_dotfiles_stays_a_link(self):
         """Replacing the link with a file cut the owner's CLAUDE.md off from their dotfiles repo."""
@@ -400,12 +398,10 @@ class InstallHotWiringTests(unittest.TestCase):
         for rc, out in outs:
             if rc != 0:
                 self.assertIn("another install", out)
-        built = self.repo / "integrations/claude-code/built/rules/minder-memory.md"
-        self.assertTrue(built.is_file())
         for name in HOT:
             self.assertTrue((self.home / "minder-memory" / name).exists(), name)
         self.assertEqual([p.name for p in (self.repo / "integrations/claude-code").iterdir()
-                          if p.name.startswith("built.")], [])
+                          if p.name.startswith("built")], [])
         self._ok()
 
     def test_a_lock_left_by_a_dead_run_is_taken_over(self):
@@ -470,7 +466,8 @@ class InstallHotWiringTests(unittest.TestCase):
                 self.assertIn("another install", out)
         self.assertFalse(lock.exists(), "the last owner releases the lock")
         self.assertEqual([p.name for p in self.home.iterdir() if ".lock" in p.name], [])
-        self.assertTrue((self.repo / "integrations/claude-code/built/rules/minder-memory.md").is_file())
+        for name in HOT:
+            self.assertTrue((self.home / "minder-memory" / name).is_file(), name)
         self._ok()
 
     def test_a_live_holders_lock_is_never_removed_by_a_refused_run(self):
@@ -484,21 +481,38 @@ class InstallHotWiringTests(unittest.TestCase):
             self.assertEqual((lock / "owner").read_text(encoding="utf-8"), f"{os.getpid()} live-token\n")
 
     def test_uninstall_holds_the_lock_while_it_works(self):
+        _write(self.home, "CLAUDE.md", "# mine\n")
         self._ok()
-        res = self._uninstall()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("lock", (self.repo / "integrations/claude-code/uninstall.sh").read_text(encoding="utf-8"))
+        tmp = Path(self._tmp.name).resolve()
+        fault = fault_env(tmp, [tmp], "pause", on="CLAUDE.md")
+        log = Path(fault["INSTALL_FAULT_LOG"])
+        running = subprocess.Popen(["bash", str(self.repo / "integrations/claude-code/uninstall.sh")],  # portability-ok: invoked through bash, never by the executable bit
+                                   cwd=str(self.repo), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env={**self._env(), **fault})
+        try:
+            deadline = time.monotonic() + 30
+            while not Path(f"{log}.pid").exists() and running.poll() is None \
+                    and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(Path(f"{log}.pid").exists(), "uninstall never reached CLAUDE.md")
+            res = self._run()
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("another install", res.stdout + res.stderr)
+        finally:
+            Path(f"{log}.go").touch()
+            running.wait(timeout=60)
+        self.assertEqual(running.returncode, 0)
         self.assertFalse((self.home / ".minder-memory-install.lock").exists())
 
     def test_an_orphan_stage_under_a_reused_pid_is_never_published(self):
-        """A live pid proves nothing about who left a stage; this run renders into a fresh one."""
+        """A live pid proves nothing about who left a stage, and nothing in it reaches a home."""
         orphan = self.repo / f"integrations/claude-code/built.new.{os.getpid()}-1-1"
         _write(orphan, "commands/minder/mem/removed-long-ago.md", "stale\n")
         _write(orphan, "rules/minder-memory.md", "stale rule\n")
         self._ok()
-        built = self.repo / "integrations/claude-code/built"
-        self.assertFalse((built / "commands/minder/mem/removed-long-ago.md").exists())
-        self.assertNotIn("stale", (built / "rules/minder-memory.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.repo / "integrations/claude-code/built").exists())
+        self.assertNotIn("stale", (self.home / "minder-memory/minder-memory.md").read_text(
+            encoding="utf-8"))
         shutil.rmtree(orphan)
 
     def test_uninstall_with_no_harness_home_does_nothing(self):
@@ -516,8 +530,16 @@ class InstallHotWiringTests(unittest.TestCase):
         self.assertFalse(dead.exists())
         live.rmdir()
 
+    def _left_to(self, other: Path) -> None:
+        """A plain run leaves a machine another live clone wired, and names that clone."""
+        before = _snapshot(self.home)
+        res = self._run()
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        self.assertIn(other.name, res.stdout + res.stderr)
+        self.assertEqual(_snapshot(self.home), before)
+
     def test_engine_links_into_another_clone_are_removed_too(self):
-        """Two clones on one machine converge on whichever clone installed last."""
+        """Two clones on one machine: the one told to take it over leaves nothing of the other's."""
         other = Path(self._tmp.name) / "other-clone"
         for rel in SOURCES.values():
             _write(other, rel, "other\n")
@@ -525,10 +547,14 @@ class InstallHotWiringTests(unittest.TestCase):
         _write(other, ".engine-manifest.yml", "engine: []\n")
         _write(other, "integrations/claude-code/install.sh", "#!/bin/bash\n")
         self._legacy_home(target_root=other)
+        skill = "integrations/claude-code/skills/minder-mem-alpha"
+        (self.home / "skills").mkdir()
+        os.symlink(_write(other, f"{skill}/SKILL.md", "other\n").parent, self.home / "skills/minder-mem-alpha")
         gone = Path(self._tmp.name) / "deleted-clone"
         os.symlink(gone / SOURCES[DOCTRINE_LINK], self.home / "rules" / "dangling-placeholder")
         (self.home / "rules" / "dangling-placeholder").rename(self.home / "rules" / "zz")
-        self._ok()
+        self._left_to(other)
+        self._ok("--take-over")
         for name in RETIRED:
             self.assertFalse(os.path.lexists(self.home / "rules" / name), name)
         self.assertTrue((self.home / "rules" / "zz").is_symlink(), "a name of the owner's own is theirs")
@@ -544,14 +570,16 @@ class InstallHotWiringTests(unittest.TestCase):
 
     def test_global_files_moving_to_this_clone_is_announced(self):
         other = Path(self._tmp.name) / "other-clone"
+        _write(other, ".engine-manifest.yml", "engine: []\n")
+        _write(other, "integrations/claude-code/install.sh", "#!/bin/bash\n")
         hot = self.home / "minder-memory"
         hot.mkdir(parents=True)
         for name in HOT:
-            _write(other, f"x/{name}", "other\n")
-            os.symlink(other / "x" / name, hot / name)
-        res = self._ok()
-        self.assertIn("now come from this clone", res.stdout)
-        self.assertIn(str(other), res.stdout)
+            rel = SOURCES.get(name, "integrations/claude-code/built/rules/minder-memory.md")
+            os.symlink(_write(other, rel, "other\n"), hot / name)
+        self._left_to(other)
+        res = self._ok("--take-over")
+        self.assertIn(other.name, res.stdout + res.stderr)
         for name in HOT:
             self.assertTrue((hot / name).resolve().is_relative_to(self.repo.resolve()), name)
 
@@ -576,27 +604,28 @@ class InstallHotWiringTests(unittest.TestCase):
         self.assertEqual(len(claude_only), 1, names)
         self.assertIn(".minder-memory-backup-20200104-000000", names, "a moved file is never pruned")
 
-    def test_rendering_leaves_no_staging_directory_behind(self):
+    def test_nothing_is_rendered_into_the_clone(self):
+        before = sorted(p.name for p in (self.repo / "integrations/claude-code").iterdir())
         self._ok()
-        siblings = sorted(p.name for p in (self.repo / "integrations/claude-code").iterdir())
-        self.assertIn("built", siblings)
-        self.assertEqual([n for n in siblings if n.startswith("built") and n != "built"], [])
+        self.assertEqual(sorted(p.name for p in (self.repo / "integrations/claude-code").iterdir()),
+                         before)
 
     # -- uninstall --------------------------------------------------------- #
 
-    def _uninstall(self, *, failing_awk: bool = False) -> subprocess.CompletedProcess:
+    def _uninstall(self, *, failing_block: bool = False) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", str(self.repo / "integrations/claude-code/uninstall.sh")],  # portability-ok: invoked through bash, never by the executable bit
                               capture_output=True, text=True, encoding="utf-8",
-                              env=self._env(failing_awk=failing_awk))
+                              env=self._env(failing_block=failing_block))
 
     def test_uninstall_that_cannot_strip_the_block_keeps_what_it_imports(self):
         """Removing the files first and then failing on the block left every session importing nothing."""
+        _write(self.home, "CLAUDE.md", "# mine\n")
         self._ok()
         before = (self.home / "CLAUDE.md").read_text(encoding="utf-8")
-        res = self._uninstall(failing_awk=True)
+        res = self._uninstall(failing_block=True)
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual((self.home / "CLAUDE.md").read_text(encoding="utf-8"), before)
-        self.assertEqual(len(list((self.home / "minder-memory").iterdir())), len(HOT))
+        self.assertEqual(len(_wired(self.home)), len(HOT))
 
     def test_uninstall_removes_the_directory_it_made(self):
         self._ok()
@@ -604,11 +633,11 @@ class InstallHotWiringTests(unittest.TestCase):
         res = self._uninstall()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertFalse(os.path.lexists(self.home / "minder-memory"))
-        self.assertNotIn(BEGIN, (self.home / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.home / "CLAUDE.md").exists(), "the installer made it for its block alone")
 
     def test_uninstall_keeps_a_file_someone_else_put_there(self):
         self._ok()
-        self.assertEqual(len(list((self.home / "minder-memory").iterdir())), len(HOT),
+        self.assertEqual(len(_wired(self.home)), len(HOT),
                          "precondition: install made it")
         _write(self.home, "minder-memory/mine.md", "mine\n")
         res = self._uninstall()

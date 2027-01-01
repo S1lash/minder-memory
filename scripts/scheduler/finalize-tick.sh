@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The single point that produces a commit + push for a scheduler tick.
-# Run once at the tail of every integrations/claude-code/scheduler-prompts/*.md
+# Run once at the tail of every integrations/scheduler/*.md
 # tick AFTER the skill body finishes.
 #
 # Two delivery modes — auto-detected from `.scheduler-state/start-branch`
@@ -27,7 +27,8 @@
 #      them with `git reset --soft origin/main` so their content folds
 #      back into the staging area and gets collapsed into THIS tick's
 #      single commit. Owner manual commits (no `[scheduled]` suffix) are
-#      preserved untouched — refuse to touch them.
+#      preserved untouched — refuse to touch them. The commits of a decision check
+#      (`tick_identity.py decision-lines`) fold like the tick's own.
 #   2. Stage owner-data (calls stage.sh — idempotent if scheduler already
 #      called stage.sh between steps).
 #   3. Derive a heuristic commit message from the staged paths.
@@ -53,7 +54,8 @@
 #   <tag>: <message-body> [scheduled]
 #
 # Exit codes:
-#   0 — committed + delivered (or no-op: nothing to commit)
+#   0 — committed + delivered (or no-op: nothing to commit, or another run holds the
+#       base and `final status: skipped (…)` says so)
 #   2 — git or gh operation failed (see stderr)
 
 set -euo pipefail
@@ -88,6 +90,14 @@ fi
 
 TAG="$1"
 OVERRIDE_MSG="${2:-}"
+
+# Another run holds the base: every dirty file here is its own, and this run has
+# nothing to end. `MINDER_TICK` names the tick a
+# failure note speaks for: its own tag names no pipeline. Any other answer, "could not look" included, goes on: a delivery is
+# never lost to a lock.
+RC=0
+python3 "$SCRIPT_DIR/../lib/locks.py" closing "${MINDER_TICK:-$TAG}" || RC=$?
+[ "$RC" -ne 4 ] || exit 0
 
 STATE_DIR=".scheduler-state"
 CONFLICT_FILE="$STATE_DIR/conflict"
@@ -176,14 +186,19 @@ if [ -n "$PENDING_DELETIONS" ]; then
   printf '%s\n' "$PENDING_DELETIONS" >> .scheduler-state/staged-paths
 fi
 
+FOLDED=""
 AHEAD_COUNT="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
 if [ "$AHEAD_COUNT" -gt 0 ]; then
+  # The lines a decision check committed by itself. No tick and no person wrote these
+  # commits, and they hold no more than those lines, so they travel with this tick.
+  DECISIONS="$(python3 "$SCRIPT_DIR/../lib/tick_identity.py" decision-lines --folded origin/main..HEAD || true)"
   NON_SCHEDULED=0
   declare -a UNLISTED=()
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     sha="${line%% *}"
     subject="${line#* }"
+    [ -n "$DECISIONS" ] && printf '%s\n' "$DECISIONS" | grep -qx "$sha" && continue
     if [ -n "$AUTHORED" ]; then
       # A tick declared authorship: identity decides, not wording. A role has
       # a shell, so "[scheduled]" in a subject proves nothing.
@@ -226,7 +241,13 @@ if [ "$AHEAD_COUNT" -gt 0 ]; then
   # tick's own commit, "paths my commits contain" authorises exactly what should
   # have been refused. Every step that commits records what it staged — stage.sh
   # here, and the roles skill for its per-role commits — so the surface comes
-  # from the record, never from the artifact under suspicion.
+  # from the record, never from the artifact under suspicion. A decision check is no
+  # step of a tick, so the one path its commits can hold is recorded here.
+  if [ -n "$DECISIONS" ]; then
+    mkdir -p "$STATE_DIR"
+    git -c core.quotepath=false show --name-only --format= "${DECISIONS%%$'\n'*}" >> "$STATE_DIR/staged-paths"
+  fi
+  FOLDED="origin/main..$(git rev-parse HEAD)"
   git reset --soft "$FORK_POINT" || exit 2
 fi
 
@@ -335,12 +356,38 @@ IDENTITY=""
 if ! IDENTITY="$(python3 "$SCRIPT_DIR/../lib/tick_identity.py" trailers 2>/dev/null)"; then
   IDENTITY=""
 fi
-if [ -n "$IDENTITY" ]; then
-  git commit -m "$MESSAGE" -m "$IDENTITY" || exit 2
-else
+if [ -z "$IDENTITY" ]; then
   echo "finalize-tick: warning — no run identity could be declared; delivering without it" >&2
-  git commit -m "$MESSAGE" || exit 2
 fi
+
+# What the run left out, as the closing step sealed it — repeated here, never
+# judged. A checkpoint is half a run and has no verdict yet. A failure note is
+# nobody's run, but the work it folds keeps what was already said about it.
+INCOMPLETE=""
+UNSCANNED="$(cat "$STATE_DIR/credential-scan" 2>/dev/null || true)"
+if [ "$TAG" = "scheduler/failure" ]; then
+  if [ -n "$FOLDED" ]; then
+    CARRIED="$(python3 "$SCRIPT_DIR/../lib/tick_identity.py" unscanned --folded "$FOLDED" 2>/dev/null || true)"
+    UNSCANNED="$(printf '%s\n%s\n' "$CARRIED" "$UNSCANNED" | awk 'NF && !seen[$0]++')"
+    INCOMPLETE="$(python3 "$SCRIPT_DIR/../lib/tick_identity.py" incomplete --folded "$FOLDED" 2>/dev/null || true)"
+  fi
+elif [ "$CHECKPOINT" -eq 0 ]; then
+  INCOMPLETE="$(python3 "$SCRIPT_DIR/../lib/tick_identity.py" incomplete --tag "$TAG" 2>/dev/null || true)"
+fi
+
+set -- -m "$MESSAGE"
+# Before the trailers, which are read from the last paragraph.
+if [ -n "$UNSCANNED" ]; then
+  set -- "$@" -m "$UNSCANNED"
+fi
+if [ -n "$IDENTITY" ] && [ -n "$INCOMPLETE" ]; then
+  set -- "$@" -m "$IDENTITY
+$INCOMPLETE"
+elif [ -n "$IDENTITY$INCOMPLETE" ]; then
+  set -- "$@" -m "$IDENTITY$INCOMPLETE"
+fi
+# Quiet: git would print the name of every new file, and a name can hold a key.
+git commit -q "$@" || exit 2
 
 # This commit is scheduler-authored too: record it, so a delivery failure
 # leaves it foldable by the next tick under the same identity rule.

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:minder-memory:manifest-schema:v2.5",
+  "$id": "urn:minder-memory:manifest-schema:v2.6",
   "title": "Minder Memory engine batch manifest — v2.x",
   "description": "Universal output contract emitted by every Minder Memory engine skill that produces persistent state changes (/minder:mem:process, /minder:mem:maintain, /minder:mem:lint, /minder:mem:agent-lens). Single shape, distinguished by the top-level `processor` field. SemVer: MAJOR breaks consumers, MINOR additive (new optional fields, sections, entity types). Forward-compat slot `section_extras: jsonb` lives both top-level and per-section. Audience-tag whitelist enforcement happens at the Minder Memory registry layer (lint scan A.7 against AUDIENCES.md, owner-extensible per tenant) — this schema enforces type only. Concept-name format conformance is producer-side guarantee (Minder Memory normalisers in `_system/scripts/_common.py`); this schema does not re-validate the regex. Privacy trio (`origin`, `audience_tags`, `is_sensitive`) is required-slot on every Tier 0/1/2 entity emission with conservative-safe defaults applied at emission time.",
 
@@ -110,7 +110,7 @@
     },
     "concept_type_enum": {
       "type": "string",
-      "description": "Concept type. Minder Memory-emitted manifests deliberately exclude `person` and `project` from `concepts.upserts[]` — those have first-class channels (`tier1_objects.people`, `tier1_objects.projects`). The full CONCEPT_NAMING enum is wider (18 values incl. person/project) to cover downstream graph completeness; this schema's emission enum is the 17-value Minder Memory subset.",
+      "description": "Concept type: a type the registry `_system/registries/CONCEPT_TYPES.md` marks emitted. This enum is that set, pinned equal to it by `scripts/check_registries.py --rule concept-types` (a schema cannot read the registry). `person` and `project` are in the vocabulary but never in `concepts.upserts[]` — they have first-class channels (`tier1_objects.people`, `tier1_objects.projects`).",
       "enum": [
         "theme", "tool", "decision", "idea", "event", "organization",
         "skill", "technical", "location", "emotion", "goal", "value",
@@ -158,7 +158,7 @@
       "required": ["path"],
       "properties": {
         "path":            { "type": "string" },
-        "source_type":     { "type": "string", "description": "Whitelist in `_system/registries/SOURCES.md` (e.g. plaud, claude-session, manual)." },
+        "source_type":     { "type": "string", "description": "A source id of the producing clone's `_system/registries/SOURCES.md` (e.g. plaud, claude-sessions) — the `<id>` segment of `_sources/processed/<id>/` — or `unknown` when the path names no registered id." },
         "source_id":       { "type": "string" },
         "checksum_sha256": { "$ref": "#/$defs/checksum_sha256" },
         "size_bytes":      { "type": "integer", "minimum": 0 },

@@ -171,13 +171,13 @@
 >
 > The `Org` field is how the system distinguishes work-context
 > people from personal-context people: empty `Org` = personal
-> relation (friend / family / mentor unaffiliated / ...); non-empty
+> relation (family / partner / mentor unaffiliated / ...); non-empty
 > `Org` = work-context relation. Tag honestly — overlap is fine
 > (your spouse who's also a co-founder belongs in both worlds).
 
 | Name (any form) | Canonical id (firstname-lastname) | Role | Org | Relationship |
 |---|---|---|---|---|
-| {how you call them} | {ivan-petrov} | {their role} | {their org — leave empty for personal-context relations} | {colleague / friend / mentor / family / partner / ...} |
+| {how you call them} | {ivan-petrov} | {their role} | {their org — leave empty for personal-context relations} | {colleague / mentor / family / partner / neighbour / ...} |
 
 ## Projects you care about (optional, helpful)
 

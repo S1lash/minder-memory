@@ -12,14 +12,19 @@ disable-model-invocation: false
 
 # /minder:mem:role:list — What is standing
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 The owner's answer to «what do I have running, and is it alive?». One
 short block per role, in plain language. Nothing is written and no lock
 is taken, so it is safe at any moment, including while a tick runs.
 
 Speak the owner's language. Their roles are described in it.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
 
 ## When to invoke
 
@@ -39,7 +44,7 @@ show that role alone, with its last few runs instead of just the last.
 
 Derive `$BASE` and read the roster exactly as `/minder:mem:role:edit` →
 «## Resolving which role» step 1 does (source:
-`integrations/claude-code/skills/minder-mem-role-edit/SKILL.md`) — that step is
+`.claude/skills/minder-mem-role-edit/SKILL.md`) — that step is
 the single home of both the derivation and the reason the base
 directory's name is never assumed. Then:
 
@@ -89,7 +94,7 @@ Per role, four lines at most:
 
 Say a role's schedule, its write destinations and its reach the same way
 `/minder:mem:role:edit` → «## Step 1 — Say what it is today» says them (source:
-`integrations/claude-code/skills/minder-mem-role-edit/SKILL.md`) — that section
+`.claude/skills/minder-mem-role-edit/SKILL.md`) — that section
 owns how a role is put into plain language. What is particular to a
 roster:
 

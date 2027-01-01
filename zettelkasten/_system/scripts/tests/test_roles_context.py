@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -423,6 +424,82 @@ class OrderingTests(unittest.TestCase):
             self.assertTrue(body_lines)
             for line in body_lines:
                 self.assertNotIn("last_run", line)
+
+
+# ==========================================================================
+# this clone's own instructions
+# ==========================================================================
+
+
+class LocalInstructionsTests(unittest.TestCase):
+    """A role gets no instruction file from its session, so the runner hands it this one."""
+
+    HEADER = "### LOCAL INSTRUCTIONS"
+    RULE = "Правило этого клона: отвечай коротко.\n\n---\n\n## Ещё одно\n"
+
+    def _git(self, folder: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True)
+
+    def _linked(self, tmp: str, *, main: str | None, linked: str | None) -> str:
+        base, repo = _fixture(Path(tmp) / "main")
+        self._git(repo, "init", "-q")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "seed")
+        other = Path(tmp).resolve() / "linked"
+        self._git(repo, "worktree", "add", "-q", str(other), "-b", "side")
+        for folder, text in ((repo, main), (other, linked)):
+            if text is not None:
+                (folder / "AGENTS.local.md").write_text(text, encoding="utf-8")
+        linked_base = other / base.relative_to(repo)
+        return _build(linked_base, other, role_config(linked_base))
+
+    def test_the_whole_file_stands_before_the_assignment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, repo = _fixture(tmp)
+            (repo / "AGENTS.local.md").write_text(self.RULE, encoding="utf-8")
+            out = _build(base, repo, role_config(base, body="ТЕЛО-РОЛИ\n"))
+            self.assertIn(self.HEADER + "\n\n" + self.RULE.strip(), out)
+            self.assertLess(out.index(self.HEADER), out.index("ТЕЛО-РОЛИ"))
+
+    def test_without_the_file_there_is_no_such_part(self):
+        for content in (None, "  \n"):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                base, repo = _fixture(tmp)
+                if content is not None:
+                    (repo / "AGENTS.local.md").write_text(content, encoding="utf-8")
+                self.assertNotIn(self.HEADER, _build(base, repo, role_config(base)))
+
+    def test_a_linked_worktree_reads_the_main_checkouts_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("FROM-MAIN", self._linked(tmp, main="FROM-MAIN\n", linked=None))
+
+    def test_a_worktrees_own_file_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._linked(tmp, main="FROM-MAIN\n", linked="FROM-HERE\n")
+            self.assertIn("FROM-HERE", out)
+            self.assertNotIn("FROM-MAIN", out)
+
+    def test_a_file_that_cannot_be_read_is_said_and_stops_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, repo = _fixture(tmp)
+            (repo / "AGENTS.local.md").write_bytes(b"\xff\xfe\x00")
+            out = _build(base, repo, role_config(base))
+            self.assertIn(self.HEADER, out)
+            self.assertIn("cannot be read", out)
+
+
+class RoleWithoutGlobalInstructionsTests(unittest.TestCase):
+    REPO = Path(__file__).resolve().parents[4]
+
+    def test_the_agent_asks_for_no_instruction_file(self):
+        head = (self.REPO / ".claude/agents/minder-mem-role.md").read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("\nomitClaudeMd: true\n", head)
+
+    def test_the_shipped_frame_says_whom_the_role_speaks_to(self):
+        frame = (self.REPO / "zettelkasten/_system/roles/_run-frame.md").read_text(encoding="utf-8")
+        self.assertIn("_system/SOUL.md", frame)
+        self.assertIn("language", frame)
 
 
 # ==========================================================================

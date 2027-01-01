@@ -34,6 +34,9 @@ def _scaffold(root: Path) -> None:
         "_system/state", "_sources/processed", "0_constitution",
     ):
         (root / sub).mkdir(parents=True, exist_ok=True)
+    # Both tables are there and empty: a missing one is a table nobody can read.
+    _write_audiences(root)
+    _write_domains(root)
 
 
 def _write_audiences(root: Path, extensions: list[str] | None = None) -> None:
@@ -189,6 +192,33 @@ class PrivacyTrioBackfillTests(unittest.TestCase):
             self.assertIn("origin: personal", text)
             self.assertIn("audience_tags: []", text)
             self.assertIn("is_sensitive: false", text)
+        clear_minder_memory_env()
+
+    def test_a_field_filled_into_a_hub_stays_the_engines(self):
+        """A hub follows its notes: what lint fills in must not read as the owner's
+        word, and what the owner has set must stay theirs."""
+        import _common as c  # type: ignore
+        sensitive = [{"origin": "work", "audience_tags": [], "is_sensitive": True}]
+        for held, wanted in (("", ("work", True)), ("is_sensitive: false\n", ("work", False)),
+                             ("origin: personal\n_engine_derived: [origin]\n", ("work", True))):
+            with self.subTest(held=held), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _scaffold(root)
+                hub = _write_md(root / "5_meta/mocs/hub-lamps.md", f"id: hub-lamps\nlayer: hub\n{held}")
+                _run(root, mode="fix")
+                fm = c.read_frontmatter(hub)[0]
+                self.assertEqual((fm["audience_tags"], fm["is_sensitive"]), ([], False))
+                trio = c.apply_hub_trio(hub, sensitive)["trio"]
+                self.assertEqual((trio["origin"], trio["is_sensitive"]), wanted)
+        clear_minder_memory_env()
+
+    def test_a_note_gets_no_mark_of_the_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold(root)
+            note = _write_md(root / "1_projects/n.md", "id: foo\nlayer: knowledge\n")
+            _run(root, mode="fix")
+            self.assertNotIn("_engine_derived", note.read_text(encoding="utf-8"))
         clear_minder_memory_env()
 
     def test_origin_derived_from_meetings_path(self):

@@ -170,6 +170,25 @@ class VisibilityTests(unittest.TestCase):
                                           allow_statuses={"placeholder"}))
         clear_minder_memory_env()
 
+    def test_codex_has_no_tag_of_its_own(self):
+        """Codex follows `claude-code`; a list that names it is told so by the warning."""
+        import contextlib
+        import io
+        from tests._fixture import VALID_NOTE  # type: ignore
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = make_fixture(Path(tmp))
+            for value, warned in (("life-advice", False), ("codex", True)):
+                with self.subTest(value=value):
+                    md = fx.write_principle(
+                        "axiom/identity/001.md",
+                        VALID_NOTE.replace("[claude-code, minder-memory]",
+                                           f"[claude-code, {value}]"))
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        c.parse_file(md)
+                    self.assertEqual("unknown applies_to" in err.getvalue(), warned)
+        clear_minder_memory_env()
+
     def test_is_visible_respects_applies_to(self):
         """Consumer filter uses applies_to inclusion."""
         import tempfile
@@ -702,6 +721,8 @@ class NormalizeDomainListTests(unittest.TestCase):
         self.assertEqual(result, ["work", "gardening"])
 
 
+# No program calls it any more. These tests go together with it.
+@unittest.skipUnless(hasattr(c, "parse_extensions_table"), "the old parser is gone")
 class ParseExtensionsTableTests(unittest.TestCase):
     """Generic Extensions parser used by both AUDIENCES.md and DOMAINS.md."""
 
@@ -874,20 +895,29 @@ class AllowedDomainsExtensionTests(unittest.TestCase):
         )
 
 
-class TestConceptTypeMirror(unittest.TestCase):
-    """Parity test: CONCEPT_TYPES_ALL must mirror Java enum verbatim.
+class TestConceptTypeRegistry(unittest.TestCase):
+    """`_system/registries/CONCEPT_TYPES.md` is the engine's concept-type
+    vocabulary (PRE-FLIGHT PR1-D9; SDD §5.5 "Concept types").
 
-    Reads the Minder ConceptType.java file at test time and parses enum
-    constants. Skipped (with note) if the Java source is not reachable
-    from this checkout — friend instances of the engine do not have the
-    Minder repo siblinged. Runs as hard assertion in owner's environment.
+    `_common` reads its table — lazily, on first access, failing loudly with the
+    path when it cannot — and `CONCEPT_TYPES_ALL`, `CONCEPT_TYPE_DESCRIPTIONS` and
+    `EMITTED_CONCEPT_TYPES` derive from it; the manifest emitter's enum IS the
+    emitted set; `v2.json` (which cannot read a file) and the legacy alias map are
+    pinned to it. The downstream Java enum is a reader that may lag, never
+    invent: every Java code must be in the registry. Sizes are derived from the
+    table, never written down.
+
+    Table shape pinned here: every type row starts with a backticked code in a
+    `Code` column, and its table carries `Description` and `Emitted` columns;
+    an `Emitted` cell is `yes` or `no` (markup aside).
     """
 
-    # Search pattern for the upstream Minder ConceptType.java enum
-    # source. Owner-package-agnostic so the engine repo carries no
-    # personal data in tests; resolution happens via filesystem glob
-    # at test time. Override via env var MINDER_MEMORY_CONCEPT_TYPE_JAVA when
-    # the file lives elsewhere.
+    REGISTRY = Path(c.__file__).resolve().parents[1] / "registries" / "CONCEPT_TYPES.md"
+    TECHNICAL_DESCRIPTION = "Architecture, systems, protocols, data and integration"
+
+    # Search pattern for the downstream Minder ConceptType.java enum source.
+    # Owner-package-agnostic so the engine repo carries no personal data in
+    # tests; override via MINDER_MEMORY_CONCEPT_TYPE_JAVA.
     JAVA_FILENAME = "ConceptType.java"
     JAVA_GLOB_SUFFIX = "minder/domain/graph/ConceptType.java"
 
@@ -899,26 +929,58 @@ class TestConceptTypeMirror(unittest.TestCase):
             p = Path(env_override)
             return p if p.exists() else None
         here = Path(__file__).resolve()
-        # Walk up looking for any descendant matching the path suffix.
         for parent in here.parents:
             for match in parent.rglob(cls.JAVA_FILENAME):
                 if match.as_posix().endswith(cls.JAVA_GLOB_SUFFIX):
                     return match
-            # Don't recurse past 6 ancestors — bounded scan.
             if len(parent.parts) <= 3:
                 break
         return None
 
-    def test_concept_types_all_size_is_18(self):
-        self.assertEqual(len(c.CONCEPT_TYPES_ALL), 18)
+    @classmethod
+    def _table(cls) -> dict[str, tuple[str, bool]]:
+        """An independent read of the registry: code -> (description, emitted)."""
+        import re
+        rows: dict[str, tuple[str, bool]] = {}
+        columns: list[str] | None = None
+        for line in cls.REGISTRY.read_text(encoding="utf-8").splitlines():
+            if not line.startswith("|"):
+                columns = None
+                continue
+            cells = [x.strip() for x in line.strip().strip("|").split("|")]
+            if columns is None:
+                columns = cells
+                continue
+            if set("".join(cells)) <= set("-: "):
+                continue
+            m = re.fullmatch(r"`([a-z][a-z0-9_-]*)`", cells[0])
+            if not m or "Code" not in columns:
+                continue
+            assert "Description" in columns and "Emitted" in columns, (
+                f"a type table lacks a Description or Emitted column: {columns}")
+            emitted = cells[columns.index("Emitted")].strip("*` ").lower()
+            assert emitted in {"yes", "no"}, f"{m.group(1)}: Emitted cell {emitted!r}"
+            assert m.group(1) not in rows, f"{m.group(1)} has two rows"
+            rows[m.group(1)] = (cells[columns.index("Description")], emitted == "yes")
+        return rows
 
-    def test_emitted_concept_types_size_is_16(self):
-        self.assertEqual(len(c.EMITTED_CONCEPT_TYPES), 16)
+    def test_registry_table_is_the_source_of_every_derived_set(self):
+        table = self._table()
+        self.assertTrue(table, "no type rows parsed from the registry")
+        self.assertEqual(set(c.CONCEPT_TYPES_ALL), set(table))
+        self.assertEqual(set(c.EMITTED_CONCEPT_TYPES),
+                         {code for code, (_, emitted) in table.items() if emitted})
+        self.assertEqual(dict(c.CONCEPT_TYPE_DESCRIPTIONS),
+                         {code: desc for code, (desc, _) in table.items()})
+
+    def test_technical_joins_the_vocabulary_and_is_emitted(self):
+        self.assertIn("technical", c.CONCEPT_TYPES_ALL)
+        self.assertIn("technical", c.EMITTED_CONCEPT_TYPES)
+        self.assertEqual(c.CONCEPT_TYPE_DESCRIPTIONS["technical"], self.TECHNICAL_DESCRIPTION)
 
     def test_emitted_excludes_person_and_project(self):
-        self.assertNotIn("person", c.EMITTED_CONCEPT_TYPES)
-        self.assertNotIn("project", c.EMITTED_CONCEPT_TYPES)
-        self.assertEqual(c.CONCEPT_TYPES_ALL - c.EMITTED_CONCEPT_TYPES, {"person", "project"})
+        self.assertEqual(set(c.CONCEPT_TYPES_ALL) - set(c.EMITTED_CONCEPT_TYPES),
+                         {"person", "project"})
 
     def test_descriptions_cover_all_types(self):
         self.assertEqual(set(c.CONCEPT_TYPE_DESCRIPTIONS.keys()), set(c.CONCEPT_TYPES_ALL))
@@ -926,9 +988,85 @@ class TestConceptTypeMirror(unittest.TestCase):
             self.assertTrue(desc, f"Empty description for {code}")
             self.assertIsInstance(desc, str)
 
+    def test_manifest_emitter_enum_is_the_emitted_set(self):
+        import emit_batch_manifest as e  # type: ignore
+        self.assertEqual(set(e.CONCEPT_TYPE_ENUM), set(c.EMITTED_CONCEPT_TYPES))
+
+    def test_schema_enum_is_the_emitted_set(self):
+        import json
+        schema = Path(c.__file__).resolve().parents[1] / "docs" / "manifest-schema" / "v2.json"
+        enum = json.loads(schema.read_text(encoding="utf-8"))["$defs"]["concept_type_enum"]["enum"]
+        self.assertEqual(len(enum), len(set(enum)), "duplicate value in the schema enum")
+        self.assertEqual(set(enum), set(c.EMITTED_CONCEPT_TYPES))
+
+    def test_every_legacy_alias_lands_on_an_emitted_type(self):
+        import emit_batch_manifest as e  # type: ignore
+        stray = {k: v for k, v in e.LEGACY_CONCEPT_TYPE_ALIASES.items()
+                 if v not in c.EMITTED_CONCEPT_TYPES}
+        self.assertEqual(stray, {})
+
+    # `lint_content_markup.CANON_MAP` maps content-TYPE drift words, a different
+    # vocabulary in which "technical" is a synonym of `expert`; it is not a copy
+    # of the concept-type list.
+    _OTHER_VOCABULARIES = ("LEGACY_CONCEPT_TYPE_ALIASES", "CANON_MAP")
+
+    def test_technical_literal_lives_only_in_the_alias_map(self):
+        """AC5: the concept vocabulary is read, never restated in code."""
+        import ast
+        scripts = Path(c.__file__).resolve().parent
+        found = []
+        for path in sorted(scripts.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            allowed: set[int] = set()
+            for node in ast.walk(tree):
+                targets = []
+                if isinstance(node, ast.Assign):
+                    targets = node.targets
+                elif isinstance(node, ast.AnnAssign):
+                    targets = [node.target]
+                if any(isinstance(t, ast.Name) and t.id in self._OTHER_VOCABULARIES
+                       for t in targets):
+                    allowed |= {id(n) for n in ast.walk(node)}
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and node.value == "technical"
+                        and id(node) not in allowed):
+                    found.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(found, [])
+
+    def test_registry_states_it_is_the_engine_vocabulary(self):
+        text = self.REGISTRY.read_text(encoding="utf-8")
+        frontmatter = text.split("\n---\n", 1)[0]
+        self.assertNotIn("mirror_of", frontmatter)
+        self.assertIn("registry:", frontmatter)
+        self.assertNotIn("Frozen mirror", text)
+        self.assertNotIn("owned downstream", text)
+
+    def test_prose_copies_of_the_list_are_pointers(self):
+        """The four former copies point at the registry instead of listing it."""
+        import re
+        root = Path(c.__file__).resolve().parents[3]
+        homes = (
+            "zettelkasten/_system/docs/formats.md",
+            "zettelkasten/_system/registries/CONCEPT_NAMING.md",
+            "zettelkasten/5_meta/CONCEPT.md",
+            "integrations/claude-code/skills/minder-mem-process/SKILL.md",
+        )
+        marker_codes = ("organization", "emotion", "preference", "constraint", "algorithm",
+                        "location", "decision", "theme", "technical", "skill", "event", "fact")
+        word = re.compile(r"\b(" + "|".join(marker_codes) + r")\b")
+        for rel in homes:
+            lines = (root / rel).read_text(encoding="utf-8").splitlines()
+            for i in range(len(lines)):
+                window = " ".join(lines[i:i + 6])
+                hits = set(word.findall(window))
+                self.assertLess(len(hits), 6,
+                                f"{rel}:{i + 1} restates the concept-type list ({sorted(hits)})")
+            self.assertIn("CONCEPT_TYPES.md", "\n".join(lines), f"{rel} has no pointer")
+
     def test_validate_concept_type(self):
         self.assertTrue(c.validate_concept_type("idea"))
         self.assertTrue(c.validate_concept_type("organization"))
+        self.assertTrue(c.validate_concept_type("technical"))
         self.assertFalse(c.validate_concept_type("person"))
         self.assertFalse(c.validate_concept_type("project"))
         self.assertFalse(c.validate_concept_type("IDEA"))
@@ -939,31 +1077,101 @@ class TestConceptTypeMirror(unittest.TestCase):
     def test_normalize_concept_type(self):
         self.assertEqual(c.normalize_concept_type("IDEA"), "idea")
         self.assertEqual(c.normalize_concept_type("  Tool  "), "tool")
+        self.assertEqual(c.normalize_concept_type("Technical"), "technical")
         self.assertIsNone(c.normalize_concept_type("person"))
         self.assertIsNone(c.normalize_concept_type("Project"))
         self.assertIsNone(c.normalize_concept_type(""))
         self.assertIsNone(c.normalize_concept_type(None))
         self.assertIsNone(c.normalize_concept_type("unknown"))
 
-    def test_java_enum_parity(self):
-        """Snapshot test: CONCEPT_TYPES_ALL == codes parsed from Java source."""
+    def _engine_copy(self, tmp: Path, registry: str | None) -> Path:
+        """`_common.py` alone, with the registry beside it as given."""
+        import shutil
+        scripts = tmp / "zettelkasten" / "_system" / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(c.__file__, scripts / "_common.py")
+        registries = tmp / "zettelkasten" / "_system" / "registries"
+        registries.mkdir(parents=True)
+        if registry is not None:
+            (registries / "CONCEPT_TYPES.md").write_text(registry, encoding="utf-8")
+        return scripts
+
+    def _python(self, scripts: Path, code: str, env_extra: dict | None = None):
+        import os
+        import subprocess
+        import sys
+        env = {k: v for k, v in os.environ.items() if k != "MINDER_MEMORY_BASE"}
+        env.update(env_extra or {})
+        return subprocess.run([sys.executable, "-c", code], cwd=str(scripts),
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    def test_import_does_not_read_the_registry(self):
+        """Lazy: a script that never touches concept types cannot fail on them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = self._engine_copy(Path(tmp), None)
+            proc = self._python(scripts, "import _common; _common.repo_root; print('imported')")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_unreadable_registry_fails_loudly_with_its_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = self._engine_copy(Path(tmp), None)
+            proc = self._python(scripts, "import _common; print(sorted(_common.CONCEPT_TYPES_ALL))")
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            self.assertIn("CONCEPT_TYPES.md", proc.stderr)
+
+    def test_registry_without_type_rows_fails_loudly(self):
+        """An empty vocabulary is an unreadable one, never an empty gate."""
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = self._engine_copy(Path(tmp), "# Concept Types\n\nNo table here.\n")
+            proc = self._python(scripts, "import _common; print(sorted(_common.EMITTED_CONCEPT_TYPES))")
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            self.assertIn("CONCEPT_TYPES.md", proc.stderr)
+
+    def test_registry_is_read_beside_the_module_not_from_the_base(self):
+        """The registry is an engine file shipped with `_common`; a base named by
+        MINDER_MEMORY_BASE (a fixture, a user's vault) never has to carry it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = self._engine_copy(Path(tmp), self.REGISTRY.read_text(encoding="utf-8"))
+            empty_base = Path(tmp) / "elsewhere"
+            empty_base.mkdir()
+            proc = self._python(scripts, "import _common; print(len(_common.EMITTED_CONCEPT_TYPES))",
+                                {"MINDER_MEMORY_BASE": str(empty_base)})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), str(len(c.EMITTED_CONCEPT_TYPES)))
+
+    def test_reserved_type_words_derive_from_the_registry(self):
+        """A bare type word is not a concept name (CONCEPT_NAMING rule 8); the
+        reserved set is the registry's vocabulary, so `technical` joins it by
+        derivation, never by a second hand edit."""
+        self.assertEqual(set(c.RESERVED_TYPE_WORDS), set(c.CONCEPT_TYPES_ALL))
+        self.assertIsNone(c.normalize_concept_name("technical"))
+
+    def test_a_registry_row_reaches_every_derived_set(self):
+        """Add one row to a copy of the registry: the vocabulary, the emitted
+        set and the reserved words all carry it, with no code edit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = self.REGISTRY.read_text(encoding="utf-8").split("\n")
+            i = next(n for n, line in enumerate(lines) if line.startswith("| `technical`"))
+            lines.insert(i + 1, lines[i].replace("`technical`", "`widget`", 1))
+            scripts = self._engine_copy(Path(tmp), "\n".join(lines))
+            proc = self._python(scripts, (
+                "import _common as c; "
+                "print('widget' in c.CONCEPT_TYPES_ALL, 'widget' in c.EMITTED_CONCEPT_TYPES, "
+                "'widget' in c.RESERVED_TYPE_WORDS, c.normalize_concept_name('widget'))"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.split(), ["True", "True", "True", "None"])
+
+    def test_java_codes_are_in_the_registry(self):
+        """The downstream may lag; it may not invent a code the engine lacks."""
         src = self._find_java_source()
         if src is None:
-            self.skipTest(
-                "Java enum source not reachable from this checkout — "
-                "parity test only runs in environments with minder repo siblinged"
-            )
-        text = src.read_text(encoding="utf-8")
-        # Match `IDENT("code", "description")` lines inside the enum body.
-        # Tolerates leading whitespace, trailing commas/semicolons.
+            self.skipTest("Java enum source not reachable from this checkout")
         import re
+        text = src.read_text(encoding="utf-8")
         pattern = re.compile(r'^\s*[A-Z_]+\s*\(\s*"([a-z_]+)"\s*,', re.MULTILINE)
         codes = set(pattern.findall(text))
-        self.assertEqual(
-            codes, set(c.CONCEPT_TYPES_ALL),
-            f"Java enum drift: java={codes - set(c.CONCEPT_TYPES_ALL)} "
-            f"python={set(c.CONCEPT_TYPES_ALL) - codes}",
-        )
+        self.assertTrue(codes, "no codes parsed from the Java enum")
+        self.assertEqual(codes - set(c.CONCEPT_TYPES_ALL), set())
 
 
 class CognitiveFieldTests(unittest.TestCase):
@@ -1477,7 +1685,8 @@ class FoldIdentityTextTests(unittest.TestCase):
 
     def test_people_lib_uses_the_same_function(self):
         import people_lib as pl  # type: ignore
-        self.assertIs(pl.norm, c.fold_identity_text)
+        # A cache around the shared function is fine; a second rule is not.
+        self.assertIs(getattr(pl.norm, "__wrapped__", pl.norm), c.fold_identity_text)
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,193 @@
 
 User-readable release notes. For the engineering log, see git history.
 
+## 1.9.0 — An update keeps what is yours, and runs no longer collide
+
+Your notes, your people and your saved schedules stay as they are. **If you use Codex, the update asks you
+whether to connect it.** Until you say yes, nothing is written there.
+
+### Taking this update
+
+- **Say «update Minder Memory» to your agent, or run `/minder:mem:update`.** It runs the update twice: the
+  first run is carried by the older text on your machine, which does not know the new folders. If you stop
+  between the two, nothing is lost and a later update finishes it.
+- In a terminal: `bash scripts/sync_engine.sh --self-heal`, the commit it prints,
+  `bash scripts/sync_engine.sh`, its commit, and `bash integrations/claude-code/install.sh --if-present`.
+- **Changed something in `scripts/` yourself? Commit it first**: `git add scripts`, then
+  `git commit -m "my scripts" -- scripts`. The older updater writes over that folder. Skills of your own in
+  `.claude/skills/` stay, committed or not; only a copy at 0.69.0 or older empties that folder, so commit
+  them there too.
+- On your other computers run `/minder:mem:sync-data`; it offers to bring the computer up to date.
+- Leave your scheduled runs as they are. Their saved lines keep working.
+
+### Codex
+
+- **Codex can work by your rules too, if you say yes.** The installer then puts the text of your
+  rules and core principles into the `AGENTS.md` of `~/.codex` and links every skill, as for Claude Code. What works
+  differently there: `docs/runtimes.md` → «What only Claude Code has».
+- **Connected, Codex sends that text to OpenAI in every session, in any folder.** It is the same text Claude Code gets,
+  principles marked `sensitive` included: that mark keeps a principle from other people, not from your own
+  agents. More: `docs/privacy.md` → «Codex».
+- **You decide, and nothing is written for Codex before you do.** An update, a first install and a run of
+  `install.sh` ask the same question. Yes: `bash integrations/claude-code/install.sh --with codex`. No, so that
+  none of this is sent: `bash integrations/claude-code/install.sh --without codex`. Your agent asks you and
+  waits. Without an answer the update is complete, and the next one asks again.
+- **Your answer is remembered**, and you can change it with the other command: a no takes the text out again.
+  `--yes`, given to `/minder:mem:update`, is a yes to Codex as well, unless you have said no; the update then tells
+  you that Codex is connected. Answer once the update's first run is committed: the installer you have now
+  does not know these words, and does not say so.
+- **Codex keeps the text of the last install.** When you change a principle, the sync and
+  `install.sh check` say that Codex still gets the older one, and offer the refresh.
+
+### Updates
+
+- **A file you changed is not written over.** You are asked about it, and a file of yours in the way stops
+  the update before anything is written.
+- **An interrupted update is finished by running it again**, and an update commits exactly the files it wrote: a
+  note you save meanwhile stays out and is named.
+- **Notes an update converts are committed together with the record that they are converted.** A note you had
+  open is converted and left for you to commit.
+- **An update you threw away is done in full the next time**, and a preview never updates.
+- **A computer you unwired, or never wired, stays that way.**
+- **Rules you wrote into `AGENTS.md` are shown to you** and, with your yes, move to `AGENTS.local.md`, which
+  no update touches.
+- **The explanations in your registries keep up with the engine.** Your rows and your own wording stay.
+- **The check after an update tells your own edits from faults**, and an update says it refreshed your home
+  only when it did.
+- **Two computers that both update no longer collide.**
+
+### Every day and at night
+
+- **Rules of the same meaning, a third shorter**, load in every session. `/minder:mem:search` and
+  `/minder:mem:recap` answer as before, now as skills.
+- **Two runs no longer work on your notes at once.** The second one changes nothing and names the first. What
+  a crash left behind is cleared after three hours.
+- **A run that could not deliver no longer blocks the ones after it**: the next one delivers its work too.
+- **Scheduled runs commit only your notes, and a decision check only its own log line.** An interrupted run
+  leaves your `AGENTS.local.md` where it is.
+- **A note with an unsettled sync conflict is never committed**; `/minder:mem:sync-data` walks you through it.
+- **Every skill works from any folder** on a wired computer. Question sessions and decision checks read far
+  less, and old lens proposals no longer come back.
+- **Nightly lint asks before it joins two principles that differ by a sign, a type or a scope**, and a second
+  weekly pass adds to the archive of candidates instead of replacing it.
+- **A hub follows its notes' privacy**: sensitive when one of them is.
+- **A captured principle never lands in a folder that is not your base.**
+- **A lens that keeps failing rests**, and one question says so. `/minder:mem:agent-lens --switch <lens>
+  active` or `paused` holds through updates, and a lens you made is never touched. If you turned one on or off
+  in its prompt or its row of `AGENT_LENSES.md`, the update asks you: switch it once this way.
+- **A role does the same at home and in the cloud**: it no longer reads your computer's global instruction
+  file. If a role of yours relied on it, write that into the role. A struggling role is one question.
+- **A key that slipped into a note is reported**, by file and never by value.
+
+### Recordings, tasks and people
+
+- **A recording uploaded twice is set aside, not read twice.** If the two differ, you get one question.
+- **A folder with several unnamed transcripts raises a question** instead of being passed over.
+- **A task written over several lines is recognised**, and learns who a person is only from its own notes.
+- **A damaged list of your own labels no longer costs you the labels**, and an unknown label can become yours
+  from the question about it. The list of processed files cannot lose rows unnoticed.
+- **More names are asked about, not guessed.** «Александр» and «Александра» with one surname are always a
+  question. Many more everyday forms of Russian first names are understood.
+- **A question about a person says why it is asked**, one answer closes every question it covers, and taking
+  an answer back returns your notes exactly.
+- **Of two notes that tell the same thing, the second goes to `4_archive/`** once its content is in the first,
+  and says where it went. It is no longer deleted.
+- **A person is linked only to notes that name them**, their card keeps its words, and somebody you merged
+  appears once in your index. A person known by a longer written name is not created a second time.
+
+### Where things are
+
+- **Skills live in `integrations/skills/`, the scheduled prompts in `integrations/scheduler/`.** The old
+  folders hold the same text; an edit there does not change what runs.
+- **`AGENTS.md` is the one entry file every agent reads.** `.claude/CLAUDE.md` leaves your copy; if you had
+  changed it, it stays and the update says how to finish.
+- **Where Claude Code cannot read `AGENTS.md`, that computer alone keeps a copy** which git ignores: under a
+  folder with a `CLAUDE.md`, for example. A computer that only pulls this update misses these instructions
+  until you run `/minder:mem:sync-data` there.
+- **The long system contract is seven documents, one per question.** `SYSTEM_CONFIG.md` stays as their index,
+  and `clarifications.md` → «Types» explains every kind of question you can get. The pages about the idea
+  and its principles are short and in English.
+- **How the engine is built lives in `dev/`.** Five older documents leave your copy: `DECISION_LOG.md`,
+  `CONVENTIONS.md`, `ENGINE_MAP.md`, `ARCHITECTURE.md` and `harness-setup.md`. `dev/map.md` → «Retired engine
+  documents» names their new homes. Notes of yours that link one are listed for you once and not changed.
+- **A defect your agent finds in the engine becomes a note for you to forward**, in `upstream-notes/`. In a
+  fork made to change the engine, tell your agent so once, and it edits the engine there.
+
+### Installing
+
+- **The installer finishes what it starts** and refuses before writing where it is not safe.
+  `install.sh check` says how the machine stands; uninstalling returns the files it moved aside.
+- **A second copy on the computer does not take over**; `install.sh --take-over` moves it when you mean to.
+- **Windows works without developer mode**, and `CLAUDE_CONFIG_DIR` is honoured.
+
+### If you have agent rules or a skill manager of your own
+
+Outside the copy of Minder Memory this release changes the following; `docs/integrating.md` is the page
+to build on. Skill names, block markers and the file names in `~/.claude/minder-memory/` are the same.
+
+- **The line `**Minder Memory base:**` stands in the managed block of `~/.claude/CLAUDE.md`**, no longer in
+  `~/.claude/minder-memory/minder-memory.md`.
+- The links in `~/.claude/skills/` point to the new folder. `~/.claude/commands/minder/mem` goes.
+- `~/.claude/minder-memory/.wiring.json` is new: the installer's own record.
+- In `~/.codex/`, only after your yes: a block between the same markers in `AGENTS.md`, a link per skill in
+  `skills/` and a copy of your `AGENTS.md` as it was. Your answer itself is kept in a record in
+  `minder-memory/`. A file that is a link or that git tracks is refused.
+- `install.sh check --json` answers whether the machine is wired and where the base is. Use it instead of
+  comparing the text of the block. `status` is the worst of both agents; look under `runtimes` for each.
+  Codex is `unanswered` there until you have said yes or no; that is no failure.
+- `install.sh` ends with 3, and changes nothing, when another copy owns the machine, and with 2 when it
+  refused one of the two agents. A script that treats every non-zero code as a failure should allow for it.
+- `install.sh print --core` prints the rules as text, for an agent the installer does not wire.
+- Batch records follow manifest schema 2.6: each source is named as in your source list.
+
+### Known limits
+
+- **An answer about a person can fail after a repeated note went to `4_archive/`.** The journals of people still
+  name the note's old place, so an open mention in it cannot be answered, and an answer already given cannot be
+  taken back: the skill stops with an error and writes nothing. Move the note back to its old folder and answer
+  again. To avoid it, leave the question about two similar notes open when the second names a person. The next
+  release corrects this; 1.7.0, which deleted the second note, failed the same way.
+
+## 1.8.0 — A night that skipped something says so
+
+The nightly routines work through long lists of checks. Until now those lists
+were only text: a run could leave half of them out, write a good report and look
+like every other night. That is what happened, for weeks, after the model behind
+the routines changed.
+
+Now each routine writes down what it owes before it starts, and what counts as
+done is read from what the work left behind, not from what the run says about
+itself. A step that is missing is named and done before the run may finish. If it
+is still missing, your notes are delivered as always, the run ends as `partial`
+with the step's name, and one question about that routine stands in your queue. It
+leaves by itself after the next complete run.
+
+**The nightly check looks at everything again.** Its mechanical checks — broken
+links, unlinked notes, registries, catalogues — are a program now, so they
+take minutes and none of them can be put off. The model is left with what needs a reader: which
+of two similar notes is a repeat, whether a thread is still alive.
+
+**One question per kind of finding.** Four hundred unlinked notes are one
+question that lists the newest and counts the rest, updated in place. An answer
+with `suppress-until` takes a single note, or a whole kind, off the list, and it
+does not come back before the date you gave. A question about a single thing — two
+similar notes, one principle — leaves by itself when its reason is gone, unless you
+have written in it.
+
+**A changed principle is one question.** When you reword a principle, you get one
+question about it with the earlier decisions that disagree now, not one per decision.
+
+**Work is offered in portions and remembered.** Similar notes are compared 25
+pairs a night, the likeliest first, and a judged pair comes back only when one of
+the two changes. The other questions about threads, hubs and principle candidates
+have their portion too, and an answer that found nothing wrong holds for a month
+while its subject reads the same. After processing, only threads the new notes touch are looked
+at, plus a portion of the older ones, instead of every thread every time.
+
+On an existing base the first nights after the update catch up with what was
+left out: expect a couple of dozen new questions once, not hundreds. Nothing has to be run by
+hand.
+
 ## 1.7.0 — A person enters your base once, and you are asked once
 
 People used to appear in your base from several places at once: processing made

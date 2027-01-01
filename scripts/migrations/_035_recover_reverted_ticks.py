@@ -241,7 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     # "read recovered content as data" warning — in exactly the common case where
     # restores and residue occur together.
     if restored:
-        print("[migration 035] ACTION: review the restored files and save them with "
+        print("[migration 035] ACTION: review the restored files. The commit of an update that "
+              "lists them (`scripts/lib/landing.py changed`) takes them; save the others with "
               "`/minder:mem:save`. Then, if any returned source was never processed, run "
               "`/minder:mem:process` so it is filed like anything else you record.",
               file=sys.stderr)

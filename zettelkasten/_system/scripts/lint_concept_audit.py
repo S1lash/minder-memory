@@ -32,13 +32,13 @@ from pathlib import Path
 from typing import Iterable
 
 from _common import (
-    ALLOWED_DOMAINS,
-    AUDIENCE_CANONICAL,
+    accepted_audiences,
+    accepted_domains,
     expand_domain_entry,
     normalize_audience_tag,
     normalize_concept_list,
     normalize_concept_name,
-    parse_extensions_table,
+    read_extensions,
     read_frontmatter,
     repo_root,
     write_frontmatter,
@@ -47,6 +47,9 @@ from _common import (
 
 
 ALLOWED_ORIGINS = frozenset({"personal", "work", "external"})
+
+# The one event that is about a registry and not about a note.
+REGISTRY_UNREADABLE = "registry-unreadable"
 
 # Files in scope for trio backfill (must carry `layer:` frontmatter
 # in records / knowledge / hub / person / project profiles).
@@ -87,40 +90,23 @@ SCOPE_EXCLUDE: tuple[str, ...] = (
 )
 
 
-def parse_audience_extensions(path: Path) -> set[str]:
-    """Parse AUDIENCES.md Extensions table.
+def leaves_field(value, accept_set, problem, expand) -> bool:
+    """Whether a field stays as it is because its registry cannot be relied on.
 
-    Returns the set of active (non-deprecated) extension tags between
-    `<!-- BEGIN extensions -->` and `<!-- END extensions -->` markers.
-    Tolerant of missing file or malformed table — returns empty set.
-    """
-    if not path.exists():
-        return set()
-    text = path.read_text(encoding="utf-8")
-    m = re.search(
-        r"<!-- BEGIN extensions -->(.*?)<!-- END extensions -->",
-        text, re.DOTALL,
-    )
-    if not m:
-        return set()
-    extensions: set[str] = set()
-    for line in m.group(1).splitlines():
-        if not line.strip().startswith("|"):
+    An unreadable table says nothing about any label. Beside single unusable rows
+    the readable ones still count, so a note is left only when it carries a label
+    that may be one of theirs."""
+    if problem is None or value is None:
+        return False
+    if problem.whole or not isinstance(value, (str, list)):
+        return True
+    for raw in [value] if isinstance(value, str) else value:
+        if isinstance(raw, str) and raw in accept_set:
             continue
-        if "---" in line:  # table separator row
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 3:
-            continue
-        tag, _added, status = cells[0], cells[1], cells[2]
-        if not tag or tag.lower() == "tag":
-            continue
-        if tag.startswith("_(") or tag in {"—", "-"}:
-            continue
-        if status.lower().startswith("deprecated"):
-            continue
-        extensions.add(tag)
-    return extensions
+        parts = expand(raw) if isinstance(raw, str) else []
+        if not parts or any(part not in accept_set for part in parts):
+            return True
+    return False
 
 
 def in_scope(path: Path, root: Path) -> bool:
@@ -536,6 +522,10 @@ def fix_privacy_trio(fm: dict, path: Path | None = None) -> tuple[dict, list[dic
     defaults to `False`. Owner reviews via `/minder:mem:lint` summary on first run
     and refines with intelligent assignment if the corpus has rich legacy
     content the path heuristic cannot resolve.
+
+    A hub takes its trio from its notes (`_common.recompute_hub_trio`), which holds
+    a field without its name in `_engine_derived` to be the owner's. So what is
+    filled in here is named there: the next touch works it out from the notes.
     """
     events: list[dict] = []
     new_fm = dict(fm)
@@ -550,6 +540,11 @@ def fix_privacy_trio(fm: dict, path: Path | None = None) -> tuple[dict, list[dic
     if "is_sensitive" not in new_fm:
         new_fm["is_sensitive"] = False
         fields_added.append("is_sensitive")
+
+    if fields_added and new_fm.get("layer") == "hub":
+        marker = new_fm.get("_engine_derived")
+        named = [each for each in marker if isinstance(each, str)] if isinstance(marker, list) else []
+        new_fm["_engine_derived"] = sorted({*named, *fields_added})
 
     if fields_added:
         events.append({
@@ -591,6 +586,8 @@ def process_file(
     domain_accept: set[str],
     alias_map: dict[str, str],
     mode: str,
+    audience_problem=None,
+    domain_problem=None,
 ) -> list[dict]:
     parsed = read_frontmatter(path)
     if parsed is None:
@@ -614,11 +611,14 @@ def process_file(
     fm, events = fix_concepts(fm)
     all_events.extend(events)
 
-    fm, events = fix_audience_tags(fm, audience_accept)
-    all_events.extend(events)
+    if not leaves_field(fm.get("audience_tags"), audience_accept, audience_problem,
+                        lambda raw: [normalize_audience_tag(raw)]):
+        fm, events = fix_audience_tags(fm, audience_accept)
+        all_events.extend(events)
 
-    fm, events = fix_domains(fm, domain_accept)
-    all_events.extend(events)
+    if not leaves_field(fm.get("domains"), domain_accept, domain_problem, expand_domain_entry):
+        fm, events = fix_domains(fm, domain_accept)
+        all_events.extend(events)
 
     if has_layer:
         fm, events = fix_privacy_trio(fm, path)
@@ -668,26 +668,22 @@ def main(argv: list[str] | None = None) -> int:
         root / "_system" / "registries" / "DOMAINS.md"
     )
 
-    audience_extensions = parse_audience_extensions(audiences_path)
-    # Canonical-conflict guard for audiences is handled by the legacy
-    # `parse_audience_extensions` (defined in this module above) which
-    # predates the canonical-blacklist parameter — refactor on next
-    # touch of audience code paths. AUDIENCE_CANONICAL set is small and
-    # the legacy parser already filters table-header noise.
-    audience_accept = set(AUDIENCE_CANONICAL) | audience_extensions
-
-    domain_extensions = parse_extensions_table(
-        domains_path, canonical_blacklist=ALLOWED_DOMAINS,
-    )
-    domain_accept = set(ALLOWED_DOMAINS) | domain_extensions
+    _, audience_problem = read_extensions(audiences_path, "tag")
+    audience_accept = accepted_audiences(root, audiences_path)
+    _, domain_problem = read_extensions(domains_path, "domain")
+    domain_accept = accepted_domains(root, domains_path)
 
     alias_map = load_concept_aliases(
         root / "_system" / "registries" / "CONCEPTS.md",
     )
 
+    for problem in filter(None, (audience_problem, domain_problem)):
+        sys.stdout.write(json.dumps({"fix_id": REGISTRY_UNREADABLE, "path": problem.registry,
+                                     "reason": problem.reason}, ensure_ascii=False) + "\n")
+
     for md in walk_md_files(root):
         events = process_file(
-            md, audience_accept, domain_accept, alias_map, args.mode,
+            md, audience_accept, domain_accept, alias_map, args.mode, audience_problem, domain_problem,
         )
         for ev in events:
             sys.stdout.write(json.dumps(ev, ensure_ascii=False) + "\n")

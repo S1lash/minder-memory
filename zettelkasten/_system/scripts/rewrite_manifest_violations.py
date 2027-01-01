@@ -6,7 +6,7 @@ When the producer normaliser gains new coercions (e.g. bare-string
 `sources_processed[]` → structured `source_entry`, non-empty
 `tier1_objects.people: [...]` → `{upserts: [...]}`, privacy-trio
 defaults on entity-list entries), historical manifests written before
-the fix carry the broken shape. `/minder:mem:lint` Scan G surfaces them as
+the fix carry the broken shape. `/minder:mem:lint` Scan H surfaces them as
 `manifest-schema-violation` CLARIFICATIONs; this utility fixes them in
 place.
 
@@ -44,31 +44,32 @@ from pathlib import Path
 import emit_batch_manifest as e  # type: ignore
 import lint_manifest_schema as ls  # type: ignore
 from _common import (  # type: ignore
-    ALLOWED_DOMAINS,
-    AUDIENCE_CANONICAL,
-    parse_extensions_table,
+    accepted_audiences,
+    accepted_domains,
+    read_extensions,
     repo_root,
     configure_std_streams,
 )
 
 
+class RegistryUnreadable(Exception):
+    """A registry of the user's labels cannot be relied on; the message names it."""
+
+
 def _load_accept_sets(
     audiences_path: Path | None, domains_path: Path | None,
-) -> tuple[set[str], set[str]]:
+) -> tuple[frozenset[str], frozenset[str]]:
     audiences_path = audiences_path or (
         repo_root() / "_system" / "registries" / "AUDIENCES.md"
     )
-    audience_extensions = e.parse_audience_extensions(audiences_path)
-    audience_accept = set(AUDIENCE_CANONICAL) | audience_extensions
-
     domains_path = domains_path or (
         repo_root() / "_system" / "registries" / "DOMAINS.md"
     )
-    domain_extensions = parse_extensions_table(
-        domains_path, canonical_blacklist=ALLOWED_DOMAINS,
-    )
-    domain_accept = set(ALLOWED_DOMAINS) | domain_extensions
-    return audience_accept, domain_accept
+    problems = [str(p) for p in (read_extensions(audiences_path, "tag")[1], read_extensions(domains_path, "domain")[1]) if p]
+    if problems:
+        # A repair drops what it does not know, and here it does not know the user's own.
+        raise RegistryUnreadable("; ".join(problems))
+    return accepted_audiences(repo_root(), audiences_path), accepted_domains(repo_root(), domains_path)
 
 
 # The `YYYYMMDD-HHMMSS` prefix of a manifest FILENAME, used to rebuild a
@@ -487,9 +488,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    audience_accept, domain_accept = _load_accept_sets(
-        args.audiences, args.domains,
-    )
+    try:
+        audience_accept, domain_accept = _load_accept_sets(args.audiences, args.domains)
+    except RegistryUnreadable as exc:
+        sys.stderr.write(f"rewrite_manifest_violations: {exc}; nothing is rewritten until it can be read\n")
+        return 2
 
     base = args.base
     if base is None:

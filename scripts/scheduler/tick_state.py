@@ -17,21 +17,31 @@ States:
   failed         — delivery failed for another reason; failure handling is due
   closed         — delivered, or ended through failure handling
 
+`verdict` is what the closing step sealed about the routines' mandatory steps
+(`run_steps.py`), kept here so that the telemetry line, the commit and the final
+status all repeat one answer. Opening the next tick writes a new record, so a
+verdict never reaches a run it was not made for.
+
 `session_id` binds the record to the session that opened it, so the guard never
 acts on a session that is not running this tick — an owner working in the same
 clone, or a later tick reading a record a crashed one left behind.
 
-Usage (every subcommand exits 0 — bookkeeping must never fail a tick — except
-`live-for-other`, which answers through its exit status):
-  python3 scripts/scheduler/tick_state.py open <tag>
-  python3 scripts/scheduler/tick_state.py bind <session-id>
+A tick opens through `scripts/lib/locks.py start-tick`; the guard binds it.
+
+Usage (every subcommand exits 0: bookkeeping must never fail a tick):
   python3 scripts/scheduler/tick_state.py [--for <tag|name>] set <state> [detail]
   python3 scripts/scheduler/tick_state.py [--for <tag|name>] resolved
   python3 scripts/scheduler/tick_state.py [--for <tag|name>] checkpoint
-  python3 scripts/scheduler/tick_state.py live-for-other <tag>
-  python3 scripts/scheduler/tick_state.py show
+  python3 scripts/scheduler/tick_state.py opened
 
-`--for` goes right after the subcommand: `set --for scheduler/lint closed x`.
+`set closed` prints the line the tick ends with: `final status: success`, or
+`final status: partial (…)` with the missing steps, the failure, or `unverified`.
+
+`--for` goes right after the subcommand: `set --for scheduler/lint closed x`. With it
+a call reads and writes the record of its own run only (`locks.Run.whose`): a tick that closes
+late leaves alone the record of the one that took its place. `opened` prints when the record
+that lies here was opened, whoever's it is, `none` when there is none; the closing
+scripts ask it first and pass the answer on in `MINDER_TICK_OPENED`.
 """
 
 from __future__ import annotations
@@ -46,9 +56,14 @@ from pathlib import Path
 STATE_FILE = Path(".scheduler-state") / "tick.json"
 STATES = ("open", "conflict", "needs-mcp", "failed", "closed")
 
-# A record older than this belongs to a run that is long gone — never to the
-# session asking. Generous: the longest tick seen runs about an hour and a half.
-STALE_AFTER_S = 8 * 3600
+# `lib/locks.py` keeps the one age after which another run's lock or record is dead. A
+# run's own record has none: a tick of four hours is still held to its close.
+_SCRIPTS = str(Path(__file__).resolve().parents[1])
+if _SCRIPTS not in sys.path:
+    sys.path.append(_SCRIPTS)
+from lib.locks import OWN, SESSION_ENV, STALE_AFTER_S, CouldNot, Run, begun, gate, this_run  # noqa: E402
+from lib.ownership import base_dir_name  # noqa: E402
+
 # Binding happens right after `pin-main.sh` returns; a record that waited longer
 # than this for its session was not opened by the session now claiming it.
 BIND_WINDOW_S = 15 * 60
@@ -69,26 +84,60 @@ def read(root: Path | None = None) -> dict | None:
 
 
 def write(data: dict, root: Path | None = None) -> None:
-    path = (root or Path.cwd()) / STATE_FILE
+    write_json((root or Path.cwd()) / STATE_FILE, data)
+
+
+def amend(seen: dict, changes: dict, root: Path | None = None) -> bool:
+    """Write into the record while it is still the one that was `seen`. Another run may
+    have opened its own since, and that one is left alone."""
+    def look_and_write() -> bool:
+        data = read(root)
+        if not data or any(data.get(key) != seen.get(key) for key in ("opened_at", "session_id")):
+            return False
+        write({**data, **changes}, root)
+        return True
+    try:
+        with gate(root or Path.cwd()):
+            return look_and_write()
+    except CouldNot:            # a gate a killed process left must not keep a run from its end
+        return look_and_write()
+
+
+def write_json(path: Path, data: dict) -> None:
+    """Write-then-rename, so a reader never sees half a record."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Write-then-rename, so a reader never sees half a record.
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tick.", suffix=".json")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.stem}.", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=1)
         handle.write("\n")
     os.replace(tmp, path)
 
 
-def is_stale(data: dict) -> bool:
+def base_dir(root: Path) -> Path:
+    """The folder with the notes, the one `locks.py` takes its locks in."""
+    return root / base_dir_name(root)
+
+
+def opened(data: dict, root: Path | None = None) -> float:
+    """When the tick of this record opened. A record is dated like a lock."""
     try:
-        return _now() - float(data.get("opened_at", 0)) > STALE_AFTER_S
-    except (TypeError, ValueError):
-        return True
+        changed = os.stat((root or Path.cwd()) / STATE_FILE).st_mtime
+    except OSError:
+        changed = None
+    return begun(data.get("opened_at"), changed)
 
 
-def cmd_open(tag: str) -> None:
-    write({"tag": tag, "state": "open", "opened_at": _now(), "session_id": None,
-           "nudges": 0, "checkpoints": 0, "detail": ""})
+def is_gone(data: dict, root: Path, session: str) -> bool:
+    """Whether the run of this record is gone. Never true for the run of `session`, which
+    asks."""
+    return _now() - opened(data, root) > STALE_AFTER_S and not (session and data.get("session_id") == session)
+
+
+def new_record(tag: str, session: str | None) -> dict:
+    """An open tick. Its session is written at once where it is known, so that the hook
+    has no unbound record to give to another one."""
+    return {"tag": tag, "state": "open", "opened_at": _now(), "session_id": session,
+            "nudges": 0, "checkpoints": 0, "detail": ""}
 
 
 def cmd_bind(session_id: str) -> None:
@@ -100,66 +149,86 @@ def cmd_bind(session_id: str) -> None:
             return
     except (TypeError, ValueError):
         return
-    data["session_id"] = session_id
-    write(data)
+    amend(data, {"session_id": session_id})
 
 
-def owns(data: dict, who: str) -> bool:
-    """Whether `who` — a tag (`scheduler/lint`) or a tick name (`lint-nightly`) —
-    names the pipeline this record belongs to.
-
-    Two ticks of different pipelines can share one local clone, and they share
-    this one record file. Every write names its pipeline, and a write for
-    another pipeline's record is ignored: one tick closing must never close, or
-    reopen, the other's.
-    """
-    if not who:
-        return True
-    pipeline = str(data.get("tag", "")).split("/", 1)[-1]
-    name = who.split("/", 1)[-1]
-    return bool(pipeline) and (name == pipeline or name.startswith(pipeline + "-"))
+def _mine(data: dict, run: Run) -> bool:
+    """Whether the run may read and write this record as its own. A call that names no
+    pipeline takes whatever record lies here."""
+    return not run.who or run.whose(data) == OWN
 
 
-def cmd_set(state: str, detail: str = "", who: str = "") -> None:
+def cmd_opened() -> None:
+    print((read() or {}).get("opened_at", "none"))
+
+
+def cmd_set(state: str, detail: str, run: Run) -> None:
     data = read()
-    if not data or state not in STATES or not owns(data, who):
+    if not data or state not in STATES or not _mine(data, run):
         return
-    # A tick that ended stays ended. Nothing reopens it — not a failure note's
-    # own delivery, not a resumed conflict — only a new tick's `open`.
+    # A tick that ended stays ended: a failure note's own delivery or a resumed conflict
+    # does not reopen it. Only one that stepped back is opened again, by `locks.closing`.
     if data.get("state") == "closed" and state != "closed":
         return
-    data["state"] = state
-    data["detail"] = detail
+    changes = {"state": state, "detail": detail}
     if state == "open":
-        data["nudges"] = 0
-    write(data)
+        changes["nudges"] = 0
+    if state == "closed":
+        changes["closed_at"] = _now()
+    amend(data, changes)
 
 
-def cmd_resolved(who: str = "") -> None:
+def cmd_resolved(run: Run) -> None:
     """A conflict was settled: back to open — only from `conflict`."""
     data = read()
-    if not data or data.get("state") != "conflict" or not owns(data, who):
+    if not data or data.get("state") != "conflict" or not _mine(data, run):
         return
-    data["state"] = "open"
-    data["detail"] = ""
-    write(data)
+    amend(data, {"state": "open", "detail": ""})
 
 
-def cmd_checkpoint(who: str = "") -> None:
+def cmd_checkpoint(run: Run) -> None:
     data = read()
-    if not data or data.get("state") == "closed" or not owns(data, who):
+    if not data or data.get("state") == "closed" or not _mine(data, run):
         return
-    data["checkpoints"] = int(data.get("checkpoints", 0)) + 1
-    data["state"] = "open"
-    data["detail"] = ""
-    write(data)
+    amend(data, {"checkpoints": int(data.get("checkpoints", 0)) + 1, "state": "open", "detail": ""})
 
 
-def is_live_for_other(tag: str) -> bool:
-    """A record of another pipeline that a running session still holds."""
-    data = read()
-    return bool(data) and data.get("state") != "closed" and not is_stale(data) \
-        and bool(data.get("session_id")) and data.get("tag") != tag
+def live_verdict(root: Path, run: Run) -> dict | None:
+    """The sealed verdict of the tick running now, if it is the run's and has one."""
+    data = read(root)
+    if not data or data.get("state") == "closed" or is_gone(data, root, run.session) or not _mine(data, run):
+        return None
+    return data.get("verdict") or None
+
+
+def keep_verdict(verdict: dict, root: Path, run: Run) -> None:
+    data = read(root)
+    if data and data.get("state") != "closed" and _mine(data, run):
+        amend(data, {"verdict": verdict}, root)
+
+
+def shortfall(verdict: dict) -> str:
+    """What an incomplete verdict lacks, as the commit names it; "" when complete."""
+    if verdict.get("complete") is True:
+        return ""
+    missing = list(verdict.get("missing") or ())
+    return ", ".join(missing + ([] if missing and not verdict.get("reason") else ["unverified"]))
+
+
+def final_status(run: Run) -> str:
+    """How the tick that just closed ended. Success only when it was proven."""
+    data = read() or {}
+    if not _mine(data, run):
+        data = {}
+    verdict, detail = data.get("verdict"), " ".join(str(data.get("detail", "")).split())
+    if detail.startswith("skipped"):
+        return detail
+    if detail.startswith("failure"):
+        return f"partial ({detail})"
+    lacks = shortfall(verdict) if isinstance(verdict, dict) else "unverified"
+    if not lacks:
+        return "success"
+    return f"partial ({lacks})" if lacks == "unverified" else f"partial (missing: {lacks})"
 
 
 def main(argv: list[str]) -> int:
@@ -177,21 +246,19 @@ def main(argv: list[str]) -> int:
         who = ""
         if len(rest) >= 2 and rest[0] == "--for":
             who, rest = rest[1], rest[2:]
-        if sub == "open" and rest:
-            cmd_open(rest[0])
-        elif sub == "bind" and rest:
-            cmd_bind(rest[0])
-        elif sub == "set" and rest:
-            cmd_set(rest[0], " ".join(rest[1:]), who)
+        run = this_run(who)
+        if sub == "set" and rest:
+            cmd_set(rest[0], " ".join(rest[1:]), run)
+            # Here and not in `cmd_set`: the closing guard calls that one from a
+            # hook, whose stdout is an answer in JSON.
+            if rest[0] == "closed":
+                print(f"final status: {final_status(run)}")
+        elif sub == "opened":
+            cmd_opened()
         elif sub == "resolved":
-            cmd_resolved(who)
+            cmd_resolved(run)
         elif sub == "checkpoint":
-            cmd_checkpoint(who)
-        elif sub == "live-for-other" and rest:
-            # exit status, not output: 0 when another pipeline's tick is live
-            return 0 if is_live_for_other(rest[0]) else 1
-        elif sub == "show":
-            print(json.dumps(read() or {}, ensure_ascii=False))
+            cmd_checkpoint(run)
     except Exception as exc:  # noqa: BLE001 — bookkeeping never fails a tick
         print(f"tick_state: {exc}", file=sys.stderr)
     return 0

@@ -6,7 +6,7 @@ global wiring out of `~/.claude/rules/` and into the managed block. It is a
 continues and the next one tries again.
 
 Safety contract: every repository and harness home lives in a
-`TemporaryDirectory`, and `CLAUDE_HOME` always points there.
+`TemporaryDirectory`, and `CLAUDE_HOME` or `HOME` always points there.
 """
 
 from __future__ import annotations
@@ -18,22 +18,26 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ._install_fixture import clean_env, make_clone
+
 _THIS = Path(__file__).resolve()
 _REPO_ROOT = _THIS.parents[4]
 _MIGRATIONS = _REPO_ROOT / "scripts" / "migrations"
 
 MIGRATION = "036-hot-context-wiring.sh"
 INSTALLER = "integrations/claude-code/install.sh"
+RUN = "scripts/install/run.sh"
 
 STUB_OK = """#!/usr/bin/env bash
 set -euo pipefail
 : "${CLAUDE_HOME:?CLAUDE_HOME must reach install.sh}"
 mkdir -p "$CLAUDE_HOME"
+[ "$*" = "apply --if-present" ]
 pwd > "$CLAUDE_HOME/.install-ran"
 """
 STUB_FAIL = """#!/usr/bin/env bash
 echo "[install] stub failing" >&2
-exit 3
+exit 1
 """
 
 
@@ -72,7 +76,8 @@ class Migration036Tests(unittest.TestCase):
         self.assertEqual(second, "# migration-kind: heal")
 
     def test_runs_the_installer_from_the_repo_root_with_the_home_inherited(self):
-        _write(self.root, INSTALLER, STUB_OK)
+        _write(self.root, INSTALLER, STUB_FAIL)     # an older release's, which must not run
+        _write(self.root, RUN, STUB_OK)
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         ran = self.home / ".install-ran"
@@ -80,10 +85,11 @@ class Migration036Tests(unittest.TestCase):
         self.assertEqual(Path(ran.read_text(encoding="utf-8").strip()).resolve(), self.root.resolve())
 
     def test_a_failing_installer_fails_the_migration_and_names_the_command(self):
-        _write(self.root, INSTALLER, STUB_FAIL)
+        _write(self.root, INSTALLER, STUB_OK)
+        _write(self.root, RUN, STUB_FAIL)
         res = self._run()
         self.assertNotEqual(res.returncode, 0, "a non-zero exit is what brings the retry back")
-        self.assertIn("bash integrations/claude-code/install.sh", res.stdout + res.stderr)
+        self.assertIn("bash scripts/install/run.sh apply --if-present", res.stdout + res.stderr)
 
     def test_a_clone_without_the_integration_has_nothing_to_wire(self):
         res = self._run()
@@ -98,14 +104,7 @@ class Migration036EndToEndTests(unittest.TestCase):
 
     def test_a_14_home_converges_and_a_second_run_is_a_no_op(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root, home = Path(tmp) / "repo", Path(tmp) / "home"
-            for rel in (INSTALLER, f"scripts/migrations/{MIGRATION}"):
-                shutil.copy(_REPO_ROOT / rel, _write(root, rel, ""))
-            shutil.copytree(_REPO_ROOT / "scripts" / "lib", root / "scripts" / "lib",
-                            ignore=shutil.ignore_patterns("__pycache__"))
-            _write(root, "integrations/claude-code/rules/minder-memory.md", "base {{MINDER_MEMORY_BASE}}\n")
-            _write(root, "integrations/claude-code/commands/minder/mem/recap.md", "cmd\n")
-            (root / "integrations/claude-code/skills").mkdir(parents=True)
+            root, home = make_clone(Path(tmp) / "repo"), Path(tmp) / "user" / ".claude"
             sources = {
                 "constitution-capture.md": "zettelkasten/_system/docs/constitution-capture.md",
                 "communication-baseline.md": "zettelkasten/_system/docs/communication-baseline.md",
@@ -124,14 +123,14 @@ class Migration036EndToEndTests(unittest.TestCase):
             _write(home, "CLAUDE.md",
                    "<!-- MINDER-MEMORY BEGIN — managed by install.sh, do not edit by hand -->\n"
                    "- @~/.claude/rules/minder-memory.md\n<!-- MINDER-MEMORY END -->\n")
-            env = {**os.environ, "CLAUDE_HOME": str(home)}
+            env = clean_env(home.parent)
             mig = root / "scripts" / "migrations" / MIGRATION
             for _ in range(2):
                 res = subprocess.run(["bash", str(mig)], capture_output=True, text=True,
                                      encoding="utf-8", cwd=str(root), env=env)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertEqual(sorted(p.name for p in rules.iterdir()), ["mine.md"])
-                self.assertEqual(len(list((home / "minder-memory").iterdir())), 5)
+                self.assertEqual(sum(p.is_symlink() for p in (home / "minder-memory").iterdir()), 5)
                 md = (home / "CLAUDE.md").read_text(encoding="utf-8")
                 self.assertNotIn("~/.claude/rules/", md)
                 self.assertEqual(md.count("@~/.claude/minder-memory/"), 5)

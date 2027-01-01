@@ -1,0 +1,58 @@
+{
+ "about": "Written by hand, not captured: a file taken from the installer would agree with whatever it does. The base stands in the block because nothing is rendered: a file that a pull refreshes cannot hold a machine's path. <CLONE> stands for the clone of _install_fixture.py in its last commit; the home is an empty default one.",
+ "claude_md": "<!-- MINDER-MEMORY BEGIN — managed by install.sh, do not edit by hand -->\n**Minder Memory base:** `<CLONE>/zettelkasten/`\n\n- @~/.claude/minder-memory/minder-memory.md\n- @~/.claude/minder-memory/constitution-capture.md\n- @~/.claude/minder-memory/communication-baseline.md\n- @~/.claude/minder-memory/advisory-baseline.md\n- @~/.claude/minder-memory/constitution-core.md\n<!-- MINDER-MEMORY END -->\n",
+ "entries": {
+  "agents": [
+   "dir",
+   ""
+  ],
+  "agents/minder-mem-role.md": [
+   "link",
+   "<CLONE>/.claude/agents/minder-mem-role.md"
+  ],
+  "minder-memory": [
+   "dir",
+   ""
+  ],
+  "minder-memory/advisory-baseline.md": [
+   "link",
+   "<CLONE>/zettelkasten/_system/docs/advisory-baseline.md"
+  ],
+  "minder-memory/communication-baseline.md": [
+   "link",
+   "<CLONE>/zettelkasten/_system/docs/communication-baseline.md"
+  ],
+  "minder-memory/constitution-capture.md": [
+   "link",
+   "<CLONE>/zettelkasten/_system/docs/constitution-capture.md"
+  ],
+  "minder-memory/constitution-core.md": [
+   "link",
+   "<CLONE>/zettelkasten/_system/views/constitution-core.md"
+  ],
+  "minder-memory/minder-memory.md": [
+   "link",
+   "<CLONE>/integrations/claude-code/rules/minder-memory.md"
+  ],
+  "skills": [
+   "dir",
+   ""
+  ],
+  "skills/minder-mem-alpha": [
+   "link",
+   "<CLONE>/integrations/claude-code/skills/minder-mem-alpha"
+  ],
+  "skills/minder-mem-beta": [
+   "link",
+   "<CLONE>/integrations/claude-code/skills/minder-mem-beta"
+  ],
+  "skills/minder-mem-recap": [
+   "link",
+   "<CLONE>/.claude/skills/minder-mem-recap"
+  ],
+  "skills/minder-mem-search": [
+   "link",
+   "<CLONE>/.claude/skills/minder-mem-search"
+  ]
+ }
+}

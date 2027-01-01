@@ -732,7 +732,7 @@ class LazyImportTests(unittest.TestCase):
 
     Simulated by blocking the import rather than by assuming: an
     `import cryptography` at module scope would satisfy every other test in
-    this file and still break every friend who never stores a credential.
+    this file and still break every user who never stores a credential.
     """
 
     def _without_cryptography(self):

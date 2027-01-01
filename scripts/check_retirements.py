@@ -11,7 +11,7 @@ anyone's clone — it lives there forever. That is bad on its own, and it gets
 worse when a removal is declared only in part: the surviving half goes on
 importing the retired half, and the update that was supposed to clean the tree
 is what breaks it. A dead-but-self-consistent tree becomes a broken one, and the
-breakage appears on the friend's machine, at update time, in code neither of you
+breakage appears on the user's machine, at update time, in code neither of you
 was touching.
 
 Nothing else notices this. Every other gate reasons about what the engine HAS —
@@ -23,13 +23,25 @@ can, which is what this is.
 Method: every path git ever deleted or renamed away, kept if it (a) is absent
 now, (b) sat under a shipped area (`engine:` / `template:`), (c) is not under
 `exclude:`, and (d) is not already in `retired:`. Renames count by their OLD
-name — to a friend's clone a rename is a delete plus an add, and the old name is
+name — to a user's clone a rename is a delete plus an add, and the old name is
 what stays behind.
+
+The published older names of moved paths are held to the opposite rule. They
+answer for as long as somebody's saved text can hold one, so an entry of
+`retired:` that covers a name of `ownership.MOVED`, lies inside one or holds one
+is a violation, and so is a row of that table which the history of this branch
+held and the table no longer does — unless `dev/decisions.md` names the path.
 
 Deliberately history-wide rather than since-last-release: a clone can be dark for
 months and update from any version, so the obligation is the whole set, not the
 delta. That is the same reason `retire_paths.py` runs on every sync instead of
 once.
+
+Exit codes (the result protocol every gate speaks): `0` clean; `1` a real
+violation, each listed; `2` could not run, the reason on stderr — a shallow
+clone, no git repository, a released clone, PyYAML missing, or a manifest that
+does not parse. Each of those is a state in which the gate cannot look, and
+reporting it as a violation would hide which one it is.
 
 Usage:
   scripts/check_retirements.py            # fail (exit 1) on any undeclared retirement
@@ -40,18 +52,30 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError as _exc:  # the gate cannot read a manifest without it
+    print(f"retirements: cannot run — PyYAML is not installed ({_exc}); "
+          "pip install -r zettelkasten/_system/scripts/requirements.txt", file=sys.stderr)
+    raise SystemExit(2)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
 
-from lib.manifest import load_manifest, repo_root  # noqa: E402
+from lib import ownership  # noqa: E402
+from lib.manifest import is_authoring_tree, load_manifest, repo_root  # noqa: E402
 from lib.portable import configure_std_streams  # noqa: E402
 
 MANIFEST = ".engine-manifest.yml"
+MOVED_TABLE_REL = "scripts/lib/ownership.py"
+DECISIONS_REL = "dev/decisions.md"
+# The oldest release whose own update text must still carry a clone here (`dev/users.md`).
+SUPPORTED_START = "1.7.0"
 
 
 def _under(relpath: str, roots: list[str]) -> bool:
@@ -153,27 +177,24 @@ class NotAuthoringRepo(RuntimeError):
     """Raised on a released clone, where the question is meaningless."""
 
 
+class UnreadableManifest(RuntimeError):
+    """Raised when the manifest is missing or does not parse."""
+
+
+def _manifest(root: Path) -> dict:
+    try:
+        manifest = load_manifest(root)
+    except FileNotFoundError as exc:
+        raise UnreadableManifest(f"no {MANIFEST} at {root}") from exc
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise UnreadableManifest(f"{MANIFEST} cannot be read: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise UnreadableManifest(f"{MANIFEST} is not a mapping")
+    return manifest
+
+
 def _is_shallow(root: Path) -> bool:
     return _git(root, "rev-parse", "--is-shallow-repository").strip() == "true"
-
-
-def _is_authoring_repo(root: Path, manifest: dict) -> bool:
-    """True in the repo the engine is authored in, false in a released clone.
-
-    The discriminator is the STRIP-SEED template sources. Those are the entries
-    release renames — `X.template.md` here becomes `X.md` in a clone — so their
-    presence means upstream and their absence means downstream.
-
-    Skill-seed entries (`template:` ∩ `seed_skill:`) are useless here: release
-    copies them verbatim, `.template` and all, so they exist on both sides and
-    testing them would call every clone an authoring repo.
-    """
-    skill_seed = {str(p) for p in (manifest.get("seed_skill") or [])}
-    strip_seed = [str(p) for p in (manifest.get("template") or [])
-                  if str(p) not in skill_seed]
-    if not strip_seed:
-        return True  # nothing to discriminate on; assume authoring
-    return any((root / t).exists() for t in strip_seed)
 
 
 def undeclared(root: Path | None = None) -> list[str]:
@@ -191,8 +212,8 @@ def undeclared(root: Path | None = None) -> list[str]:
             "and a truncated history cannot answer it. Check out with full "
             "history (`fetch-depth: 0` on actions/checkout), or run it locally."
         )
-    manifest = load_manifest(root)
-    if not _is_authoring_repo(root, manifest):
+    manifest = _manifest(root)
+    if not is_authoring_tree(root, manifest):
         raise NotAuthoringRepo(
             "released clone — this gate reasons about the ENGINE's authoring "
             "history, and a clone's history is the release lineage instead. "
@@ -246,12 +267,73 @@ def conflicts(root: Path | None = None) -> list[str]:
     this cannot be left to whoever notices.
     """
     root = root or repo_root()
-    manifest = load_manifest(root)
+    manifest = _manifest(root)
     tracked = set(_git(root, "ls-files").splitlines())
     return sorted(
         entry for entry in (str(p).rstrip("/") for p in (manifest.get("retired") or []))
         if entry in tracked or (root / entry).exists()
     )
+
+
+def still_needed(root: Path | None = None) -> list[str]:
+    """`retired:` entries under `scripts/` that the oldest supported start shipped.
+
+    That release's `sync_engine.sh` runs the update until the new tree takes over, and it
+    stops on a deletion under `scripts/`: the clone would be left half way.
+    """
+    root = root or repo_root()
+    held: set[str] = set()
+    for commit in _git(root, "log", "--format=%H", "--", "integrations/VERSION").split():
+        try:
+            version = _git(root, "show", f"{commit}:integrations/VERSION").strip()
+        except NotAGitRepo:
+            continue      # the commit that removed it
+        if version == SUPPORTED_START:
+            held |= set(_git(root, "ls-tree", "-r", "--name-only", commit, "--", "scripts/").splitlines())
+    return sorted(
+        entry for entry in (str(p).rstrip("/") for p in (_manifest(root).get("retired") or []))
+        if any(_under(path, [entry]) for path in held)
+    )
+
+
+def retired_moved(root: Path | None = None) -> list[str]:
+    """`retired:` entries that would take a published older name away from the clones."""
+    root = root or repo_root()
+    return [f"{entry} — {old} answers for {new}"
+            for entry in (str(p).rstrip("/") for p in (_manifest(root).get("retired") or []))
+            for old, new in ownership.MOVED.items()
+            if _under(old, [entry]) or _under(entry, [old])]
+
+
+def _moved_rows(source: str) -> set[str]:
+    """The old names of the table in one revision of its file."""
+    if "MOVED" not in source:
+        return set()
+    try:
+        body = ast.parse(source).body
+    except SyntaxError:
+        return set()
+    for node in body:
+        target = node.target if isinstance(node, ast.AnnAssign) else \
+            node.targets[0] if isinstance(node, ast.Assign) else None
+        if isinstance(target, ast.Name) and target.id == "MOVED" and isinstance(node.value, ast.Dict):
+            return {k.value for k in node.value.keys if isinstance(k, ast.Constant)}
+    return set()
+
+
+def lost_names(root: Path | None = None) -> list[str]:
+    """Older names the table held in this branch's history and dropped with no decision."""
+    root = root or repo_root()
+    held: set[str] = set()
+    for commit in _git(root, "log", "--format=%H", "--", MOVED_TABLE_REL).split():
+        try:
+            held |= _moved_rows(_git(root, "show", f"{commit}:{MOVED_TABLE_REL}"))
+        except NotAGitRepo:
+            continue      # the commit that removed the file
+    decisions = root / DECISIONS_REL
+    decided = decisions.read_text(encoding="utf-8") if decisions.is_file() else ""
+    return sorted(old for old in held - set(ownership.MOVED)
+                  if not re.search(re.escape(old) + r"(?![\w/-])", decided))
 
 
 def main() -> int:
@@ -266,11 +348,14 @@ def main() -> int:
     try:
         findings = undeclared(root)
         clashes = conflicts(root)
-    except (ShallowHistory, NotAuthoringRepo, NotAGitRepo) as exc:
+        needed = still_needed(root)
+        covered = retired_moved(root)
+        lost = lost_names(root)
+    except (ShallowHistory, NotAuthoringRepo, NotAGitRepo, UnreadableManifest) as exc:
         print(f"retirements: cannot run — {exc}", file=sys.stderr)
-        return 1
+        return 2
 
-    if not findings and not clashes:
+    if not any((findings, clashes, needed, covered, lost)):
         print("retirements: clean — every deleted shipped path is declared, "
               "and nothing declared retired still exists")
         return 0
@@ -298,6 +383,27 @@ def main() -> int:
         print("`retire_paths.py` runs on every sync, so each of these is checked out")
         print("and deleted again on every update — present here, absent everywhere else.")
         print("Either drop the `retired:` entry or delete the path.")
+
+    if needed:
+        if findings or clashes:
+            print("")
+        print(f"retirements: {len(needed)} path(s) under scripts/ are declared retired, and "
+              f"{SUPPORTED_START} shipped them")
+        print("")
+        for relpath in needed:
+            print(f"  {relpath}")
+        print("")
+        print(f"The update of a {SUPPORTED_START} clone starts in its own sync_engine.sh, which stops on")
+        print("a deletion under scripts/. Keep the file, with a line saying it stays while")
+        print(f"{SUPPORTED_START} is a supported start (`dev/users.md`), and drop the `retired:` entry.")
+
+    for title, names, why in (
+            (f"{len(covered)} entr(y/ies) of `retired:` cover a published older name", covered,
+             "A link or a saved loader line in somebody's home still opens it. Drop the entry."),
+            (f"{len(lost)} published older name(s) left {MOVED_TABLE_REL} → MOVED", lost,
+             f"Put the row back, or record in {DECISIONS_REL} why that name may stop answering.")):
+        if names:
+            print("\n".join([f"\nretirements: {title}", "", *(f"  {n}" for n in names), "", why]))
 
     return 0 if args.report else 1
 

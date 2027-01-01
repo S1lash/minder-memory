@@ -49,7 +49,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from _common import configure_std_streams, die, state_dir
+from _common import configure_std_streams, die, require_base, state_dir
 
 
 JSONL_FILENAME = "check-decision-runs.jsonl"
@@ -332,38 +332,56 @@ def append_line(jsonl_path: Path, entry: dict) -> None:
         os.fsync(fh.fileno())
 
 
-def auto_commit(repo_root: Path, jsonl_path: Path, message: str) -> None:
-    """Path-specific commit. Graceful fallback on any git failure.
+def _git(folder: Path, *args: str, given: str | None = None) -> subprocess.CompletedProcess:
+    """git in `folder`, a path argument taken as a name and never as a pattern."""
+    return subprocess.run(
+        ["git", "-C", str(folder), "--literal-pathspecs", *args], input=given,
+        capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False)
+
+
+def _index_entries(jsonl_path: Path) -> list[str]:
+    """What the index holds for the file — nothing, one entry, or the sides of a conflict."""
+    listed = _git(jsonl_path.parent, "ls-files", "-s", "-z", "--full-name", "--", jsonl_path.name)
+    return [entry for entry in listed.stdout.split("\0") if entry]
+
+
+def _put_index_back(jsonl_path: Path, before: list[str]) -> None:
+    """Give the file the index entries it had, and leave every other path alone."""
+    now = _index_entries(jsonl_path)
+    if now == before or not now:
+        return
+    meta, _, path = now[0].partition("\t")
+    absent = f"0 {'0' * len(meta.split()[1])}\t{path}"
+    _git(jsonl_path.parent, "update-index", "-z", "--index-info",
+         given="".join(f"{entry}\0" for entry in [absent, *before]))
+
+
+def auto_commit(jsonl_path: Path, message: str) -> None:
+    """Commit the telemetry file and nothing else. Graceful fallback on any git failure.
+
+    The owner may have work staged in this clone: it stays staged and uncommitted, and when
+    git refuses the commit (a merge or a rebase in progress, a hook) the index is put back.
 
     Never raises — telemetry must not block the verdict pipeline. JSONL
     line is the source of truth; commit is convenience for ad-hoc
-    callers that won't trigger /minder:mem:save themselves.
+    callers that won't trigger /minder:mem:save themselves. A tick knows
+    this commit by its subject and its content and delivers it
+    (`scripts/lib/tick_identity.py`, `decision_commits`).
     """
-    rel = jsonl_path.relative_to(repo_root)
+    folder, name = jsonl_path.parent, jsonl_path.name
     try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "add", str(rel)],
-            capture_output=True, text=True, check=False,
-        )
-        if result.returncode != 0:
-            print(
-                f"warning: git add failed (rc={result.returncode}): "
-                f"{result.stderr.strip()} — JSONL line written, commit "
-                f"skipped; will be picked up by next /minder:mem:save",
-                file=sys.stderr,
-            )
-            return
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "commit", "-m", message],
-            capture_output=True, text=True, check=False,
-        )
-        if result.returncode != 0:
-            print(
-                f"warning: git commit failed (rc={result.returncode}): "
-                f"{result.stderr.strip()} — JSONL line written, commit "
-                f"skipped; will be picked up by next /minder:mem:save",
-                file=sys.stderr,
-            )
+        before = _index_entries(jsonl_path)
+        for step in (("add", "--", name), ("commit", "--only", "-m", message, "--", name)):
+            result = _git(folder, *step)
+            if result.returncode != 0:
+                _put_index_back(jsonl_path, before)
+                print(
+                    f"warning: git {step[0]} failed (rc={result.returncode}): "
+                    f"{(result.stderr or result.stdout).strip()} — JSONL line written, "
+                    f"commit skipped; will be picked up by next /minder:mem:save",
+                    file=sys.stderr,
+                )
+                return
     except FileNotFoundError:
         print(
             "warning: git executable not found — JSONL line written, "
@@ -376,27 +394,6 @@ def auto_commit(repo_root: Path, jsonl_path: Path, message: str) -> None:
             f"JSONL line written, commit skipped",
             file=sys.stderr,
         )
-
-
-def repo_root_from_jsonl(jsonl_path: Path) -> Path:
-    """Walk up from the JSONL path to find the git repo root.
-
-    For Minder Memory setups with the repo rooted at the parent of `zettelkasten/`
-    (current layout), repo root is two levels up from `_system/state/`.
-    Use `git rev-parse` for robustness rather than hard-coding levels.
-    """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(jsonl_path.parent), "rev-parse",
-             "--show-toplevel"],
-            capture_output=True, text=True, check=False,
-        )
-        if result.returncode == 0:
-            return Path(result.stdout.strip())
-    except FileNotFoundError:
-        pass
-    # Fallback: assume zettelkasten root is repo root.
-    return jsonl_path.parent.parent.parent
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -462,6 +459,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.jsonl is None:
+        require_base()
     jsonl_path = args.jsonl or (state_dir() / JSONL_FILENAME)
     # Lock co-locates with JSONL so test paths and overrides keep the
     # lock alongside the data they protect.
@@ -479,8 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     with acquire_lock(lock_path):
         append_line(jsonl_path, entry)
         if (not args.no_commit) and commit_class == "judgmental":
-            repo_root = repo_root_from_jsonl(jsonl_path)
-            auto_commit(repo_root, jsonl_path, commit_message)
+            auto_commit(jsonl_path, commit_message)
 
     print(
         f"telemetry: appended {entry['kind']} run_id={args.run_id} "

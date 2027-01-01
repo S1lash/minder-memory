@@ -91,7 +91,7 @@ def _scan_hub(path: Path, valid_ids: set[str]) -> None:
                ),
                "to_resolve": (
                    "Set hub_kind to project / trajectory / domain "
-                   "per the Identity Contract in SYSTEM_CONFIG."
+                   "per the Identity Contract (_system/docs/lifecycle.md)."
                )})
         # don't return — keep checking other fields with default
         hub_kind = "project"
@@ -179,7 +179,7 @@ def _scan_hub(path: Path, valid_ids: set[str]) -> None:
                "reason": (
                    f"hub_kind={hub_kind} with chronological_map_mode: "
                    "derived. Trajectories and domains are intentionally "
-                   "curated (Identity Contract, SYSTEM_CONFIG) — "
+                   "curated (Identity Contract, _system/docs/lifecycle.md) — "
                    "narrative arcs typically don't fit auto-derivation."
                ),
                "to_resolve": (

@@ -13,7 +13,8 @@ Behaviour:
   * `heal` failure — record `partial`, print the failure, keep going. The
     migration is retried next update, so an improved repair shipped later
     reaches the clone by itself. Exit 0 overall.
-  * success — record `applied`; never runs again.
+  * success — record `applied`; never runs again, unless the update it ran in was thrown
+    away before a commit (`lib.migrations.undone`).
 
 Lives in python rather than in `sync_engine.sh` for two reasons: the logic is
 identical on every platform without a single bash-3.2 or Git-Bash caveat, and
@@ -22,8 +23,16 @@ entrypoint, so there is a single owner of "what has run here".
 
 Usage:
   python3 scripts/run_migrations.py                 # run everything pending
-  python3 scripts/run_migrations.py --dry-run       # list pending + kinds
+  python3 scripts/run_migrations.py --inventory     # what is pending, as JSON; writes nothing
   python3 scripts/run_migrations.py --json          # machine-readable result
+  python3 scripts/run_migrations.py --dry-run --json
+                                                    # the same inventory, asked for by the
+                                                    # update text of 1.7.0 and 1.8.0
+
+The last one writes: it copies the files under `.claude/skills` that git does not know into
+the clone's git folder (`lib/kept.py`). Those texts empty that folder in their next step, and
+this inventory is the last program of the new release they start before it. Nothing is put
+back by itself: the files would enter the engine's commit. Migration 039 names the copies.
 """
 
 from __future__ import annotations
@@ -37,7 +46,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib.migrations import declared_kind, pending, record_attempt  # noqa: E402
+from lib import kept, landing  # noqa: E402
+from lib.migrations import declared_kind, pending, record_attempt, undone  # noqa: E402
 from lib.manifest import repo_root  # noqa: E402
 from lib.portable import configure_stdout  # noqa: E402
 
@@ -48,13 +58,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _thrown_away(root: Path) -> set:
+    """The recorded migrations whose work an owner threw away with an update. An update this
+    release carries out keeps a record of its files, the ledger among them; under an older
+    program there is none, and to run a migration again does nothing where its work stands."""
+    again = undone(root)
+    return set() if again and landing.holds_ledger(root) else again
+
+
 def run(root: Path, migrations_dir: Path, *, dry_run: bool) -> dict:
-    todo = pending(root, migrations_dir)
+    todo = pending(root, migrations_dir, _thrown_away(root))
     result: dict = {"ran": [], "failed_heal": [], "aborted_on": None, "pending": len(todo)}
 
     if not todo:
         return result
 
+    env = None if dry_run else landing.recording(root)
     for script in todo:
         kind = declared_kind(script)
         if dry_run:
@@ -69,7 +88,7 @@ def run(root: Path, migrations_dir: Path, *, dry_run: bool) -> dict:
         sys.stderr.flush()
         # `bash <path>`, never the executable bit — Windows checkouts have none.
         try:
-            rc = subprocess.run(["bash", str(script)], cwd=str(root)).returncode
+            rc = subprocess.run(["bash", str(script)], cwd=str(root), env=env).returncode
         except OSError as exc:
             # No `bash` on PATH is an environment problem, not a migration
             # problem. A traceback here would read as "the migration is broken"
@@ -123,15 +142,30 @@ def run(root: Path, migrations_dir: Path, *, dry_run: bool) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run pending engine migrations")
     ap.add_argument("--dir", default=MIGRATIONS_DIRNAME, help="migrations directory (repo-relative)")
-    ap.add_argument("--dry-run", action="store_true", help="list what would run")
+    ap.add_argument("--inventory", action="store_true",
+                    help="print what is pending as JSON and write nothing")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="list what would run, and keep a copy of what an older update text "
+                         "would lose under .claude/skills")
     ap.add_argument("--json", action="store_true", help="emit the result as JSON")
     args = ap.parse_args(argv)
 
     configure_stdout()
     root = repo_root()
-    result = run(root, root / args.dir, dry_run=args.dry_run)
+    if args.dry_run and not args.inventory:
+        try:
+            place = kept.set_aside(root)
+        except (OSError, kept.LandingError) as exc:
+            print(f"  ! files of yours under {kept.DISCOVERY_REL} could not be copied aside: {exc}\n"
+                  "    Stop here: the next step of this update empties that folder. Move them "
+                  "away, then update again.", file=sys.stderr)
+            return 1
+        if place is not None:
+            print(f"  files under {kept.DISCOVERY_REL} with a text no commit holds are copied to "
+                  f"{place}", file=sys.stderr)
+    result = run(root, root / args.dir, dry_run=args.dry_run or args.inventory)
 
-    if args.json:
+    if args.json or args.inventory:
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     elif not result["ran"]:
         print("  (none pending)")

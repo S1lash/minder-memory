@@ -12,6 +12,7 @@ normalised form — every function below still works.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import functools
 import hashlib
@@ -20,7 +21,7 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -31,6 +32,8 @@ from _common import (
     fenced_lines,
     fold_identity_text,
     identity_slug,
+    owner_identity,
+    parse_people_registry,
     registry_tables,
     table_cells,
 )
@@ -58,7 +61,7 @@ _SOURCE_PREFIXES = ("_sources/processed/", "_sources/inbox/")
 # Normalisation
 # ---------------------------------------------------------------------------
 
-norm = fold_identity_text
+norm = functools.lru_cache(maxsize=1 << 16)(fold_identity_text)
 
 
 # ---------------------------------------------------------------------------
@@ -71,14 +74,92 @@ class NameVariants:
     surname_endings: list[str] = field(default_factory=list)
     inflection_endings: list[str] = field(default_factory=list)
     invalid: list[str] = field(default_factory=list)
-    _form_to_key: dict[str, str] = field(default_factory=dict, repr=False)
+    # Normalised form -> its keys, the stored one first; more than one is `shared`.
+    _form_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
+    # Key -> its forms as written: declension needs the final letter.
+    _written: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    # Normalised full name -> (entry, name) of `distinct`.
+    _distinct: dict[str, tuple[int, int]] = field(default_factory=dict, repr=False)
+    _name_words: set[str] | None = field(default=None, repr=False, compare=False)
+    _patronymics: set[str] | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def empty(cls) -> "NameVariants":
         return cls()
 
-    def key_for(self, normalised_form: str) -> str | None:
-        return self._form_to_key.get(normalised_form)
+    def keys_for(self, normalised_form: str) -> tuple[str, ...]:
+        return self._form_keys.get(normalised_form, ())
+
+    def written_forms(self, key: str) -> list[str]:
+        return self._written.get(key, [])
+
+    def name_words(self) -> set[str]:
+        """Every form of every known first name, in every case."""
+        if self._name_words is None:
+            self._name_words = {word for forms in self._written.values()
+                                for form in forms for word in _declined(form)}
+        return self._name_words
+
+    def is_patronymic(self, word: str) -> bool:
+        """Whether a word is the patronymic of a known first name, in any case. The
+        masculine suffix alone proves nothing: surnames end so too."""
+        if self._patronymics is None:
+            self._patronymics = {case for forms in self._written.values() for form in forms
+                                 for one in _patronymics(form) for case in _declined(one)}
+        return norm(word) in self._patronymics or bool(_FEMININE_PATRONYMIC_RE.search(word))
+
+    def _add_form(self, form: str, keys: tuple[str, ...]) -> None:
+        self._form_keys[norm(form).strip()] = keys
+        for key in keys:
+            written = self._written.setdefault(key, [])
+            if form.strip() not in written:
+                written.append(form.strip())
+
+
+def _merge_shared(name: str, shared: object, into: NameVariants) -> None:
+    if not isinstance(shared, dict):
+        into.invalid.append(f"{name}: shared is not a mapping")
+        return
+    for form, keys in shared.items():
+        if not isinstance(form, str) or not form.strip():
+            into.invalid.append(f"{name}: shared: form {form!r} is not text")
+            continue
+        if (not isinstance(keys, list) or not keys
+                or not all(isinstance(k, str) and _GROUP_KEY_RE.match(k) for k in keys)):
+            into.invalid.append(f"{name}: shared.{form}: not a list of keys")
+            continue
+        known = into.keys_for(norm(form).strip())
+        if known and known[0] != keys[0]:
+            # The stored key of a form never changes: decisions carry it.
+            into.invalid.append(
+                f"{name}: shared.{form}: its first key is {known[0]}, not {keys[0]}")
+            continue
+        into._add_form(form, tuple(dict.fromkeys((*known, *keys))))
+
+
+def _merge_distinct(name: str, entries: object, into: NameVariants) -> None:
+    if not isinstance(entries, list):
+        into.invalid.append(f"{name}: distinct is not a list")
+        return
+    for entry in entries:
+        if (not isinstance(entry, list) or len(entry) < 2
+                or not all(isinstance(names, list) and names for names in entry)
+                or not all(isinstance(n, str) and n.strip() for names in entry for n in names)):
+            into.invalid.append(f"{name}: distinct: {entry!r} is not a list of lists of names")
+            continue
+        forms = [[norm(n).strip() for n in names] for names in entry]
+        flat = [form for names in forms for form in names]
+        repeated = sorted({form for names in forms for form in names
+                           if form in into._distinct or any(form in other for other in forms if other is not names)})
+        if repeated:
+            into.invalid.append(f"{name}: distinct: {', '.join(repeated)} stands in two names")
+            continue
+        if not set.intersection(*(set(into.keys_for(form) or (form,)) for form in flat)):
+            into.invalid.append(f"{name}: distinct: {', '.join(flat)} share no key")
+            continue
+        number = len(set(entry_no for entry_no, _ in into._distinct.values()))
+        for i, names in enumerate(forms):
+            into._distinct.update((form, (number, i)) for form in names)
 
 
 def _merge_variant_file(path: Path, into: NameVariants) -> None:
@@ -97,6 +178,8 @@ def _merge_variant_file(path: Path, into: NameVariants) -> None:
     if not isinstance(groups, dict):
         into.invalid.append(f"{path.name}: groups is not a mapping")
         groups = {}
+    earlier = dict(into._form_keys)  # what the files before this one know
+    _merge_shared(path.name, data.get("shared") or {}, into)
     for key, forms in groups.items():
         if not isinstance(key, str) or not _GROUP_KEY_RE.match(key):
             into.invalid.append(f"{path.name}: groups.{key!r}: key must match [a-z0-9-]+")
@@ -104,22 +187,26 @@ def _merge_variant_file(path: Path, into: NameVariants) -> None:
         if not isinstance(forms, list):
             into.invalid.append(f"{path.name}: groups.{key}: forms are not a list")
             continue
+        known = [set(earlier.get(norm(form).strip(), ())) for form in forms if isinstance(form, str)]
+        if known and key not in into.groups and set.intersection(*known):
+            continue  # says again what an earlier file says, under a key of its own
         bucket = into.groups.setdefault(key, [])
         for form in forms:
             if not isinstance(form, str) or not form.strip():
                 into.invalid.append(f"{path.name}: groups.{key}: form {form!r} is not text")
                 continue
             normalised = norm(form).strip()
-            owner_key = into._form_to_key.get(normalised)
-            if owner_key is not None and owner_key != key:
+            keys = into.keys_for(normalised)
+            if keys and key not in keys:
                 # The first group keeps the form; the duplicate is reported,
                 # because a name that resolves to two groups is ambiguous data.
                 into.invalid.append(
-                    f"{path.name}: groups.{key}: form {normalised!r} already belongs to group {owner_key}")
+                    f"{path.name}: groups.{key}: form {normalised!r} already belongs to group {keys[0]}")
                 continue
             if normalised not in bucket:
                 bucket.append(normalised)
-            into._form_to_key.setdefault(normalised, key)
+            into._add_form(form, keys or (key,))
+    _merge_distinct(path.name, data.get("distinct") or [], into)
 
     for section, target in (("surname_endings", into.surname_endings),
                             ("inflection_endings", into.inflection_endings)):
@@ -170,8 +257,56 @@ def _resolve(variants: NameVariants | None) -> NameVariants:
 # ---------------------------------------------------------------------------
 
 def first_key(token: str, variants: NameVariants | None = None) -> str:
+    """The one key a decision stores for a first name."""
+    return first_keys(token, variants)[0]
+
+
+def first_keys(token: str, variants: NameVariants | None = None) -> tuple[str, ...]:
+    """Every key a first name may stand for, the stored one first: a short name
+    several full names use has several."""
     normalised = norm(token).strip()
-    return _resolve(variants).key_for(normalised) or normalised
+    return _resolve(variants).keys_for(normalised) or (normalised,)
+
+
+def share_key(a: str, b: str, variants: NameVariants | None = None) -> bool:
+    """Whether two written first names may be one name."""
+    return not set(first_keys(a, variants)).isdisjoint(first_keys(b, variants))
+
+
+def distinct_names(a: str, b: str, variants: NameVariants | None = None) -> bool:
+    """Whether two first names are full names of two different people that share a
+    short one («Александр», «Александра»)."""
+    table = _resolve(variants)._distinct
+    one, other = table.get(norm(a).strip()), table.get(norm(b).strip())
+    return bool(one and other and one[0] == other[0] and one[1] != other[1])
+
+
+# Normalised endings of one surname: a man's, a woman's.
+_SURNAME_SEXES = (("ov", "ova"), ("ev", "eva"), ("in", "ina"), ("yn", "yna"),
+                  *((masculine, "skaya") for masculine in ("skiy", "skii", "skij", "sky", "ski")))
+
+
+def _surname_sexes(surname: str) -> set[tuple[str, int]]:
+    word = norm(surname).strip()
+    return {(woman, side) for man, woman in _SURNAME_SEXES
+            for side, ending in enumerate((man, woman)) if word.endswith(ending)}
+
+
+def two_people(first_a: str, surname_a: str | None, first_b: str, surname_b: str | None,
+               variants: NameVariants | None = None) -> bool:
+    """Whether two written names of one key are a man's and a woman's, or may be:
+    their first names are two full names («Александр», «Александра»), or one is the
+    short of both and the surnames are of different sexes («Саша Примерова»)."""
+    if distinct_names(first_a, first_b, variants):
+        return True
+    known = _resolve(variants)
+    if not (surname_a and surname_b) or all(norm(f).strip() in known._distinct for f in (first_a, first_b)):
+        return False
+    both = set(first_keys(first_a, variants)) & set(first_keys(first_b, variants))
+    if not any(norm(form).strip() in known._distinct for key in both for form in known.written_forms(key)):
+        return False
+    other = {(woman, 1 - side) for woman, side in _surname_sexes(surname_b.split()[-1])}
+    return not other.isdisjoint(_surname_sexes(surname_a.split()[-1]))
 
 
 def surname_stem(surname: str, variants: NameVariants | None = None) -> str:
@@ -194,6 +329,72 @@ def person_keys(name: str, variants: NameVariants | None = None) -> tuple[str, s
     if len(tokens) < 2:
         return fk, None
     return fk, surname_stem(tokens[-1], variants)
+
+
+# ---------------------------------------------------------------------------
+# Words of a text
+# ---------------------------------------------------------------------------
+
+# How a Cyrillic first name changes by its final letter; a name in another
+# alphabet is written one way. No adjectival ending: «левый» is not «Лев».
+_FIRST_NAME_CASES = {
+    "а": ("а", "ы", "и", "е", "у", "ой", "ою", "ей", "ею"),
+    "я": ("я", "и", "е", "ю", "ей", "ею", "ёй"),
+    "ь": ("ь", "я", "ю", "ем", "ём", "е", "и", "ью"),
+    "й": ("й", "я", "ю", "ем", "ём", "е", "и"),
+    "": ("а", "у", "ом", "ем", "е"),
+}
+_ADJECTIVE_FINALS = ("ий", "ый", "ой", "ая", "яя")
+_DROPPED_VOWEL_RE = re.compile(r"^(.+)[её]([влк])$")
+_CONSONANT_RE = re.compile(r"[бвгджзклмнпрстфхцчшщ]$")
+
+
+def _declined(name: str) -> set[str]:
+    """Normalised case forms of a first name: soft finals («Игорь» → «Игорем») and
+    the vowel some names lose («Павел» → «Павлу», «Лев» → «Льву»)."""
+    word = name.strip().lower()
+    out = {norm(word)}
+    if not word:
+        return out
+    if word[-1] in _FIRST_NAME_CASES:
+        out.update(norm(word[:-1] + ending) for ending in _FIRST_NAME_CASES[word[-1]])
+    elif _CONSONANT_RE.search(word):
+        dropped = _DROPPED_VOWEL_RE.match(word)
+        stem = "".join(dropped.groups()) if dropped else word
+        out.update(norm(stem + ending) for ending in _FIRST_NAME_CASES[""])
+    return out
+
+
+_FEMININE_PATRONYMIC_RE = re.compile(r"(?:овн|евн|ичн)(?:а|ы|е|у|ой|ою)$", re.IGNORECASE)
+_PATRONYMIC_STEMS = {"михаил": "михайл", "даниил": "данил", "яков": "яковл", "лев": "льв", "павел": "пал"}
+
+
+def _patronymics(name: str) -> set[str]:
+    """Masculine patronymics a Cyrillic first name gives, spoken forms included."""
+    word = name.strip().lower().replace("ё", "е")
+    stem = word[:-1]
+    if word.endswith("ий"):
+        return {word[:-2] + "иевич", word[:-2] + "ьевич", word[:-2] + "ьич"}
+    if word.endswith(("ей", "ай")):
+        return {stem + "евич", stem + "ич"}
+    if word.endswith("ь"):
+        return {stem + "евич"}
+    if word.endswith(("а", "я")):
+        return {stem + "ич", stem + "евич"} if len(stem) > 2 else set()
+    if not _CONSONANT_RE.search(word):
+        return set()
+    dropped = _DROPPED_VOWEL_RE.match(word)
+    stems = {word, _PATRONYMIC_STEMS.get(word, word), "".join(dropped.groups()) if dropped else word}
+    return {one + end for one in stems for end in ("ович", "евич", "ыч")}
+
+
+def _surname_forms(surname: str, variants: NameVariants | None) -> set[str]:
+    """Normalised case forms of a surname, the adjectival ones included."""
+    word = surname.strip().lower()
+    forms = {norm(form) for form in token_forms(word, variants)}
+    if len(word) > 4 and word.endswith(_ADJECTIVE_FINALS):
+        forms |= {norm(word[:-2] + ending) for ending in _resolve(variants).inflection_endings}
+    return forms
 
 
 # ---------------------------------------------------------------------------
@@ -244,20 +445,47 @@ def spells(word: str, surname: str) -> bool:
     return shared >= max(5, min(len(a), len(b)) - 3)
 
 
+_CYRILLIC_RE = re.compile(r"[а-яё]", re.IGNORECASE)
 _NEXT_WORD_RE = re.compile(r"[ ]([^\W\d_]+(?:-[^\W\d_]+)*)")
 
 
 def next_surname(text: str, end: int) -> str | None:
     """The capitalised word right after a name that ends at `end` — the place
-    where a surname stands."""
-    m = _NEXT_WORD_RE.match(text, end)
-    return m.group(1) if m and len(m.group(1)) > 2 and m.group(1).istitle() else None
+    where a surname stands; past a patronymic when a capitalised word follows it."""
+    found = None
+    while True:
+        m = _NEXT_WORD_RE.match(text, end)
+        if not m or len(m.group(1)) <= 2 or not m.group(1).istitle():
+            return found
+        if found is not None or not default_variants().is_patronymic(m.group(1)):
+            return m.group(1)
+        found, end = m.group(1), m.end()
+
+
+def _somebody_elses(after: str, first: str, variants: NameVariants | None) -> bool:
+    """Whether the capitalised word after a first name can be a surname: not a
+    patronymic, not a known first name, not a Latin word after a Cyrillic one."""
+    known = _resolve(variants)
+    return not (known.is_patronymic(after) or norm(after) in known.name_words()
+                or (_CYRILLIC_RE.search(first) and not _CYRILLIC_RE.search(after)))
 
 
 def names_namesake(word: str, own: list[str], others: list[str]) -> bool:
     """Whether the word after a name says it is another person: the surname of a
     known namesake (`others`) and in no spelling one of `own`."""
     return not any(spells(word, s) for s in own) and any(spells(word, s) for s in others)
+
+
+def writes_surname(word: str, surname: str, variants: NameVariants | None = None) -> bool:
+    """Whether a word of running text is `surname`. Text holds ordinary words, so
+    another spelling (`spells`) counts only for a capitalised word that is no first
+    name («Иван» is not «Иванов») and only for a surname long enough to be misspelt
+    without becoming another word; a surname of two letters needs its capital."""
+    capital = word[:1].isupper()
+    if norm(word) in _surname_forms(surname, variants):
+        return capital or len(surname) > 2
+    return (capital and len(surname) > 4 and norm(word) not in _resolve(variants).name_words()
+            and spells(word, surname))
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -271,6 +499,84 @@ def levenshtein(a: str, b: str) -> int:
                                previous[j - 1] + (ca != cb)))
         previous = current
     return previous[-1]
+
+
+# ---------------------------------------------------------------------------
+# One comparison of names
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PersonRecord:
+    """A registry person as recognition and the create rule see it."""
+    id: str
+    name: str
+    aliases: tuple = ()
+    owner: bool = False
+
+
+def _norm_words(text: str | None) -> str:
+    return " ".join(norm(text).split())
+
+
+def _compare_written(first: str, surname: str | None, name: str,
+                     variants: NameVariants | None) -> str | None:
+    """A written name against one name of a person (the registry's or an alias)."""
+    tokens = (name or "").split()
+    if not tokens or not share_key(first, tokens[0], variants):
+        return None
+    if (not surname or len(tokens) < 2
+            or surname_stem(surname.split()[-1], variants) != surname_stem(tokens[-1], variants)):
+        return "possible"
+    return "ask" if two_people(first, surname, tokens[0], tokens[-1], variants) else "same"
+
+
+@dataclass(frozen=True)
+class NameMatch:
+    """How a written name compares with a person, and what decided `same`: the
+    person's own name, or an alias — one equal to the whole written name, or any
+    where the name does not decide."""
+    answer: str | None          # same | ask | possible | None
+    by_name: bool = False
+    by_alias: bool = False
+
+
+def match_name(written_first: str, written_surname: str | None, person: PersonRecord,
+               variants: NameVariants | None = None) -> NameMatch:
+    """`compare_names`, with whether the person's name or a learned alias decided."""
+    surname = (written_surname or "").strip() or None
+    whole = _norm_words(f"{written_first} {surname or ''}")
+    named = _compare_written(written_first, surname, person.name, variants)
+    aliased = [_compare_written(written_first, surname, alias, variants) for alias in person.aliases]
+    own = (person.name or "").split()[:1]
+    near = "same" in aliased
+    if not own or not share_key(written_first, own[0], variants):
+        aliased = ["possible" if answer == "same" else answer for answer in aliased]
+    elif distinct_names(written_first, own[0], variants):
+        aliased = ["ask" if answer == "same" else answer for answer in aliased]
+    whole_name = bool(surname) and _norm_words(person.name) == whole
+    # An alias equal to the whole written name is the owner's own answer about it.
+    whole_alias = any(_norm_words(alias) == whole for alias in person.aliases)
+    if whole_name or whole_alias:
+        return NameMatch("same", by_name=named == "same", by_alias=whole_alias or named != "same")
+    if named == "ask" or "ask" in aliased:
+        return NameMatch("ask")
+    if named == "same" or "same" in aliased:
+        return NameMatch("same", by_name=named == "same", by_alias=named != "same")
+    return NameMatch(named or ("possible" if near else None))
+
+
+def compare_names(written_first: str, written_surname: str | None, person: PersonRecord,
+                  variants: NameVariants | None = None) -> str | None:
+    """Whether a written name is the name of `person` — the one comparison every
+    automatic path goes through.
+
+    `same` — the surname stems are equal and the first names share a key, through
+    the person's name or an alias of two or more words, or an alias equals the
+    whole written name. An alias spelled otherwise answers only when the person's
+    own first name agrees. `ask` — it would be `same`, but the names are of two
+    different people (`two_people`): only the owner settles it. `possible` — the
+    first names share a key and the rest does not decide. `None` — another name."""
+    return match_name(written_first, written_surname, person, variants).answer
 
 
 # ---------------------------------------------------------------------------
@@ -337,8 +643,58 @@ def _lf(text: str) -> str:
     return text.replace("\r\n", "\n")
 
 
+# What one reading operation has read, by file. A list of one: the memory in force.
+_memory: list[dict | None] = [None]
+
+
+@contextlib.contextmanager
+def _remembering(memory: dict | None):
+    before, _memory[0] = _memory[0], memory
+    try:
+        yield
+    finally:
+        _memory[0] = before
+
+
+def reading_once():
+    """Within it every file is read from the disk once. Only for an operation that
+    writes nothing; whatever edits a file, a scratch copy too, runs under
+    `reading_the_disk`."""
+    return _remembering({})
+
+
+def reading_the_disk():
+    return _remembering(None)
+
+
+def _once(key: tuple, make):
+    """`make()`, or what it gave — or refused with — earlier under `reading_once`."""
+    memory = _memory[0]
+    if memory is None:
+        return make()
+    if key not in memory:
+        try:
+            memory[key] = make(), None
+        except (OSError, UnicodeDecodeError) as exc:
+            memory[key] = None, exc
+    value, refusal = memory[key]
+    if refusal is not None:
+        raise refusal.with_traceback(None)
+    return value
+
+
 def _read_text(path: Path) -> str:
-    return _lf(path.read_text(encoding="utf-8"))
+    return _once(("text", str(path)), lambda: _lf(path.read_text(encoding="utf-8")))
+
+
+def registry_entries(root: Path) -> dict:
+    """`parse_people_registry` over the text already in hand; not to be changed."""
+    return _once(("registry", str(root)),
+                 lambda: parse_people_registry(Path(root), _safe_text(root, REGISTRY_REL)))
+
+
+def owner_id(root: Path) -> str | None:
+    return _once(("owner", str(root)), lambda: owner_identity(Path(root), _safe_text(root, REGISTRY_REL)))
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -363,6 +719,13 @@ _URL_RE = re.compile(r"https?://\S+")
 _BLOCK_ID_RE = re.compile(r"(?<!\S)\^[\w-](?:[\w-]|<!--cand:[^\s<>]+?-->)*")
 _PID_CHARS = r"[a-z0-9][a-z0-9-]*"
 REGISTRY_ID_SHAPE = re.compile(rf"^{_PID_CHARS}$")
+
+
+# What a note says in words about a name nobody has settled yet; the marker says it
+# already, so a bracket holding nothing else leaves with the answer.
+UNRESOLVED_PHRASES = (r"не разреш[её]н[аоы]?", r"не определ[её]н[аоы]?", "best-guess", "unresolved", "not resolved")
+_UNRESOLVED_BRACKET = r"[ \t]*\(\s*(?:" + "|".join(UNRESOLVED_PHRASES) + r")\s*\)"
+_UNRESOLVED_BRACKET_RE = re.compile(_UNRESOLVED_BRACKET, re.IGNORECASE)
 
 
 def marker(candidate: str) -> str:
@@ -661,12 +1024,13 @@ _ENGINE_MARKUP_RE = re.compile(
     r"^(?P<box>\s*- \[)[ xX](?=\])"
     r"|\[\[[^\[\]|]+\|(?P<label>[^\[\]]*)\]\](?=" + MARKER_RE.pattern + r")"
     r"|(?P<open>\*\*@)[^*\n]+(?P<close>\*\*)"
-    r"|" + MARKER_RE.pattern)
+    r"|" + MARKER_RE.pattern + "(?i:" + _UNRESOLVED_BRACKET + ")?")
 
 
 def _plain_line(line: str) -> tuple[str, list[int]]:
     """`line` without what the engine writes and rewrites on it — markers, a
-    marked link around a name, an executor's id, a task's tick — and, for every
+    marked link around a name, an executor's id, a task's tick, the bracket that
+    calls a marked name unresolved — and, for every
     character kept, where it ends in `line`."""
     kept: list[tuple[str, int]] = []
     at = 0
@@ -725,6 +1089,99 @@ def plain_offset(text: str, at: int) -> int:
     return before + sum(1 for end in _plain_line(line)[1] if line_start + end <= at)
 
 
+# The name a marker stands at: a link, an executor, or the word before it with the
+# capitalised words right before that one.
+_NAME_BEFORE_RE = re.compile(
+    r"(?:\[\[[^\[\]\n]*\]\]|\*\*@[^*\n]+\*\*"
+    r"|(?:[^\W\d_a-zа-яё][^\W\d_]*(?:-[^\W\d_]+)* +){0,2}[^\W\d_]+(?:-[^\W\d_]+)*)[*_»”\"]*$")
+
+
+def _without_marked_for_others(body: str, candidate: str | None) -> str:
+    """`body` without the names that carry the marker of another mention."""
+    out, at = [], 0
+    for m in MARKER_RE.finditer(body):
+        if m.group(1) == candidate:
+            continue
+        before = body[at:m.start()]
+        name = _NAME_BEFORE_RE.search(before, max(0, len(before) - 200))
+        out += [before[:name.start()] if name else before, " . "]
+        at = m.end()
+    return "".join(out) + body[at:]
+
+
+_LINK_TO_RE = re.compile(rf"\[\[({_PID_CHARS})(?:\\?\|([^\[\]\n]*))?\]\]|\*\*@({_PID_CHARS})\*\*")
+TEXT_WORD_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+
+
+def names_person(text: str, occ: dict, person: PersonRecord | None = None,
+                 variants: NameVariants | None = None) -> bool:
+    """Whether the body of a note names the person of a mention: any form of the
+    first name in any case, or a word that writes a surname — the written one, the
+    one of `person`, of an alias. Frontmatter and code name nobody. A first name
+    followed by a surname that is none of these, or linked to somebody of the same
+    first name, is another person; so is a name at the marker of another mention,
+    and the full name of somebody else who shares the short one. A patronymic, a
+    known first name and a Latin word after a Cyrillic name are no surname. A name
+    in small letters is an ordinary word, unless the mention itself is written so."""
+    first, surname, _ = occurrence_name(occ)
+    names = [name.split() for name in ((person.name, *person.aliases) if person else ())]
+    surnames = [n for n in dict.fromkeys([surname, *(tokens[-1] for tokens in names if len(tokens) > 1)]) if n]
+    forms: set[str] = set()
+    small = False
+    if first:
+        small = first[:1].islower()
+        known = _resolve(variants)
+        written = [first, *(form for key in first_keys(first, variants) for form in known.written_forms(key))]
+        # A key of `shared` may have no group of its own: the person's name is its form.
+        written += [tokens[0] for tokens in names if tokens and share_key(first, tokens[0], variants)]
+        full = known._distinct
+        own = {full[word] for word in (norm(name).strip() for name in [first, *(t[0] for t in names if t)])
+               if word in full}
+
+        def somebody_else(form: str) -> bool:
+            side = full.get(norm(form).strip())
+            return side is not None and side not in own and any(side[0] == entry for entry, _ in own)
+
+        forms = {word for form in written if not somebody_else(form) for word in _declined(form)
+                 if not somebody_else(word)}
+
+    text = _lf(text)
+    fm = _FRONTMATTER_BLOCK_RE.match(text)
+    body = text[fm.end():] if fm else text
+    for start, end in reversed(_fenced_spans(body)):
+        body = body[:start] + "\n" + body[end:]
+    body = _without_marked_for_others(_INLINE_CODE_RE.sub(" . ", body), occ.get("candidate_id"))
+    body = _HTML_COMMENT_RE.sub("", _URL_RE.sub(" . ", body))
+
+    linked = False
+
+    def label(m: re.Match) -> str:
+        nonlocal linked
+        pid = m.group(1) or m.group(3)
+        if person is not None and pid == person.id:
+            linked = True
+        elif person is not None and first and share_key(first, pid.split("-")[0], variants):
+            return " . "
+        return m.group(2) or " . "
+
+    body = _WIKILINK_RE.sub(lambda m: m.group(0).split("|", 1)[-1].strip("[]") if "|" in m.group(0) else " . ",
+                            _LINK_TO_RE.sub(label, body))
+    if linked:
+        return True
+    for m in TEXT_WORD_RE.finditer(body):
+        whole = m.group(0)
+        for word in dict.fromkeys((whole, *whole.split("-"))):
+            if ((word[:1].isupper() or (surname or "")[:1].islower())
+                    and any(writes_surname(word, s, variants) for s in surnames)):
+                return True
+            if norm(word) in forms and (small or word[:1].isupper()):
+                after = next_surname(body, m.end())
+                if (not (surnames and after) or any(spells(after, s) for s in surnames)
+                        or not _somebody_elses(after, word, variants)):
+                    return True
+    return False
+
+
 def body_count(text: str, edit: dict) -> int:
     """How many times an edit applies — the one answer, shared by whoever builds
     a `body` edit and by the code that applies it."""
@@ -740,7 +1197,10 @@ def marker_edits(text: str, path: str, candidate: str, display: str, to: str,
 
     Built by §5.6.2: fragments when the result carries the marker, whole lines
     otherwise, one edit per line. The edits are replayed on a copy and must
-    reproduce the positional result exactly, or the file is refused."""
+    reproduce the positional result exactly, or the file is refused.
+
+    An attach also takes the bracket that calls the name unresolved, when it stands
+    right after the only marker of its line and the edits undo to the same bytes."""
     if to not in ("attached", "released", "relinked"):
         raise ValueError(f"unknown target state {to!r}")
     if to != "released" and not pid:
@@ -765,12 +1225,42 @@ def marker_edits(text: str, path: str, candidate: str, display: str, to: str,
     if not replacements:
         return []
 
+    if to == "attached":
+        wider = [(_with_bracket(text, form), new) for form, new in replacements]
+        if wider != replacements:
+            try:
+                edits = _replacing_edits(text, path, candidate, wider, fragments=True)
+                undone = _replay(_replay(text, edits), [invert_body_edit(e) for e in reversed(edits)])
+            except PeopleError:
+                undone = None
+            if undone == text:
+                return edits
+    return _replacing_edits(text, path, candidate, replacements, fragments=to == "attached")
+
+
+def _with_bracket(text: str, form: MarkerForm) -> MarkerForm:
+    """`form` with the bracket after it that says the name is unresolved."""
+    if len(MARKER_RE.findall(text[form.line_start:form.line_end])) != 1:
+        return form
+    m = _UNRESOLVED_BRACKET_RE.match(text, form.end, form.line_end)
+    return replace(form, end=m.end()) if m else form
+
+
+def _replay(text: str, edits: list[dict]) -> str:
+    for edit in edits:
+        text = apply_body_edit(text, edit)
+    return text
+
+
+def _replacing_edits(text: str, path: str, candidate: str, replacements: list[tuple[MarkerForm, str]],
+                     fragments: bool) -> list[dict]:
+    """The `body` edits that put each new text in place of its form."""
     expected = text
     for form, new in sorted(replacements, key=lambda r: r[0].start, reverse=True):
         expected = expected[:form.start] + new + expected[form.end:]
 
     edits: list[dict] = []
-    if to == "attached":
+    if fragments:
         groups: dict[str, str] = {}
         order: list[str] = []
         collision = False
@@ -806,10 +1296,8 @@ def marker_edits(text: str, path: str, candidate: str, display: str, to: str,
         for edit in edits:
             edit["count"] = _body_count(text, edit, "before")
 
-    replay = text
     try:
-        for edit in edits:
-            replay = apply_body_edit(replay, edit)
+        replay = _replay(text, edits)
     except EditDrift as exc:
         raise PeopleError("E_EDIT_AMBIGUOUS", f"{path}: {exc}") from exc
     if replay != expected:
@@ -1003,16 +1491,45 @@ def fm_field_lines(text: str, field_name: str) -> list[str]:
     return [] if bounds is None else split[0][bounds[0]:bounds[1]]
 
 
-def fm_replace_field(text: str, field_name: str, lines: list[str]) -> str:
+_FM_KEY_RE = re.compile(r"^([^\s#:][^:]*):")
+
+
+def pending_removal(text: str, path: str, candidate: str) -> dict:
+    """The edit that takes `candidate` out of `people_pending:`. Taking the last one
+    takes the key as well; when `fm_add` would not write it back where it stood,
+    `after_key` names the key it stood after (empty — it was the first)."""
+    name = "people_pending"
+    edit = {"kind": "fm-remove", "path": path, "field": name, "item": candidate,
+            "field_lines_before": fm_field_lines(text, name)}
+    fm, _ = _split_frontmatter(text)
+    start, end = _field_bounds(fm, name)
+    if set(_safe_items(text, name)) == {candidate} and _insert_position(fm[:start] + fm[end:], name) != start:
+        keys = [m.group(1) for m in map(_FM_KEY_RE.match, fm[1:start]) if m]
+        edit["after_key"] = keys[-1] if keys else ""
+    return edit
+
+
+def _after_key(fm: list[str], key: str) -> int | None:
+    """The line before which a field goes that stood right after `key`."""
+    at = 0 if not key else next((i for i, line in enumerate(fm[1:-1], 1)
+                                 if (m := _FM_KEY_RE.match(line)) and m.group(1) == key), None)
+    if at is None:
+        return None
+    return next((i for i in range(at + 1, len(fm) - 1) if _FM_KEY_RE.match(fm[i])), len(fm) - 1)
+
+
+def fm_replace_field(text: str, field_name: str, lines: list[str], after_key: str | None = None) -> str:
     """`text` with the field's lines replaced by `lines` verbatim. An absent
-    field is inserted where `fm_add` puts it; empty `lines` remove the field."""
+    field is inserted after the key `after_key`, else where `fm_add` puts it;
+    empty `lines` remove the field."""
     split = _split_frontmatter(text)
     if split is None:
         raise PeopleError("E_FM_MISSING", "file has no frontmatter")
     fm, body = split
     bounds = _field_bounds(fm, field_name)
     if bounds is None:
-        at = _insert_position(fm, field_name)
+        at = None if after_key is None else _after_key(fm, after_key)
+        at = _insert_position(fm, field_name) if at is None else at
         fm[at:at] = list(lines)
     else:
         fm[bounds[0]:bounds[1]] = list(lines)
@@ -1043,22 +1560,25 @@ def body_text(text: str) -> str:
     return "\n".join(split[1]) if split else _lf(text)
 
 
-def _still_held(rel: str, text: str, pid: str, attached: dict[str, set[str]]) -> bool:
+def plain_links(text: str, pid: str, attached=()) -> int:
+    """How many links to `pid` the body has with no marker, or with one of `attached`."""
+    body = body_text(text)
+    ref = re.compile(
+        rf"(\*\*@{re.escape(pid)}\*\*|\[\[{re.escape(pid)}(?:\]\]|\\?\|[^\]\n]*\]\]))(\*\*)?")
+    marks = [MARKER_RE.match(body, m.end()) for m in ref.finditer(body)]
+    return sum(1 for mark in marks if mark is None or mark.group(1) in attached)
+
+
+def _still_held(rel: str, text: str, pid: str, attached: dict[str, set[str]], beside: int = 0) -> bool:
     """Whether something besides the reversed decision keeps `pid` in the
     `people:`/`tags:` of the note `rel` (§5.6.1): another candidate linked to the
     person that names this note among its files, with or without a marker in the
     text, or a link in the text without a marker or with such a candidate's.
-    `attached` maps those candidates to their files."""
+    `attached` maps those candidates to their files; `beside` links without a
+    marker stood there when the id was added and do not hold it."""
     if any(rel in files for files in attached.values()):
         return True
-    body = body_text(text)
-    ref = re.compile(
-        rf"(\*\*@{re.escape(pid)}\*\*|\[\[{re.escape(pid)}(?:\]\]|\\?\|[^\]\n]*\]\]))(\*\*)?")
-    for m in ref.finditer(body):
-        following = MARKER_RE.match(body, m.end())
-        if following is None or following.group(1) in attached:
-            return True
-    return False
+    return plain_links(text, pid, attached) > beside
 
 
 # ---------------------------------------------------------------------------
@@ -1795,39 +2315,83 @@ _TEXT_EDIT_KINDS = ("body", "line-insert", "line-delete", "fm-add", "fm-remove")
 MENTION_NOTE_RE = re.compile(r"^- \[\[([^\]|#\n]+)[|\]]")
 
 
-def unmarked_mention_lines(text: str, note_id: str) -> list[str]:
-    """Mention lines about `note_id` that carry no candidate marker.
+def unmarked_mention_lines(lines: list[str], note_id: str) -> list[int]:
+    """Indexes of the mention lines about `note_id` that carry no candidate marker.
 
     `/minder:mem:process` writes the line itself for a person it recognised by
     name, without a marker. When a candidate of that same person in that same
     note is attached later, the core's own line would be the second line about
     one mention — in the one place the owner reads about that person."""
     out = []
-    for line in _lf(text).split("\n"):
+    for i, line in enumerate(lines):
         m = MENTION_NOTE_RE.match(line)
         if m and m.group(1) == note_id and not MARKER_RE.search(line):
-            out.append(line)
+            out.append(i)
     return out
+
+
+def line_place(lines: list[str], index: int) -> dict:
+    """Where line `index` stands: after the `n`-th line equal to `above`."""
+    above = lines[index - 1]
+    return {"above": above, "n": lines[:index].count(above)}
+
+
+def made_section(text: str, section: str) -> str:
+    """What to append to `text` for it to end with an empty `section`."""
+    gap = "" if not text or text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n"
+    return f"{gap}{section}\n\n"
+
+
+def _without_made(text: str, section: str, made: str) -> str:
+    """`text` without the section an edit appended as `made`, when nothing stands in
+    it and it still is as it was written."""
+    lines = text.split("\n")
+    bounds = section_bounds(lines, section)
+    if bounds is None or any(line.strip() for line in lines[bounds[0] + 1:bounds[1]]):
+        return text
+    at = sum(len(line) + 1 for line in lines[:bounds[0]]) - made.index(section)
+    return text[:at] + text[at + len(made):] if at >= 0 and text.startswith(made, at) else text
+
+
+def _place_index(lines: list[str], place: dict | None) -> int | None:
+    if not place:
+        return None
+    hits = [i for i, line in enumerate(lines) if line == place["above"]]
+    return hits[place["n"] - 1] + 1 if len(hits) >= place["n"] else None
 
 
 def apply_text_edit(text: str, edit: dict) -> str:
     """One text edit applied to `text` in memory. Raises `EditDrift` when the text
     is not in the state the edit expects. An `fm-*` edit carrying
-    `field_lines_after` writes those lines verbatim over `field_lines_before`."""
+    `field_lines_after` writes those lines verbatim over `field_lines_before`. A
+    `line-*` edit may carry `place` (`line_place`) — without it, or when that place
+    is gone, a line goes to the end of its section — and, for each of several equal
+    lines, `twins`: how many others of them the file holds besides this one. `made`
+    is the text that gives a file its missing section (`made_section`): an insert
+    appends it first, a delete takes it away with the last line of the section."""
     kind = edit["kind"]
     if kind == "body":
         return apply_body_edit(text, edit)
     if kind in ("line-insert", "line-delete"):
         lines = text.split("\n")
+        if kind == "line-insert" and "made" in edit and section_bounds(lines, edit["section"]) is None:
+            lines = (text + edit["made"]).split("\n")
         hits = [i for i, ln in enumerate(lines) if ln == edit["line"]]
+        twins = edit.get("twins", 0)
+        at = _place_index(lines, edit.get("place"))
         if kind == "line-insert":
-            if hits:
+            if len(hits) > twins:
                 raise EditDrift(f"{edit['path']}: line already present")
-            _section_line_insert(lines, edit["section"], edit["line"])
+            if at is None:
+                _section_line_insert(lines, edit["section"], edit["line"])
+            else:
+                lines.insert(at, edit["line"])
         else:
-            if len(hits) != 1:
-                raise EditDrift(f"{edit['path']}: expected the line once, found {len(hits)}")
-            del lines[hits[0]]
+            if len(hits) != twins + 1:
+                raise EditDrift(f"{edit['path']}: expected the line {twins + 1} time(s), found {len(hits)}")
+            del lines[at if at in hits else hits[0]]
+            if "made" in edit:
+                return _without_made("\n".join(lines), edit["section"], edit["made"])
         return "\n".join(lines)
     if kind in ("fm-add", "fm-remove"):
         if "field_lines_after" in edit:
@@ -1836,7 +2400,7 @@ def apply_text_edit(text: str, edit: dict) -> str:
                 return text
             if current != edit.get("field_lines_before"):
                 raise EditDrift(f"{edit['path']}: field {edit['field']} is not as the edit expects")
-            return fm_replace_field(text, edit["field"], edit["field_lines_after"])
+            return fm_replace_field(text, edit["field"], edit["field_lines_after"], edit.get("after_key"))
         return (fm_add if kind == "fm-add" else fm_remove)(text, edit["field"], edit["item"])
     raise PeopleError("E_EDIT_KIND", f"{kind} is not a text edit")
 
@@ -1925,9 +2489,11 @@ def edit_applied(root: Path, edit: dict) -> bool:
     if kind == "body":
         return _body_applied(text, edit)
     if kind == "line-insert":
-        return text.split("\n").count(edit["line"]) == 1
+        found = text.split("\n").count(edit["line"])
+        # Of equal lines each has its own edit, and a later one adds to the count.
+        return found > edit["twins"] if "twins" in edit else found == 1
     if kind == "line-delete":
-        return edit["line"] not in text.split("\n")
+        return text.split("\n").count(edit["line"]) <= edit.get("twins", 0)
     if kind in ("fm-add", "fm-remove"):
         if "field_lines_after" in edit and fm_field_lines(text, edit["field"]) == edit["field_lines_after"]:
             return True
@@ -1963,9 +2529,10 @@ def edit_applicable(root: Path, edit: dict) -> bool:
         return _body_count(text, edit, "before") == edit["count"]
     if kind == "line-insert":
         lines = text.split("\n")
-        return edit["line"] not in lines and section_bounds(lines, edit["section"]) is not None
+        return (lines.count(edit["line"]) <= edit.get("twins", 0)
+                and ("made" in edit or section_bounds(lines, edit["section"]) is not None))
     if kind == "line-delete":
-        return text.split("\n").count(edit["line"]) == 1
+        return text.split("\n").count(edit["line"]) == edit.get("twins", 0) + 1
     if kind in ("fm-add", "fm-remove"):
         if _split_frontmatter(text) is None:
             return False
@@ -2031,7 +2598,7 @@ def decision_status(root: Path, decision: dict, resolve_pid=None) -> str:
         return "applied"
     if any(ok and e["kind"] != "body" for ok, e in list(zip(done, edits))[done.index(False):]):
         return "drift"
-    with tempfile.TemporaryDirectory(prefix="people-status-") as tmp:
+    with reading_the_disk(), tempfile.TemporaryDirectory(prefix="people-status-") as tmp:
         scratch = Path(tmp)
         for rel in sorted({rel for e in edits for rel in _edit_files(e)}):
             source = _file(root, rel)
@@ -2055,43 +2622,72 @@ def decision_status(root: Path, decision: dict, resolve_pid=None) -> str:
 # Recognition (§7.2) and the auto-create rule (§15.1)
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class PersonRecord:
-    """A registry person as recognition and the create rule see it."""
-    id: str
-    name: str
-    aliases: tuple = ()
-    owner: bool = False
-
-
-def _norm_words(text: str) -> str:
-    return " ".join(norm(text).split())
+def written_name(name_display: str, surname: str | None) -> tuple[str, str | None]:
+    """`(first name, the rest)` of a mention's name, with the surname that may
+    stand only in its own field."""
+    tokens = (name_display or "").split()
+    surname = (surname or "").split()
+    if surname and [norm(t) for t in tokens[1:][-len(surname):]] != [norm(t) for t in surname]:
+        tokens += surname
+    return tokens[0], " ".join(tokens[1:]) or None
 
 
 def recognize(people: list[PersonRecord], name_display: str, surname: str | None = None,
               dismissed_keys=(), variants: NameVariants | None = None) -> dict:
-    """`exact` — people whose first key and surname stem match, or whose learned
-    alias equals the written name; `compatible` — people with the same first key.
-    The surname is read only from `surname`; the owner is never a match."""
-    tokens = (name_display or "").split()
-    if not tokens:
+    """Who a written name may be (`compare_names`). `exact` — the people it names;
+    one whose name it is comes before one known by an alias. `ask` — when the name
+    and somebody's are two full names of different people: `exact` is then empty
+    and `ask` holds everybody in question. `compatible` — people whose first name
+    may be the same one. `dismissed_repeat` — the owner has dismissed this full
+    name before. The surname is read only from `surname`, without it nobody is
+    exact; the owner is never a match."""
+    if not (name_display or "").split():
         raise ValueError("recognize needs a non-empty name_display")
-    fk = first_key(tokens[0], variants)
+    first, rest = written_name(name_display, surname)
     candidates = [p for p in people if not p.owner]
-    keys = {p.id: person_keys(p.name, variants) for p in candidates}
-    compatible = sorted(p.id for p in candidates if keys[p.id][0] == fk)
+    compatible = sorted(p.id for p in candidates
+                        if p.name.split() and share_key(first, p.name.split()[0], variants))
     exact: list[str] = []
+    ask: list[str] = []
     repeat = False
-    if surname:
-        stem = surname_stem(surname, variants)
-        written = _norm_words(name_display)
-        exact = sorted({
-            p.id for p in candidates
-            if (p.id in compatible and keys[p.id][1] == stem)
-            or any(_norm_words(alias) == written for alias in p.aliases)
-        })
-        repeat = f"{fk}|{stem}" in set(dismissed_keys)
-    return {"exact": exact, "compatible": compatible, "dismissed_repeat": repeat}
+    if surname and surname.strip():
+        matches = {p.id: match_name(first, rest, p, variants) for p in candidates}
+        same = {pid: m for pid, m in matches.items() if m.answer == "same"}
+        asked = [pid for pid, m in matches.items() if m.answer == "ask"]
+        if asked:
+            ask = sorted([*asked, *same])
+        else:
+            exact = sorted([pid for pid, m in same.items() if m.by_name] or same)
+            repeat = is_dismissed(first, surname.split()[-1], dismissed_keys, variants)
+    return {"exact": exact, "compatible": compatible, "dismissed_repeat": repeat, "ask": ask}
+
+
+def is_dismissed(first: str, surname: str, dismissed_keys, variants: NameVariants | None = None) -> bool:
+    """Whether a stored `first|stem` is this name. The stored first name is keyed
+    again: it may have been written before the table knew the form."""
+    fk, stem = first_key(first, variants), surname_stem(surname, variants)
+    return any(old_stem == stem and first_key(old_first, variants) == fk
+               for old_first, _, old_stem in (key.partition("|") for key in dismissed_keys))
+
+
+def is_question(people: list[PersonRecord], occurrences: list[dict], pid: str | None = None,
+                variants: NameVariants | None = None) -> bool:
+    """Whether only the owner settles who the mentions name: a full name asks about
+    somebody of the registry, whoever is proposed (`recognize` → `ask`), or the
+    first name is another person's full name for `pid`. Every path that decides
+    without the owner stops here."""
+    target = next((p for p in people if p.id == pid), None)
+    for occ in occurrences:
+        _, surname, _ = occurrence_name(occ)
+        first, rest = whole_name(occ)
+        if not first:
+            continue
+        if surname and recognize(people, occ["name_display"], surname, variants=variants)["ask"]:
+            return True
+        if (target is not None and target.name.split() and distinct_names(first, target.name.split()[0], variants)
+                and compare_names(first, rest, target, variants) != "same"):
+            return True
+    return False
 
 
 def occurrence_name(occ: dict) -> tuple[str | None, str | None, str | None]:
@@ -2109,7 +2705,22 @@ def occurrence_name(occ: dict) -> tuple[str | None, str | None, str | None]:
     return tokens[0], None, None
 
 
-_R7_FLAGS = ("namesake_suspect", "stt_suspect", "not_person_suspect")
+def whole_name(occ: dict) -> tuple[str, str | None]:
+    """`(first name, everything after it)`: the name of an occurrence as it is compared
+    with a person (`compare_names`). `occurrence_name` gives the last word alone, which
+    is what a surname stem is cut from; an alias of three words is never equal to that."""
+    first, _, display = occurrence_name(occ)
+    words = (display or first or "").split()
+    return (words[0], " ".join(words[1:]) or None) if words else ("", None)
+
+
+def two_full_names(occurrences: list[dict], variants: NameVariants | None = None) -> bool:
+    """Whether the mentions carry names of two different people (`two_people`)."""
+    names = sorted({(first, surname or "") for first, surname, _ in map(occurrence_name, occurrences) if first})
+    return any(two_people(*a, *b, variants) for i, a in enumerate(names) for b in names[i + 1:])
+
+
+R7_FLAGS = ("namesake_suspect", "stt_suspect", "not_person_suspect")
 AUTO_CREATE_RULES = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8")
 
 
@@ -2117,8 +2728,10 @@ def create_eligible(occurrences: list[dict], links: list[dict], registry: list[P
                     removed_ids: list[str], variants: NameVariants | None = None) -> dict:
     """Whether a cluster becomes a person without the owner (§15.1).
 
-    `registry` is every live row including the owner's (a relative sharing the
-    owner's surname is exactly the case the owner decides); `removed_ids` are the
+    `registry` is every live row with its learned aliases, the owner's included (a
+    relative sharing the owner's surname is exactly the case the owner decides).
+    Somebody known by an alias that is this name fails R3, a name that is a
+    question about anybody fails R7. `removed_ids` are the
     `Old ID`s of `## Removed`. Failed rules come back in rule order."""
     def full_name_in_quote(o: dict) -> bool:
         _, _, display = occurrence_name(o)
@@ -2144,15 +2757,19 @@ def create_eligible(occurrences: list[dict], links: list[dict], registry: list[P
         occ_first, occ_surname, _ = occurrence_name(occ)
         if occ_surname and (occ_first, occ_surname) not in surnames:
             surnames.append((occ_first, occ_surname))
-    registry_keys = [person_keys(p.name, variants) for p in registry]
+    registry_names = [(tokens[0], person_keys(p.name, variants)[1])
+                      for p in registry for tokens in [p.name.split()] if tokens]
     removed = [old for old in removed_ids if old]
-    r3 = r4 = r5 = False
+    # An alias may be the whole written name, middle words included, and nothing shorter.
+    wholes = dict.fromkeys(whole_name(occ) for occ in occurrences if occurrence_name(occ)[1])
+    r3 = any(compare_names(*name, p, variants) == "same" for name in wholes for p in registry)
+    r4 = r5 = False
     for occ_first, occ_surname in surnames:
-        fk = first_key(occ_first, variants)
         stem = surname_stem(occ_surname, variants)
-        r3 = r3 or any(k[1] is not None and k[1] == stem for k in registry_keys)
-        r4 = r4 or any(k[0] == fk and k[1] is not None
-                       and levenshtein(k[1], stem) <= SURNAME_DISTANCE_MAX for k in registry_keys)
+        r3 = (r3 or any(known == stem for _, known in registry_names)
+              or any(compare_names(occ_first, occ_surname, p, variants) == "same" for p in registry))
+        r4 = r4 or any(known is not None and share_key(occ_first, name, variants)
+                       and levenshtein(known, stem) <= SURNAME_DISTANCE_MAX for name, known in registry_names)
         proposed = identity_slug(f"{occ_first} {occ_surname}", max_len=None, fallback=False)
         for old in removed:
             parts = old.split("-")
@@ -2161,13 +2778,14 @@ def create_eligible(occurrences: list[dict], links: list[dict], registry: list[P
             # Any segment after the first may be the surname: an id can carry a
             # patronymic (`maria-ivanovna-sidorova`) or a role suffix, and a
             # forgotten person reappearing is what this rule exists to prevent.
-            elif (len(parts) >= 2 and first_key(parts[0], variants) == fk
+            elif (len(parts) >= 2 and share_key(occ_first, parts[0], variants)
                   and any(surname_stem(part, variants) == stem for part in parts[1:])):
                 r5 = True
     failed += [rule for rule, hit in (("R3", r3), ("R4", r4), ("R5", r5)) if hit]
     if any(link.get("role_conflict") is True for link in live_links(links)):
         failed.append("R6")
-    if any((o.get("flags") or {}).get(name) for o in occurrences for name in _R7_FLAGS):
+    if (any((o.get("flags") or {}).get(name) for o in occurrences for name in R7_FLAGS)
+            or two_full_names(occurrences, variants) or is_question(registry, occurrences, variants=variants)):
         failed.append("R7")
     if first is None or not identity_slug(f"{first} {surname or ''}", max_len=None, fallback=False):
         failed.append("R8")
@@ -2246,7 +2864,34 @@ def _items_left(edit: dict) -> tuple[bool, list[str] | None]:
         return False, None
 
 
-def _inverse_fm_edit(edit: dict, text: str | None, attached: dict[str, set[str]]) -> dict | None:
+@dataclass
+class Origin:
+    """The journal's standing answer to «who put this id into the field»: the edit,
+    and the candidates attached with it or after it, with their files. Whoever was
+    linked before the id was written does not need it there."""
+    edit: dict | None
+    attached: dict[str, set[str]]
+
+
+def _recorded_order(past: list[dict], current: list[str], item: str) -> list[str] | None:
+    """The lines a field had when it last held `item` and everything it holds now,
+    in this order, without the items it no longer has."""
+    for edit in reversed(past):
+        lines = edit.get("field_lines_before")
+        text = "---\n" + "".join(line + "\n" for line in lines or ()) + "---\n"
+        items = _safe_items(text, edit["field"])
+        if item not in items or [i for i in items if i in current and i != item] != current:
+            continue
+        for extra in items:
+            if extra != item and extra not in current:
+                text = fm_remove(text, edit["field"], extra)
+        return fm_field_lines(text, edit["field"])
+    return None
+
+
+def _inverse_fm_edit(edit: dict, text: str | None, attached: dict[str, set[str]],
+                     past: list[dict] = ()) -> dict | None:
+    """`past` — the journal's edits of the same field, oldest first."""
     kind = "fm-remove" if edit["kind"] == "fm-add" else "fm-add"
     inverse = {"kind": kind, "path": edit["path"], "field": edit["field"], "item": edit["item"]}
     if text is None:
@@ -2257,19 +2902,41 @@ def _inverse_fm_edit(edit: dict, text: str | None, attached: dict[str, set[str]]
         return inverse
     if edit["kind"] == "fm-add":
         pid = _reference_pid(edit)
-        if pid and _still_held(edit["path"], text, pid, attached):
+        if pid and _still_held(edit["path"], text, pid, attached, edit.get("beside", 0)):
             return None
     elif edit["item"] in (current or []):
         return None
     known, left = _items_left(edit)
     if known and current == left:
         inverse["field_lines_after"] = list(edit["field_lines_before"])
+        return _with_key_place(inverse, current, past or [edit])
+    after = None
+    if kind == "fm-add":
+        after = _recorded_order(past, current or [], edit["item"])
+    elif edit["item"] in (current or []):
+        wanted = [i for i in current if i != edit["item"]]
+        for one in reversed(past):
+            lines = one.get("field_lines_before")
+            if lines is not None and _safe_items("---\n" + "\n".join([*lines, "---\n"]), edit["field"]) == wanted:
+                after = list(lines)
+                break
+    if after is not None:
+        inverse["field_lines_after"] = after
+    return _with_key_place(inverse, current, past or [edit])
+
+
+def _with_key_place(inverse: dict, current: list[str] | None, past: list[dict]) -> dict:
+    """A field whose key is gone goes back where the edit that took the key found it."""
+    if current is None and inverse["kind"] == "fm-add" and "field_lines_after" in inverse:
+        taken = next((e for e in reversed(past) if e["kind"] == "fm-remove"), {})
+        if "after_key" in taken:
+            inverse["after_key"] = taken["after_key"]
     return inverse
 
 
 def inverse_edits(root: Path, edits: list[dict], attached: dict[str, set[str]] | None = None,
                   resolve_pid=None, person: str | None = None,
-                  introduced=frozenset()) -> list[dict]:
+                  introduced=frozenset(), past: list[dict] = ()) -> list[dict]:
     """Forward edits that return files to the state before `edits` were applied
     (§5.6.2 «`detach` хранит свои правки»).
 
@@ -2278,14 +2945,30 @@ def inverse_edits(root: Path, edits: list[dict], attached: dict[str, set[str]] |
     person to their files; `_still_held` says when they keep an id in
     `people:`/`tags:`. A field whose value is still what the reversed edit left
     gets its recorded lines back verbatim; otherwise the item is removed or added
-    alone. `introduced` holds `(path, field, item)` a decision of the journal
-    added: when nothing holds `person` there, that id leaves the field even
-    if the reversed decision did not add it. A registry row or profile a `create`
+    in the order and form `past` — the edits of the journal, oldest first — last
+    recorded for those items, or alone. `introduced` holds `(path, field, item)` a
+    decision of the journal added, as a set or mapped to its `Origin`: when nothing
+    holds `person` there, that id leaves the field even if the reversed decision did
+    not add it. The last line to leave a section an edit of the journal made takes the
+    section with it. A registry row or profile a `create`
     wrote is not reversed; a deleted profile cannot be. Every edit carries the
     field lines it finds, as the edits before it leave the file."""
     translated = translate_edits(edits, resolve_pid) if resolve_pid else list(edits)
     resolve = resolve_pid or (lambda pid: pid)
     attached = attached or {}
+    origins = introduced if isinstance(introduced, dict) else {key: Origin(None, attached) for key in introduced}
+    fields: dict[tuple[str, str], list[dict]] = {}
+    for one in past:
+        if one.get("kind") in ("fm-add", "fm-remove"):
+            fields.setdefault((one["path"], one["field"]), []).append(one)
+    # A profile merged into another kept its own section or had none to lose.
+    made: dict[tuple[str, str], str] = {}
+    for one in [*past, *(after for before, after in zip(edits, translated) if before.get("path") == after.get("path"))]:
+        if "made" in one:
+            if one["kind"] == "line-insert":
+                made[one["path"], one["section"]] = one["made"]
+            else:
+                made.pop((one["path"], one["section"]), None)
     texts: dict[str, str | None] = {}
     out: list[dict] = []
 
@@ -2323,11 +3006,22 @@ def inverse_edits(root: Path, edits: list[dict], attached: dict[str, set[str]] |
         elif kind == "line-insert":
             text = text_of(edit["path"])
             if text is None or edit["line"] in text.split("\n"):
-                emit(dict(edit, kind="line-delete"))
+                inverse = {**{k: v for k, v in edit.items() if k not in ("place", "made")}, "kind": "line-delete"}
+                ours = made.get((edit["path"], edit["section"]))
+                if ours is not None and text is not None:
+                    left = apply_text_edit(text, inverse)
+                    if _without_made(left, edit["section"], ours) != left:
+                        inverse["made"] = ours
+                emit(inverse)
         elif kind == "line-delete":
             emit(dict(edit, kind="line-insert"))
         elif kind in ("fm-add", "fm-remove"):
-            inverse = _inverse_fm_edit(edit, text_of(edit["path"]), attached)
+            origin = origins.get((edit["path"], edit["field"], edit["item"]))
+            holders = attached if origin is None or kind == "fm-remove" else origin.attached
+            if origin is not None and origin.edit is not None and kind == "fm-add":
+                edit = origin.edit
+            inverse = _inverse_fm_edit(edit, text_of(edit["path"]), holders,
+                                       fields.get((edit["path"], edit["field"]), ()))
             if inverse is not None:
                 emit(inverse)
         elif kind in ("row-insert", "profile-create"):
@@ -2348,14 +3042,6 @@ def inverse_edits(root: Path, edits: list[dict], attached: dict[str, set[str]] |
     if person:
         target = resolve(person)
 
-        def moved(field_name: str, item: str) -> str:
-            if field_name == "people":
-                return resolve(item)
-            if field_name == "tags" and item.startswith("person/"):
-                return "person/" + resolve(item[len("person/"):])
-            return item
-
-        wanted = {(rel, field_name, moved(field_name, item)) for rel, field_name, item in introduced}
         paths: list[str] = []
         for edit in translated:
             rel = edit.get("path")
@@ -2364,7 +3050,8 @@ def inverse_edits(root: Path, edits: list[dict], attached: dict[str, set[str]] |
                 paths.append(rel)
         for rel in paths:
             for field_name, item in (("people", target), ("tags", f"person/{target}")):
-                if (rel, field_name, item) not in wanted:
+                origin = origins.get((rel, field_name, item))
+                if origin is None:
                     continue
                 if any(o["kind"] == "fm-remove" and o.get("path") == rel and o["field"] == field_name
                        and o["item"] == item for o in out):
@@ -2372,9 +3059,10 @@ def inverse_edits(root: Path, edits: list[dict], attached: dict[str, set[str]] |
                 text = text_of(rel)
                 if text is None or item not in _safe_items(text, field_name):
                     continue
-                if _still_held(rel, text, target, attached):
-                    continue
-                emit({"kind": "fm-remove", "path": rel, "field": field_name, "item": item})
+                edit = origin.edit or {"kind": "fm-add", "path": rel, "field": field_name, "item": item}
+                inverse = _inverse_fm_edit(edit, text, origin.attached, fields.get((rel, field_name), ()))
+                if inverse is not None:
+                    emit(inverse)
     return out
 
 
@@ -2538,9 +3226,9 @@ def namesake_surnames(people: list[PersonRecord], pid: str | None, person_name: 
     own = person_name.split()[1:] + ([surname] if surname else [])
     for alias in _safe_items(profile or "", "aliases"):
         own += alias.split()[1:]
-    key = person_keys(person_name)[0]
-    others = [p.name.split()[-1] for p in people
-              if p.id != pid and len(p.name.split()) > 1 and person_keys(p.name)[0] == key]
+    first = person_name.split()[:1]
+    others = [tokens[-1] for p in people for tokens in [p.name.split()]
+              if first and p.id != pid and len(tokens) > 1 and share_key(first[0], tokens[0])]
     return own, others
 
 
@@ -2582,10 +3270,9 @@ def successor_resolver(root: Path):
     the identity audit's own walk. Raises `EditDrift` when the chain reaches no
     single live identity (a split names its successors); an id the registry does
     not know resolves to itself."""
-    from _common import parse_people_registry  # lazy: keeps imports one-way
     from identity_audit import resolve_identity
 
-    registry = parse_people_registry(Path(root))
+    registry = registry_entries(root)
 
     def resolve(pid: str) -> str:
         entry = registry.get(pid)
@@ -2609,10 +3296,9 @@ def successor_resolver(root: Path):
 
 
 def _provenance(root: Path, created: set[str]) -> set[str]:
-    from _common import parse_people_registry
     from identity_audit import resolve_identity
 
-    registry = parse_people_registry(Path(root))
+    registry = registry_entries(root)
     known = set(created)
     changed = True
     while changed:
@@ -2744,8 +3430,14 @@ def check(root: Path, scope: str = "all", files: list[str] | None = None,
           variants: NameVariants | None = None) -> dict[str, list[str]]:
     """Consistency classes (§9.9) as `{class: sorted addresses}`, empty classes
     omitted. `scope="files"` checks only the process gate classes, on `files`,
-    and reports registry rows only for ids absent from `registry_before`."""
-    root = Path(root)
+    and reports registry rows only for ids absent from `registry_before`. It writes
+    nothing and reads every note once."""
+    with reading_once():
+        return _check(Path(root), scope, files, registry_before, backfill_status, variants)
+
+
+def _check(root: Path, scope: str, files: list[str] | None, registry_before: list[str] | None,
+           backfill_status, variants: NameVariants | None) -> dict[str, list[str]]:
     if scope not in ("all", "files"):
         raise ValueError(f"unknown scope {scope!r}")
     found: dict[str, set[str]] = {}
@@ -2856,10 +3548,18 @@ def check(root: Path, scope: str = "all", files: list[str] | None = None,
             if scope == "files" and not scan_set.intersection(occ_files):
                 continue
             token = marker(cid)
+            # A place that was only a pending entry leaves no marker behind: once
+            # answered, the person in `people:` is where the mention lives.
+            answered = cstate is not None and cstate.state == "ATTACHED"
+            marked_in = {e["path"] for e in ((cstate.terminal or {}).get("edits") or [])
+                         if e["kind"] == "body"} if answered else set()
             surfaced = False
             for rel in occ_files:
                 text = texts.get(rel) if rel in texts else _safe_text(root, rel)
-                if text is not None and (token in text or cid in _safe_items(text, "people_pending")):
+                if text is not None and (
+                        token in text or cid in _safe_items(text, "people_pending")
+                        or answered and rel not in marked_in
+                        and any(_same_person(pid, cstate.pid, resolver) for pid in _safe_items(text, "people"))):
                     surfaced = True
                     break
             if not surfaced:
@@ -2893,8 +3593,7 @@ def check(root: Path, scope: str = "all", files: list[str] | None = None,
         live_ids = {row.id for row in rows}
         owner = None
         try:
-            from _common import owner_identity
-            owner = owner_identity(root)
+            owner = owner_id(root)
         except Exception:  # noqa: BLE001 — an unreadable SOUL never blocks the check
             owner = None
         for row in rows:

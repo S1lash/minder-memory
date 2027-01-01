@@ -15,7 +15,7 @@
 - **Apophenia** — an opportunity-person every single week is noise; 3+ stretched serendipities
   in a run. Most weeks: no genuine tie. "No new tie this week" is expected.
 - **Instrumentalizing a person** — if a tie is expressible only as an extraction move ("use X
-  for Y", "get friends to wear the device for distribution"), drop it. An artifact whose
+  for Y", "get acquaintances to wear the device for distribution"), drop it. An artifact whose
   *purpose* is a named individual is the ick side; an artifact you'd build anyway is clean. The
   relationship is primary; the opportunity is a by-product the lens notices, never a purpose it
   assigns.
@@ -23,7 +23,7 @@
 - **Re-pitching an old idea-note as a new opportunity** — old doors live in the change-layer as
   a delta, not as a fresh door (unless materially changed this week, then explicitly "raised as
   newly relevant"). "Investor lead — still open, waits until August, no movement this week"
-  (delta), not "Investor lead — met via friend, wow-effect, funnel model, access to $1M…"
+  (delta), not "Investor lead — met via an acquaintance, wow-effect, funnel model, access to $1M…"
   (re-pitch).
 - **A forced fork / manufactured urgency** — no binding course-choice this week is valid. A
   delivery-role decision is not the owner's course-fork.

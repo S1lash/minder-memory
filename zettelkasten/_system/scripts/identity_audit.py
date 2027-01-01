@@ -403,7 +403,7 @@ def walk_base(root: Path) -> tuple[list[ClassifiedFile], list[dict]]:
             # A file of the OWNER's, sitting where the engine has no rule —
             # typically inside a directory the engine retired and kept for
             # exactly this file. Demanding a CLASSIFICATION row for it tells a
-            # friend that their own note is an engine defect and asks them to
+            # user that their own note is an engine defect and asks them to
             # edit engine source to silence it. Whose file it is has one home;
             # this asks it there. Not scanned, not reported, not their problem.
             continue
@@ -2257,7 +2257,7 @@ def _scan_note(path: Path, root: Path, registry: dict[str, set[str]]) -> None:
 
     # PROJECTS.md is the source of truth; if it is absent or empty we cannot
     # resolve identity at all. Skip resolution rather than flag every entry —
-    # a friend mid-setup legitimately has notes before a populated registry.
+    # a user mid-setup legitimately has notes before a populated registry.
     # (Length check above is registry-independent and still applies.)
     if not any(registry.values()):
         return
@@ -2279,7 +2279,7 @@ def _scan_note(path: Path, root: Path, registry: dict[str, set[str]]) -> None:
                 "reason": (
                     f"projects entry `{project_id}` is a registered "
                     f"trajectory, not a project. The projects: axis is "
-                    f"reserved for actual projects (Identity Contract, SYSTEM_CONFIG)."
+                    f"reserved for actual projects (Identity Contract, _system/docs/lifecycle.md)."
                 ),
                 "to_resolve": (
                     f"Drop `{project_id}` from projects: ; use "
@@ -2336,7 +2336,7 @@ def _scan_note(path: Path, root: Path, registry: dict[str, set[str]]) -> None:
                     f"projects entry `{project_id}` is unregistered and "
                     f"resolves to a hub_kind={kind} hub. Only registered "
                     f"projects are eligible for the projects: axis "
-                    f"(Identity Contract, SYSTEM_CONFIG)."
+                    f"(Identity Contract, _system/docs/lifecycle.md)."
                 ),
                 "to_resolve": (
                     f"Drop `{project_id}` from projects: ; if the signal "

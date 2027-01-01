@@ -61,18 +61,14 @@ zettelkasten/
 │   ├── POSTS.md                  # реестр опубликованных постов
 │   ├── long-form-playbook.md     # owner-рецепт лонгформа (читается по требованию)
 │   ├── docs/                     # платформенные документы (binding)
-│   │   ├── SYSTEM_CONFIG.md      # runtime config
-│   │   ├── ENGINE_DOCTRINE.md    # operating philosophy (imported by the repo's .claude/CLAUDE.md)
-│   │   ├── ENGINE_MAP.md         # engine paths + what moves with an engine change
-│   │   ├── ARCHITECTURE.md       # системный дизайн как построен
-│   │   ├── CONVENTIONS.md        # documentation style rules (binding)
+│   │   ├── SYSTEM_CONFIG.md      # указатель: где стоит какое правило
+│   │   ├── ENGINE_DOCTRINE.md    # operating philosophy (read under the condition AGENTS.md states)
 │   │   ├── batch-format.md       # контракт batch формата (нарратив)
 │   │   ├── manifest-schema/      # канонический JSON Schema манифеста + fixtures
 │   │   ├── biometric-lens-protocol.md  # общий протокол биометрических линз
 │   │   ├── communication-baseline.md   # universal presentation spine (linked into ~/.claude/minder-memory/)
 │   │   ├── advisory-baseline.md        # universal reasoning spine (linked into ~/.claude/minder-memory/)
-│   │   ├── constitution-capture.md     # global hook (linked into ~/.claude/minder-memory/)
-│   │   └── harness-setup.md      # per-machine install guide
+│   │   └── constitution-capture.md     # global hook (linked into ~/.claude/minder-memory/)
 │   ├── roles/                    # standing roles
 │   │   ├── _run-frame.md         # механика одного прогона (engine)
 │   │   ├── _minder.md            # как роль пользуется базой (engine)
@@ -99,6 +95,8 @@ zettelkasten/
 │   │   ├── people-candidates.jsonl     # append-only журнал вхождений людей-кандидатов (writer: people_core.py)
 │   │   ├── people-resolutions.jsonl    # append-only журнал решений по кандидатам (writer: people_core.py)
 │   │   ├── check-decision-runs.jsonl   # append-only телеметрия /minder:mem:check-decision
+│   │   ├── lint-judgements.jsonl       # append-only ответы на вопросы ночных проверок (writer: lint_scans.py)
+│   │   ├── maintain-judgements.jsonl   # append-only ответы /minder:mem:maintain о нитях и решениях (writer: thread_signals.py)
 │   │   ├── lens-resolution-history.jsonl  # прецеденты owner-решений по lens-хинтам
 │   │   ├── insights-config.yaml  # owner-настройки авто-применения lens-хинтов
 │   │   ├── secrets.enc.json      # per-value зашифрованные креды ролей (ключ — вне репо)
@@ -125,7 +123,7 @@ zettelkasten/
 │       ├── SOURCES.md            # реестр источников
 │       ├── CONCEPTS.md           # перепись концептов (рендерится /minder:mem:maintain)
 │       ├── CONCEPT_NAMING.md     # canonical concept-name format (`concepts:` axis)
-│       ├── CONCEPT_TYPES.md      # зеркало downstream-энума типов концепта
+│       ├── CONCEPT_TYPES.md      # словарь типов концепта движка
 │       ├── DOMAINS.md            # `domains:` whitelist (канонические 13 + extensions)
 │       ├── AUDIENCES.md          # `audience_tags` whitelist (canonical 5 + extensions)
 │       ├── AGENT_LENSES.md       # agent-lens registry + concept + lifecycle
@@ -175,7 +173,7 @@ zettelkasten/
 ├── 4_archive/                    # Архив завершённого
 │
 ├── 5_meta/                       # Мета-система
-│   ├── CONCEPT.md                # трёхслойная модель + философия
+│   ├── CONCEPT.md                # идея, происхождение, пределы
 │   ├── PROCESSING_PRINCIPLES.md  # 8 принципов + values profile
 │   ├── templates/                # Шаблоны заметок
 │   ├── starter-pack/             # стартовые аксиомы для новой базы
@@ -191,8 +189,9 @@ zettelkasten/
 
 ## Routing Rules
 
-Единственный дом правил маршрутизации: `_system/docs/SYSTEM_CONFIG.md` ссылается
-сюда, не дублирует.
+Единственный дом правил маршрутизации. Файл или этот раздел не читается —
+`/minder:mem:process` завершает прогон целиком, включая metric-day, ошибкой,
+называющей этот файл: без правил заметка знаний не пишется.
 
 Порядок разрешения — первый сработавший шаг выигрывает:
 `layer` (record / hub) → проект (`projects:`) → `types` по приоритету → `domains`.

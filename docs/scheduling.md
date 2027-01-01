@@ -4,17 +4,40 @@ Minder Memory is designed to run **multiple times a day, every day**, without yo
 in the loop for the routine path. This doc describes the canonical
 scheduling setup, the assumptions baked into it, and how to plug it in.
 
+## Before the first routine
+
+Any program that can start a Claude Code session with this repository as its folder can run the ticks:
+Claude Code `/schedule`, GitHub Actions, a crontab, launchd. Set these up once:
+
+1. **A result branch for every cloud routine** — «Plug-in — Claude Code `/schedule`» says which and why.
+   A crontab, launchd or a GitHub Action needs none.
+2. **Automatic deletion of merged branches** in the settings of your GitHub repository, for cloud
+   routines — «Required repo setting — auto-delete head branches».
+3. **Your timezone** on the roles routine — «Set `TZ` on the roles routine, or your day turns over
+   somewhere else».
+4. **Permission to push without a question.** A scheduled run cannot answer a passphrase or a second
+   factor:
+   - Claude Code `/schedule` uses your GitHub sign-in; there is nothing to set up.
+   - On your own machine, an SSH key without a passphrase that is added to your GitHub account, or a
+     fine-grained personal access token that may write the contents of this repository only, kept by
+     git's credential helper.
+5. **The key of the roles' credentials**, only if a role signs in to an outside service — «Credentials
+   for the roles tick — MINDER_MEMORY_ROLES_KEY».
+
+Then start one routine by hand, and look for two things: a commit with `[scheduled]` in its title on
+`main` at GitHub, and, for a cloud routine, its `claude/…` branch gone after the merge.
+
 ## The canonical loop
 
 Five scheduled jobs.
 
 | Job | Cadence | Skill chain | Prompt source |
 |---|---|---|---|
-| `minder-mem-process` | ≥ 3× per day | `/minder:mem:sync-data` → `/minder:mem:process` → `/minder:mem:maintain --no-sync-check` → `finalize-tick.sh scheduler/process` | `integrations/claude-code/scheduler-prompts/process-scheduled.md` |
-| `minder-mem-agent-lens` | 1× nightly (03:00) | `/minder:mem:sync-data` → `/minder:mem:agent-lens --all-due` → `finalize-tick.sh scheduler/agent-lens` | `integrations/claude-code/scheduler-prompts/agent-lens-nightly.md` |
-| `minder-mem-lint` | 1× nightly (05:00) | `/minder:mem:sync-data` → `/minder:mem:lint` (Step 7.5 dispatches `/minder:mem:resolve-clarifications --auto-mode` inline) → `finalize-tick.sh scheduler/lint` | `integrations/claude-code/scheduler-prompts/lint-nightly.md` |
-| `minder-mem-content` | 1× weekly (Tue 06:00) | `/minder:mem:sync-data` → `/minder:mem:content --maintain` → `finalize-tick.sh scheduler/content` | `integrations/claude-code/scheduler-prompts/content-tick.md` |
-| `minder-mem-roles` | 1× daily (07:00) | `/minder:mem:sync-data` → `/minder:mem:roles` → `finalize-tick.sh scheduler/roles` | `integrations/claude-code/scheduler-prompts/roles-nightly.md` |
+| `minder-mem-process` | ≥ 3× per day | `/minder:mem:sync-data` → `/minder:mem:process` → `/minder:mem:maintain --no-sync-check` → `finalize-tick.sh scheduler/process` | `integrations/scheduler/process-scheduled.md` |
+| `minder-mem-agent-lens` | 1× nightly (03:00) | `/minder:mem:sync-data` → `/minder:mem:agent-lens --all-due` → `finalize-tick.sh scheduler/agent-lens` | `integrations/scheduler/agent-lens-nightly.md` |
+| `minder-mem-lint` | 1× nightly (05:00) | `/minder:mem:sync-data` → `/minder:mem:lint` (Step 7.5 dispatches `/minder:mem:resolve-clarifications --auto-mode` inline) → `finalize-tick.sh scheduler/lint` | `integrations/scheduler/lint-nightly.md` |
+| `minder-mem-content` | 1× weekly (Tue 06:00) | `/minder:mem:sync-data` → `/minder:mem:content --maintain` → `finalize-tick.sh scheduler/content` | `integrations/scheduler/content-tick.md` |
+| `minder-mem-roles` | 1× daily (07:00) | `/minder:mem:sync-data` → `/minder:mem:roles` → `finalize-tick.sh scheduler/roles` | `integrations/scheduler/roles-nightly.md` |
 
 The times here and in every cron line below are your local time. A cloud
 routine reads its cron in UTC, so convert them when you enter them — and convert
@@ -77,14 +100,14 @@ integrator cannot run inside the producer). There is no `minder-mem-resolve-clar
 the owner reviews the queue manually; that is the human-in-loop hinge
 of the whole system. There is no `minder-mem-agent-lens-add` schedule — lens
 creation is owner-driven (wizard-style); see
-`integrations/claude-code/skills/minder-mem-agent-lens-add/SKILL.md`.
+`integrations/skills/minder-mem-agent-lens-add/SKILL.md`.
 
 ## Single-commit guarantee
 
 Every scheduler tick produces **exactly one commit on `origin/main`** — except
 process, which delivers twice: once with its records, before maintain starts,
-and once with what maintain integrated, so a run cut short during maintain no
-longer takes its records with it. The prompts close a tick with
+and once with what maintain integrated, so a run cut short during maintain
+does not take its records with it. The prompts close a tick with
 `scripts/scheduler/close-tick.sh <tag>` (`--checkpoint` for process's first
 delivery), which measures the tick and runs `scripts/scheduler/finalize-tick.sh`
 — the single point that commits + delivers. Two helpers feed into it:
@@ -92,11 +115,19 @@ delivery), which measures the tick and runs `scripts/scheduler/finalize-tick.sh`
 - `scripts/scheduler/stage.sh` — staging-only (idempotent). Engine
   paths are filtered (defined in `.engine-manifest.yml` + a small
   conservative-prefix list in `_classify_paths.py`); only owner data
-  is staged. May be called any number of times during a tick.
+  is staged. May be called any number of times during a tick. A note that still holds
+  the `<<<<<<<` / `>>>>>>>` lines of a stopped sync is left out and named in
+  CLARIFICATIONS.md; a clone with an unmerged file starts no tick.
 - `scripts/scheduler/finalize-tick.sh <tag>` — single commit + delivery.
   Folds any unpushed `[scheduled]` commits from a previous partial tick
-  into one commit. Refuses to rewrite history if owner has manual
+  into one commit, and with them a line `/minder:mem:check-decision` committed.
+  Refuses to rewrite history if owner has manual
   non-scheduled commits ahead of `origin/main` (no force-push, ever).
+
+In a clone that persists between runs, a tick that starts on commits an earlier
+one could not deliver merges `origin/main` into them (`pin-main.sh`) and never
+rebases them: delivery knows them by their SHA. Where the two do not join by
+themselves, the tick works on what it has, and the closing step settles it.
 
 `/minder:mem:save` is owner-interactive only. Scheduler prompts never invoke
 it and never call `git commit` / `git push` / `git add` outside the
@@ -125,8 +156,8 @@ do not survive a Windows clone (`core.symlinks=false` materialises the symlink
 blob as a text file, so `.claude/skills/minder-mem-process` becomes a file and its
 `SKILL.md` disappears). The owner repo keeps symlinks for the dev loop;
 `scripts/release_engine.py` dereferences them into real files on release, and
-`scripts/sync_engine.sh` replaces a broken local `.claude/skills/` with the
-real-file tree on `/minder:mem:update`.
+an update replaces a broken entry of `.claude/skills/` with the real files,
+leaving skills of your own beside them alone.
 
 As a fail-fast guard, **Step 0** of every tick runs
 `scripts/scheduler/ensure-skills.sh` (check-only) and, if any skill does not
@@ -135,9 +166,11 @@ into confused recovery. The tick does **not** try to repair the layout
 in-session: the runtime scans skills at clone time, so a mid-tick fix cannot
 make the slash commands load, and a cloud sandbox is ephemeral so it cannot
 persist either. Repair belongs to persistent local setups — `install.sh` runs
-`ensure-skills.sh --repair` there (symlink where supported, real-file copy as
-fallback). The durable fix for a broken clone is the real-file skeleton layout
-delivered via `/minder:mem:update`.
+`ensure-skills.sh --repair` there. It brings back what your clone last had,
+from git, never writes over a file of yours or through a link, and leaves
+anything of yours that stands at a skill's name, telling you where it is. The
+durable fix for a broken clone is the real-file skeleton layout delivered via
+`/minder:mem:update`.
 
 ## Delivery model — two modes with an MCP fallback
 
@@ -252,9 +285,8 @@ Enable this **once per repository**. With it on, GitHub removes the
 head branch the moment its PR is squash-merged. With it off, each
 scheduler tick leaves a sandbox branch on origin and they accumulate.
 
-This is the load-bearing assumption of the ROUTINES delivery path. The
-new-repo onboarding checklist (`docs/onboarding.md` §9) calls it out
-explicitly. Verify it is on before relying on cloud scheduling.
+This is the load-bearing assumption of the ROUTINES delivery path. Verify it is
+on before relying on cloud scheduling.
 
 For LOCAL mode the setting is not required (no PR involved), but
 enabling it does no harm.
@@ -366,9 +398,10 @@ scheduler prompts are not for you yet.
 - **Lint at night, after the day's last process tick.** Lint reads the
   day's accumulated state. Running it before processing is wasteful;
   running it concurrently with processing risks lock contention.
-- **Every scheduled run autocommits and pushes.** Without push,
-  multi-device use breaks. Without autocommit, the working tree
-  accumulates uncommitted scheduler output and the next manual
+- **Every scheduled run autocommits and delivers its commit** — the
+  standing exception in `docs/privacy.md` → «Who pushes». Without
+  delivery, multi-device use breaks. Without autocommit, the working
+  tree accumulates uncommitted scheduler output and the next manual
   `/minder:mem:save` becomes ambiguous.
 - **Ambiguity goes to CLARIFICATIONS, not to you.** The whole
   CLARIFICATIONS mechanism exists for this exact case. A scheduled
@@ -401,8 +434,10 @@ to do silently:
 - **The tick's record.** `pin-main.sh <tag>` opens it
   (`.scheduler-state/tick.json`, via `scripts/scheduler/tick_state.py`);
   `close-tick.sh` and `ship-failure-note.sh` close it. It is bound to the
-  session that opened it, and ignored once it is hours old, so an owner's own
-  session in the same clone is never affected.
+  session that opened it, and ignored once it is hours old. While it is open and
+  young, another run in the same clone stands back: a second tick ends with
+  `final status: skipped (…)`, changing nothing, and a skill the owner starts says who
+  is at work.
 - **The closing guard** (`.claude/hooks/tick_guard.py`, registered in
   `.claude/settings.json` for the `Stop` and `PostToolUse` events). When that
   session tries to end with its tick open, the guard refuses twice and names
@@ -410,7 +445,8 @@ to do silently:
   finished (no pipeline lock held) is delivered; work interrupted mid-skill is
   NOT — only a failure note ships, because half of it delivered now is what
   would turn the next tick's redo into duplicates. The unfinished files are
-  set aside in a git stash named in the note, so a clone that persists between
+  set aside in a git stash named in the note (only files in the base; your
+  `AGENTS.local.md` and notes for upstream stay where they are), so a clone that persists between
   runs does not deliver them with its next tick either. (A skill that reports
   its own error still goes through ordinary failure handling, which delivers
   what is in the tree.) A turn that ends while work the run started in the
@@ -492,16 +528,17 @@ must be visible in the session's skill registry.
   `.claude/skills/` tree loads when the runner has the repo as CWD. If
   the runner invokes `claude` from a different CWD, also run
   `bash integrations/claude-code/install.sh` once on the runner so
-  user-level `~/.claude/skills/` symlinks cover the case. The engine
-  doctrine loads only in a session started at the repo root, so prefer
-  `cd <repo> && claude …`; the skills that bind on it read it themselves.
+  user-level `~/.claude/skills/` symlinks cover the case. The repository's
+  entry file, which points at the engine doctrine, loads only in a session
+  started inside the repo, so prefer `cd <repo> && claude …`; the skills
+  that bind on the doctrine read it themselves.
 
 The bash helpers under `scripts/scheduler/` (`ensure-skills.sh`,
 `pin-main.sh`, `lock-check.sh`, `stage.sh`, `finalize-tick.sh`,
 `ship-failure-note.sh`, plus `ensure-roles-deps.sh` for the roles tick)
 are repo-local — every prompt body invokes them via
 `bash scripts/scheduler/<name>.sh`. They handle skill-layout preflight +
-git plumbing + cross-skill lock detection + single-commit delivery so the
+git plumbing + the look at who holds the base (`scripts/lib/locks.py`) + single-commit delivery so the
 prompt bodies stay thin and near-identical across all five ticks.
 
 ## Plug-in — Claude Code `/schedule`
@@ -538,7 +575,7 @@ rights to `main` by design, and LOCAL mode is the correct path for them.
 /schedule
   name: minder-mem-process
   cron: 0 9,14,19 * * *
-  prompt: Read integrations/claude-code/scheduler-prompts/process-scheduled.md
+  prompt: Read integrations/scheduler/process-scheduled.md
     in this repository and follow it exactly, from its first step to its last.
     That file is the entire contract for this run — do nothing it does not
     authorize, and do not substitute your own judgement for any step. If it
@@ -549,7 +586,7 @@ rights to `main` by design, and LOCAL mode is the correct path for them.
 /schedule
   name: minder-mem-agent-lens
   cron: 0 3 * * *
-  prompt: Read integrations/claude-code/scheduler-prompts/agent-lens-nightly.md
+  prompt: Read integrations/scheduler/agent-lens-nightly.md
     in this repository and follow it exactly, from its first step to its last.
     That file is the entire contract for this run — do nothing it does not
     authorize, and do not substitute your own judgement for any step. If it
@@ -560,7 +597,7 @@ rights to `main` by design, and LOCAL mode is the correct path for them.
 /schedule
   name: minder-mem-lint
   cron: 0 5 * * *
-  prompt: Read integrations/claude-code/scheduler-prompts/lint-nightly.md
+  prompt: Read integrations/scheduler/lint-nightly.md
     in this repository and follow it exactly, from its first step to its last.
     That file is the entire contract for this run — do nothing it does not
     authorize, and do not substitute your own judgement for any step. If it
@@ -571,7 +608,7 @@ rights to `main` by design, and LOCAL mode is the correct path for them.
 /schedule
   name: minder-mem-content
   cron: 0 6 * * 2
-  prompt: Read integrations/claude-code/scheduler-prompts/content-tick.md
+  prompt: Read integrations/scheduler/content-tick.md
     in this repository and follow it exactly, from its first step to its last.
     That file is the entire contract for this run — do nothing it does not
     authorize, and do not substitute your own judgement for any step. If it
@@ -582,7 +619,7 @@ rights to `main` by design, and LOCAL mode is the correct path for them.
 /schedule
   name: minder-mem-roles
   cron: 0 7 * * *
-  prompt: Read integrations/claude-code/scheduler-prompts/roles-nightly.md
+  prompt: Read integrations/scheduler/roles-nightly.md
     in this repository and follow it exactly, from its first step to its last.
     That file is the entire contract for this run — do nothing it does not
     authorize, and do not substitute your own judgement for any step. If it
@@ -612,6 +649,68 @@ recommendation phrased as «re-paste the prompt» is one you cannot act on
 without first working out which routine it means — so the engine does that
 work instead of handing it to you.
 
+## When an update changed a prompt file
+
+This is what `/minder:mem:update` does for you when a release changed a file under
+`integrations/scheduler/`, written for the assistant that does it.
+New loaders take that path.
+
+A scheduler holds the prompt text it was given, verbatim and forever. So a
+changed prompt file reaches a running routine only if that routine reads the
+file (a **loader**) — and if it holds a pasted **body**, that copy is now the
+older of the two and the tick is running an old release's contract against a
+current engine.
+
+**Identify by CONTENT, never by name.** Routine names are the owner's own —
+`minder-mem-lint`, `minder-memory: lint (nightly)`, `nightly cleanup`, anything. Matching
+on a name the engine invented is how this step silently skips the routine that
+needed it most, or edits one that has nothing to do with Minder Memory.
+
+1. List the owner's routines. In Claude Code that is the `RemoteTrigger` tool
+   (`{action: "list"}`); load it with `ToolSearch select:RemoteTrigger`. If it
+   is unavailable — another runtime, no cloud routines, tool not present — say
+   so plainly, list the changed prompt FILES, and stop. Never guess.
+2. Classify each routine by its stored prompt text:
+   - **Loader** — it names a file under `integrations/scheduler/`, or under
+     `integrations/claude-code/scheduler-prompts/`, the published older name of
+     the same prompts. Both hold the current text and both are kept, so either
+     is self-updating: report it as up to date, change nothing, and do not
+     offer to change it.
+   - **Pasted body** — it matches one of the shipped prompt files (compare
+     against each file's content; the best match at high similarity is the
+     tick it is, whatever it is called). Report it as stale, naming the
+     routine's own name and id **and** which tick it is.
+   - **Neither** — not a Minder Memory routine. Leave it entirely alone and do not
+     mention it as an action item.
+3. **Check every stale routine for owner customisation before touching it.**
+   Diff its stored prompt against the shipped file it matched. Anything present
+   in theirs and absent from the file is the owner's, and overwriting it is
+   data loss — surface what you found and let them decide.
+
+   The case that must never be got wrong is a **credential in the prompt
+   body**. The engine's own instruction is that `MINDER_MEMORY_ROLES_KEY` belongs in the
+   routine's environment config, but an owner may well have put it in the
+   prompt instead, and a blind replace silently kills every role that reaches
+   an outside service — with nothing in the failure that points back here.
+   So: carry any such line into the new prompt **verbatim**, so the routine
+   keeps working, and then tell the owner it would be safer in the environment
+   config and offer to help move it. Never print the value back to them, into
+   a log, or into a commit — say *that* a credential was found and carried,
+   not what it is.
+
+4. Lead with the offer, not with the mechanics. The owner does not need to
+   know what a loader is: **«your scheduled routines need updating — want me to
+   do it?»** is the whole message, plus which of their routines it touches.
+   Explain the how only if they ask. Changing a live schedule is an external
+   action — act only on an explicit yes.
+5. When switching: replace the prompt content ONLY. Preserve name, cron,
+   enabled, environment, model, tool allowlist, sources, notification settings
+   and the event uuid — send them back unchanged in the update body. Verify by
+   reading the routine back after the write.
+6. Prefer proving it once over switching several at a time: convert the
+   cheapest routine first, trigger a run, read its log, and convert the rest
+   only after that run shows the loader was read and followed.
+
 ## Plug-in — non-Claude-Code schedulers
 
 cron + `claude --print`, launchd, GitHub Actions on a private fork:
@@ -619,9 +718,7 @@ same prompt bodies. Ensure:
 
 - Filesystem access to the Minder Memory repo working tree.
 - Configured git identity for autonomous push.
-- Authentication to `origin` (SSH key in the runner / token in env).
-  Concrete setup options (passphrase-less SSH, PAT-baked remote URL,
-  platform-managed credentials) — see `docs/onboarding.md` §9.
+- Permission to push to `origin` — «Before the first routine» above.
 - A way to surface non-zero exit (logs, email, pager) — the prompt
   bodies exit non-zero on sync-blocked / partial.
 - For the roles job only, and only if one of your roles reaches an outside
@@ -649,11 +746,11 @@ judgement + resolution.
 
 ## Why this shape (instead of N tiny jobs or one big one)
 
-- **One big nightly job.** Tried mentally: would mean transcripts
-  dropped at 10am don't surface until 03:00 the next day. Minder Memory is a
+- **One big nightly job.** A transcript dropped at 10am would not surface
+  until 03:00 the next day. Minder Memory is a
   thinking aid; latency >12h kills the feedback loop.
 - **Per-skill schedules (process, maintain, lint, resolve, agent-lens,
-  agent-lens-add, content, roles, role-add).** Tried mentally: maintain has no
+  agent-lens-add, content, roles, role-add).** Maintain has no
   independent cadence (it is a step of the process tick); resolve, agent-lens-add and
   `/minder:mem:role:{add,edit,list,ask}` must not be autonomous (owner judgement /
   concierge interview). The five scheduled jobs (process / agent-lens / lint /

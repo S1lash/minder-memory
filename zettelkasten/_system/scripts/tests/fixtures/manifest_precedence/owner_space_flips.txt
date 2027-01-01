@@ -1,0 +1,52 @@
+# Tracked paths whose `ownership.in_owner_space` answer flips from True (owner)
+# to False (engine / template) when the manifest's most-specific-entry rule
+# (PR1-D3) replaces the pre-PR-1 rule. Read by
+# `test_manifest_classify.py::test_in_owner_space_over_the_tracked_tree_flips_exactly_the_declared_paths`.
+#
+# Derived, not hand-picked: a throwaway classifier implementing PR1-D3 as
+# specified (candidates = every `engine:` / `template:` / `exclude:` entry plus
+# `OWNER_DATA_PREFIXES` / `OWNER_DATA_FILES` as class owner; specificity = exact
+# file entry, then path-segment count; `*` matches exactly one segment; exclude
+# and owner -> owner; nothing matches -> inside the base and manifest readable
+# -> owner) was run over `git ls-files -z` of the authoring tree and compared
+# with the pre-PR-1 `in_owner_space` on every tracked path: 36 flips,
+# 0 equal-specificity ties. 8 are `engine:` files under owner prefixes or
+# `exclude:` directories; 28 are `template:` sources inside the base (PRE-FLIGHT
+# P3, AC3). A new engine or template file declared under owner space adds a line
+# here in the same change.
+zettelkasten/1_projects/PROJECTS.template.md
+zettelkasten/1_projects/README.md
+zettelkasten/2_areas/README.md
+zettelkasten/3_resources/README.md
+zettelkasten/3_resources/people/PEOPLE.template.md
+zettelkasten/5_meta/mocs/hub-cognitive-model.template.md
+zettelkasten/_records/README.md
+zettelkasten/_sources/inbox/describe-me/PROFILE.template.md
+zettelkasten/_system/CALENDAR.template.md
+zettelkasten/_system/POSTS.template.md
+zettelkasten/_system/SOUL.template.md
+zettelkasten/_system/TASKS.template.md
+zettelkasten/_system/decision-advisory-playbook.template.md
+zettelkasten/_system/long-form-playbook.template.md
+zettelkasten/_system/registries/AUDIENCES.template.md
+zettelkasten/_system/registries/DOMAINS.template.md
+zettelkasten/_system/registries/SOURCES.template.md
+zettelkasten/_system/registries/TAGS.template.md
+zettelkasten/_system/roles/_minder.md
+zettelkasten/_system/roles/_run-frame.md
+zettelkasten/_system/state/BATCH_LOG.template.md
+zettelkasten/_system/state/CLARIFICATIONS.template.md
+zettelkasten/_system/state/OPEN_THREADS.template.md
+zettelkasten/_system/state/PROCESSED.template.md
+zettelkasten/_system/state/batches/README.md
+zettelkasten/_system/state/content-pipeline-state.template.json
+zettelkasten/_system/state/insights-config.yaml.template
+zettelkasten/_system/state/log_agent_lens.template.md
+zettelkasten/_system/state/log_lint.template.md
+zettelkasten/_system/state/log_maintenance.template.md
+zettelkasten/_system/state/log_process.template.md
+zettelkasten/_system/views/CONTENT_MAP.template.md
+zettelkasten/_system/views/CURRENT_CONTEXT.template.md
+zettelkasten/_system/views/HUB_INDEX.template.md
+zettelkasten/_system/views/INDEX.template.md
+zettelkasten/_system/views/constitution-core.template.md

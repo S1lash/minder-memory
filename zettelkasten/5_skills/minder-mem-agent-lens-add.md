@@ -38,7 +38,7 @@ validation on first try; default activation policy adapts to tier.
 
 - Casual idea you want shipped well: «draft me a lens that catches
   when I overcommit».
-- Friend onboarding: non-technical user who wants their own
+- User onboarding: a non-technical user who wants their own
   observation system without learning the schema.
 - Iterating on existing lens: `--from-existing <id>` for
   duplicate-and-modify.

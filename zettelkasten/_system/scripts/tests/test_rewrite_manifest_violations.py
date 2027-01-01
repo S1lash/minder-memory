@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -100,20 +102,29 @@ class RetrofitTests(unittest.TestCase):
             audience_accept = {"work", "family", "world", "team", "client"}
             domain_accept = {"work", "career", "health", "identity"}
             data = _broken_manifest()
-            retro, events = r.retrofit_manifest(
-                data, audience_accept, domain_accept,
+            # The source ids come from the clone's own SOURCES.md (PRE-FLIGHT
+            # PR1-D11): a base seeded from the shipped template, never the
+            # live registry of whichever clone runs the suite.
+            registries = tmp / "base" / "_system" / "registries"
+            registries.mkdir(parents=True)
+            shutil.copyfile(
+                Path(__file__).resolve().parents[2] / "registries" / "SOURCES.template.md",
+                registries / "SOURCES.md",
             )
-            # sources_processed: bare strings wrapped
+            os.environ["MINDER_MEMORY_BASE"] = str(tmp / "base")
+            try:
+                retro, events = r.retrofit_manifest(
+                    data, audience_accept, domain_accept,
+                )
+            finally:
+                clear_minder_memory_env()
+            # sources_processed: bare strings wrapped, typed by SOURCES.md id
             for entry in retro["sources_processed"]:
                 self.assertIsInstance(entry, dict)
                 self.assertIn("path", entry)
             self.assertEqual(
-                retro["sources_processed"][0]["source_type"],
-                "plaud-transcript",
-            )
-            self.assertEqual(
-                retro["sources_processed"][1]["source_type"],
-                "garmin-daily",
+                [entry["source_type"] for entry in retro["sources_processed"][:2]],
+                ["plaud", "garmin"],
             )
             # hubs: empty list became canonical envelope
             self.assertEqual(retro["hubs"], {"created": [], "updated": []})

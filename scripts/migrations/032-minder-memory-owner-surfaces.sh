@@ -28,4 +28,4 @@ if [ ! -d "$REPO_ROOT/zettelkasten/_system" ]; then
   exit 1
 fi
 
-python3 "$SCRIPT_DIR/_032_minder_memory_rebrand.py" --root "$REPO_ROOT"
+bash "$REPO_ROOT/scripts/lib/interpreter.sh" "$SCRIPT_DIR/_032_minder_memory_rebrand.py" --root "$REPO_ROOT"

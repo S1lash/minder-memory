@@ -12,6 +12,14 @@ disable-model-invocation: false
 
 # /minder:mem:role:ask — Ask a role what it knows
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 A role keeps files between runs: that is its memory, and it is the only
 thing it knows. This skill reads that memory and answers from it.
 
@@ -20,9 +28,6 @@ Saying so is not a hedge; it is the difference between «the board had
 three open items on Monday» and a claim about today that nobody checked.
 
 Speak the owner's language. The role's own files are written in it.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
 
 ## When to invoke
 
@@ -45,7 +50,7 @@ role currently holds.
 
 Resolve the reference exactly as `/minder:mem:role:edit` →
 «## Resolving which role» specifies (source:
-`integrations/claude-code/skills/minder-mem-role-edit/SKILL.md`). That section
+`.claude/skills/minder-mem-role-edit/SKILL.md`). That section
 is the single home of the rule — matching, confirming on a near-match,
 what a resolved role's directory contains. Do not restate any of it
 here.

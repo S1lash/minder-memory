@@ -5,14 +5,16 @@
 #
 # Categories:
 #   engine    — synced upstream-to-downstream as engine updates land.
-#               Friends do not edit engine paths; they pull updates via
+#               Users do not edit engine paths; they pull updates via
 #               `scripts/sync_engine.sh`.
 #   template  — seed files. Copied once into the skeleton with the
-#               `.template` suffix stripped. After clone, become friend's
+#               `.template` suffix stripped. After clone, become the user's
 #               data and stop syncing.
-#   exclude   — explicit listing of paths intentionally NOT in the
-#               skeleton. Default behaviour of `release_engine.py` is
-#               deny-by-default; this list exists for human readability.
+#   exclude   — paths that never ship: owner space, maintainer-only files,
+#               generated state. Release is deny-by-default, so a path no
+#               entry covers never ships either; an `exclude:` entry is what
+#               carves a path out of a shipped directory around it, and what
+#               declares a path the owner's (`ownership.in_owner_space`).
 #   retired   — engine paths the engine no longer owns. Every sync DELETES
 #               them from the clone, so removing a file actually reaches the
 #               people running it. Without this a removal never propagates:
@@ -24,35 +26,67 @@
 #               something an owner produced needs a migration that says so,
 #               not a silent delete.
 #
+#   seed_skill — an overlay on `engine:` (see the seed contract below); it
+#               classifies nothing.
+#
 # Path semantics:
 #   - trailing `/` means recursive directory copy
 #   - no trailing `/` means single file
+#   - `*` matches exactly one path segment (`_system/roles/*/`)
 #   - patterns `**` not supported — list explicit subpaths instead
+#
+# Precedence — one rule, `scripts/lib/manifest.py::classify`, read by release,
+# the gates, `ownership.in_owner_space` and the tick's path classifier alike:
+#   - every `engine:` / `template:` / `exclude:` entry covering a path is a
+#     candidate; `seed_skill:` and `retired:` classify nothing;
+#   - the most specific candidate wins: an exact file entry over any
+#     directory, then the deeper directory, then the one with more literal
+#     (non-`*`) segments. So an engine file listed inside an excluded directory
+#     ships, and an excluded directory inside an engine directory does not;
+#   - two entries of different sections at equal specificity are a manifest
+#     defect, refused loudly — make one of them more specific.
 #
 # Owner: see SOUL.md Identity. Engine code never names the owner.
 
 version: 1
 
+# This file is a registry: the header below states what one row is, who writes
+# and reads it, and how complete it is.
+registry:
+  identity: the path of one shipped, excluded or retired file or directory
+  writers:
+    - maintainer   # by hand, reviewed
+  readers:
+    - scripts/lib/manifest.py   # the single reader; every tool asks it
+  completeness:
+    kind: closed   # every tracked path outside the base is classified
+  checked_by: check_registries
+
 engine:
-  # Integration tooling (rules, commands, skills, install scripts)
-  - integrations/claude-code/rules/
-  - integrations/claude-code/commands/
+  # The skills and the bodies of the scheduled runs, for any runtime.
+  - integrations/skills/
+  - integrations/scheduler/
+  # The published older names of the two folders above: links in the source,
+  # real files in a release (`MOVED` in `scripts/lib/ownership.py`).
   - integrations/claude-code/skills/
+  - integrations/claude-code/scheduler-prompts/
+
+  # Integration tooling of Claude Code (rules, install scripts)
+  - integrations/claude-code/rules/
   - integrations/claude-code/install.sh
   - integrations/claude-code/uninstall.sh
-  - integrations/claude-code/scheduler-prompts/
   - integrations/claude-code/SETUP_PROMPT.md
   - integrations/minder-memory-mcp/
 
   # Obsidian vault config seed — `vault-config/` ships canonical
   # `.obsidian/` defaults; `seed.sh` is invoked by Claude install.sh and
   # idempotently copies them into <vault>/.obsidian/ only when missing.
-  # Engine improvements flow to friends via sync_engine.sh; the live
-  # `.obsidian/` in friend's vault is never overwritten on update.
+  # Engine improvements flow to users via sync_engine.sh; the live
+  # `.obsidian/` in the user's vault is never overwritten on update.
   - integrations/obsidian/
 
   # Cross-cutting scripts. This is a WHOLESALE glob: anything dropped under
-  # `scripts/` becomes engine surface and reaches every friend's clone. A
+  # `scripts/` becomes engine surface and reaches every user's clone. A
   # one-off importer or a machine-specific helper belongs outside it, or in
   # `exclude:` below — never left to ship by accident. Two gates run over
   # everything this glob covers and will refuse a release: the personal-data
@@ -60,7 +94,7 @@ engine:
   # (`check_portability.py`).
   - scripts/
 
-  # Engine documentation (spec / architecture)
+  # Engine contract documents (specs, doctrine, baselines, schemas)
   - zettelkasten/_system/docs/
 
   # Engine python pipeline + tests
@@ -68,12 +102,12 @@ engine:
 
   # Batches directory contract — companion to manifest-schema/README.md.
   # Documents naming, ordering, retention, JSON/MD pair, archive, backup.
-  # Pure spec; ships as-is to skeleton so friends inherit the contract.
+  # Pure spec; ships as-is to skeleton so users inherit the contract.
   - zettelkasten/_system/state/batches/README.md
 
   # Onboarding profile seed — pristine template shipped VERBATIM (keeps
   # the `.template.md` suffix, so /minder:mem:process never ingests it via the
-  # engine-wide `*.template.md` exclusion). Friends copy it to PROFILE.md
+  # engine-wide `*.template.md` exclusion). Users copy it to PROFILE.md
   # in the same folder and fill the copy; /minder:mem:bootstrap reads the filled
   # profile as PRIMARY source for SOUL.md and moves consumed files to
   # _sources/processed/describe-me/. Listed under engine (not template)
@@ -84,7 +118,7 @@ engine:
   - zettelkasten/_system/registries/FOLDERS.md
 
   # Engine spec — concept naming canonical format. Pure spec; no owner
-  # mutations. Friends pull updates via sync_engine.sh.
+  # mutations. Users pull updates via sync_engine.sh.
   - zettelkasten/_system/registries/CONCEPT_NAMING.md
 
   # Engine spec — concept-type frozen mirror of Minder's ConceptType
@@ -92,9 +126,16 @@ engine:
   # Pure spec; no owner mutations; manual upstream re-mirror only.
   - zettelkasten/_system/registries/CONCEPT_TYPES.md
 
+  # Engine spec — every spec-section version the engine shipped for each
+  # spec-bearing template (AUDIENCES, DOMAINS), by hash. In a user's clone it
+  # is the provenance `scripts/lib/spec_sections.py` reads before rewriting a
+  # live file's spec sections; its writer is `spec_sections.py --write-history`
+  # in the authoring tree, and verify's `spec-history` row keeps it complete.
+  - zettelkasten/_system/registries/spec-sections-history.json
+
   # Agent-lens — registry doc + frame contract + lens prompts.
   # AGENT_LENSES.md ships as the spec + concept doc with the lens registry
-  # table. Friends override their local table after first sync; engine
+  # table. Users override their local table after first sync; engine
   # maintainer evolves spec and lens set via release_engine.
   # _frame.md is the two-stage thinker→structurer contract — pure engine,
   # never owner-edited.
@@ -102,24 +143,31 @@ engine:
   # `status: active` (they read universal record types and no-op gracefully
   # on empty data) — including `cognitive-model`, which mines private
   # reflections but only appends to the review buffer (owner gates promotion,
-  # so proposing is safe by default). Lenses in release_engine
-  # `DEMOTE_LENSES_ON_RELEASE` ship `status: draft` instead — prerequisite-gated
-  # (biometric), enabled once the friend provisions the source data.
+  # so proposing is safe by default). Lenses that `SHIPPED_LENSES` in
+  # scripts/lib/ownership.py marks `draft` need data the user has to provide first.
+  # A folder that list does not name is a lens the owner made: theirs, not shipped.
   - zettelkasten/_system/registries/AGENT_LENSES.md
   - zettelkasten/_system/registries/lenses/
+
+  # Skill-seeds (kind 2 of the seed contract below): the sources a skill copies
+  # to a live name. The copy is the owner's; the source is the engine's, so an
+  # update refreshes it.
+  # The settings of the smart-resolve engine and of the lenses.
+  - zettelkasten/_system/state/insights-config.yaml.template
+  # The ledger of the content pipeline, empty.
+  - zettelkasten/_system/state/content-pipeline-state.template.json
 
   # Roles — the two engine files every role's prompt is built from: the run
   # frame (how the run works) and the Minder preamble (how the base works).
   # Pure engine, never owner-edited. `_system/roles/` is NOT an engine PREFIX:
   # the instance dirs under it are owner data and are excluded below, so these
-  # files MUST be listed explicitly or they never reach a friend — a missing
+  # files MUST be listed explicitly or they never reach a user — a missing
   # run frame kills their first tick outright.
   - zettelkasten/_system/roles/_run-frame.md
   - zettelkasten/_system/roles/_minder.md
 
   # Engine philosophy + processing principles + note templates
   - zettelkasten/5_meta/CONCEPT.md
-  - zettelkasten/5_meta/DECISION_LOG.md
   - zettelkasten/5_meta/PROCESSING_PRINCIPLES.md
   - zettelkasten/5_meta/templates/
 
@@ -140,20 +188,18 @@ engine:
 
   # Root meta (no CI ships to skeleton — see exclude:)
   - .gitignore
-  - .gitattributes    # forces LF on shell/python — Windows friends must not get CRLF
+  - .gitattributes    # forces LF on shell/python — Windows users must not get CRLF
   - .engine-manifest.yml
   - LICENSE
   - integrations/VERSION
 
   # Personal-data-linter template — ships the format + fake examples so
-  # friends know how to populate their own `personal-data-blacklist.txt`
+  # users know how to populate their own `personal-data-blacklist.txt`
   # (owner-data; see `exclude:` — that file is never shipped).
   - personal-data-blacklist.example.txt
 
-  # Project-local Claude Code config (engine-development guide for
-  # contributors). The local override `.claude/CLAUDE.local.md` and
-  # `.claude/settings.local.json` are excluded — see `exclude:`.
-  - .claude/CLAUDE.md
+  # Project-local Claude Code config. `.claude/settings.local.json` and a
+  # user's `.claude/CLAUDE.local.md` are excluded — see `exclude:`.
   - .claude/settings.json
 
   # The hook `.claude/settings.json` registers. It has to ship: a cloud run
@@ -171,12 +217,43 @@ engine:
   # Project-local skill discoverability for Claude Code Routines (cloud
   # cron). Routines clone the repo fresh and discover skills only at the
   # canonical `.claude/skills/<name>/SKILL.md` path. Each entry under here
-  # is a relative symlink into `integrations/claude-code/skills/<name>/`, and
+  # is a relative symlink into `integrations/skills/<name>/`, and
   # release_engine.py DEREFERENCES these into real files on release: a git
   # symlink does not survive a Windows clone (`core.symlinks=false` writes the
-  # link blob out as a text file), which would leave a friend with no skills at
+  # link blob out as a text file), which would leave a user with no skills at
   # all. The symlinks exist for the dev loop here; the skeleton gets files.
-  - .claude/skills/
+  # One line per skill, never the folder: owners keep skills of their own beside
+  # these, and the updater of a published release empties the folder when this
+  # list names it. `check_composition.py`, row `skills-discovery`, holds the
+  # lines and the skills in step.
+  - .claude/skills/minder-mem-agent-lens/
+  - .claude/skills/minder-mem-agent-lens-add/
+  - .claude/skills/minder-mem-bootstrap/
+  - .claude/skills/minder-mem-capture-candidate/
+  - .claude/skills/minder-mem-check-decision/
+  - .claude/skills/minder-mem-content/
+  - .claude/skills/minder-mem-lint/
+  - .claude/skills/minder-mem-maintain/
+  - .claude/skills/minder-mem-person-add/
+  - .claude/skills/minder-mem-process/
+  - .claude/skills/minder-mem-recap/
+  - .claude/skills/minder-mem-regen-constitution/
+  - .claude/skills/minder-mem-resolve-clarifications/
+  - .claude/skills/minder-mem-role-add/
+  - .claude/skills/minder-mem-role-ask/
+  - .claude/skills/minder-mem-role-edit/
+  - .claude/skills/minder-mem-role-list/
+  - .claude/skills/minder-mem-roles/
+  - .claude/skills/minder-mem-save/
+  - .claude/skills/minder-mem-search/
+  - .claude/skills/minder-mem-source-add/
+  - .claude/skills/minder-mem-sync-data/
+  - .claude/skills/minder-mem-update/
+
+  # The same skills for the runtimes that read `.agents/skills/`. Here it is one link to
+  # `.claude/skills` (`exclude:` names it: the link itself never ships); release_engine.py
+  # writes real files, by the filter that writes `.claude/skills/`.
+  - .agents/skills/
 
   # Subagent definition spawned by the `/minder:mem:roles` tick for each due role.
   # Listed as a single file, not a directory: `.claude/agents/` is also where
@@ -184,19 +261,24 @@ engine:
   # those upstream. A second engine agent gains a line here.
   - .claude/agents/minder-mem-role.md
 
-  # The repo-local contract a coding agent reads first. Claude Code reads
-  # `.claude/CLAUDE.md`; every other runtime reads this one, so shipping only
-  # the first leaves a friend on any other agent with no contract at all.
-  # The two are runtime twins and are kept reconciled.
+  # The repo-local contract every coding agent reads first. Where Claude Code
+  # cannot read it, the installer keeps that machine a copy git ignores.
   - AGENTS.md
 
-  # Public-facing docs (friend onboarding + upstream sync)
+  # The author canon: how this engine is built, changed, verified and
+  # released. It ships so the canon check reads the same canon in every clone
+  # and a user's agent can follow the same rules for a contribution.
+  - dev/
+
+  # Public-facing docs (user onboarding + upstream sync)
   - CONTRIBUTING.md
   - docs/onboarding.md
   - docs/upstream-sync.md
   - docs/scheduling.md
   - docs/obsidian.md
   - docs/privacy.md
+  - docs/runtimes.md
+  - docs/integrating.md
   - docs/CHANGELOG.md
   - docs/upgrade-1.0.0.md
 
@@ -208,9 +290,10 @@ engine:
 #                    renames `X.template.<ext>` → `X.<ext>` (any extension) at
 #                    release; the stripped file MUST exist in a fresh clone because
 #                    the system reads it directly. Most seeds are this (the *.md).
-#   2. skill-seed  — listed in BOTH `template:` and `seed_skill:`. Ships verbatim
-#                    (`.template` suffix KEPT); the named owning skill copies it to
-#                    its live name on first run when the live file is missing.
+#   2. skill-seed  — listed in BOTH `engine:` and `seed_skill:`. Ships verbatim
+#                    (`.template` suffix KEPT) and syncs as any engine file; the
+#                    named owning skill copies it to its live name on first run when
+#                    the live file is missing, and only that copy is the owner's.
 #   3. layered     — NOT in `template:`. A `*.template.yaml` under the engine
 #                    `_system/scripts/` dir, read directly by the runtime loader as
 #                    a baseline; owner overrides live in `*.local.yaml` (never
@@ -226,7 +309,7 @@ template:
   - zettelkasten/_system/SOUL.template.md
   - zettelkasten/_system/long-form-playbook.template.md
   # On-demand protocol for decisions with a third party / high stakes /
-  # irreversibility. Seeds once, then becomes the friend's own file —
+  # irreversibility. Seeds once, then becomes the user's own file —
   # the hot stance it implements is engine (`_system/docs/advisory-baseline.md`).
   - zettelkasten/_system/decision-advisory-playbook.template.md
   - zettelkasten/_system/TASKS.template.md
@@ -240,8 +323,9 @@ template:
   - zettelkasten/_system/registries/TAGS.template.md
   - zettelkasten/_system/registries/SOURCES.template.md
   # AUDIENCES ships as template (not engine) because the file carries
-  # both spec sections AND an owner-mutable Extensions table. Spec
-  # updates flow via /minder:mem:update or manual diff; sync_engine.sh skips
+  # both spec sections AND an owner-mutable Extensions table. Its header
+  # declares which headings are which; the spec sections of a live file are
+  # written only by `scripts/lib/spec_sections.py`, and sync_engine.sh skips
   # templates so owner extensions are never wiped.
   - zettelkasten/_system/registries/AUDIENCES.template.md
   # DOMAINS ships as template — same rationale as AUDIENCES (spec sections
@@ -261,13 +345,6 @@ template:
   - zettelkasten/_system/state/log_process.template.md
   - zettelkasten/_system/state/log_lint.template.md
   - zettelkasten/_system/state/log_agent_lens.template.md
-  # insights-config seeds the smart-resolve engine driven by
-  # /minder:mem:resolve-clarifications. Ships under .template; resolver copies
-  # to live path on first run when missing. Owner-mutable thereafter.
-  - zettelkasten/_system/state/insights-config.yaml.template
-  # Content pipeline ledger — the only new content-pipeline state. Seeds
-  # empty; /minder:mem:content --maintain populates `drafts` on first run.
-  - zettelkasten/_system/state/content-pipeline-state.template.json
 
   # NOTE: the metric-day threshold/lexicon YAMLs are NOT seeded here.
   # They are `layered` seeds (see the `seed_skill` / seed-contract note
@@ -289,7 +366,7 @@ template:
   - zettelkasten/_system/views/constitution-core.template.md
 
   # Cognitive-model hub seed. Ships the empty axis scaffold; on the
-  # friend's first /minder:mem:maintain, render_cognitive_model_hub.py backfills
+  # user's first /minder:mem:maintain, render_cognitive_model_hub.py backfills
   # it from THEIR own tagged principles. The live owner hub
   # (5_meta/mocs/hub-cognitive-model.md) is owner-data — never shipped
   # (the whole 5_meta/mocs/ dir is excluded; only this template uploads).
@@ -299,7 +376,7 @@ template:
 
 
 # Skill-seeded templates (kind 2 of the seed contract). MUST be a subset of
-# `template:`. release_engine ships these VERBATIM — the `.template` suffix is
+# `engine:`. release_engine ships these VERBATIM — the `.template` suffix is
 # kept, NOT stripped — because the owning skill materialises the live file on
 # first run when it is missing. Format: `<template-path>  # skill: <skill>`.
 seed_skill:
@@ -312,6 +389,22 @@ seed_skill:
 exclude:
   # Owner's deployment journal — not engine
   - platform/
+
+  # The maintainer's own working notes and presentation material — never
+  # shipped, whatever lands under them.
+  - maintainer/
+  - presentation/
+
+  # Clone state the updater writes: which migrations ran here. Every clone
+  # keeps its own; none ever ships.
+  - .engine-migrations.jsonl
+  - .engine-migrations-applied
+
+  # The source's one link to `.claude/skills`. What it leads to ships (`engine:` above).
+  - .agents/skills
+
+  # The discovery entry of a maintainer-only skill.
+  - .claude/skills/minder-mem-review
 
   # Owner's data layers
   - zettelkasten/_records/meetings/
@@ -347,7 +440,7 @@ exclude:
   - zettelkasten/_system/registries/AUDIENCES.md
   - zettelkasten/_system/registries/DOMAINS.md
   # CONCEPTS.md is auto-generated by /minder:mem:maintain Step 4.5 from each
-  # tenant's corpus; no template ships — friends populate via their
+  # tenant's corpus; no template ships — users populate via their
   # own /minder:mem:maintain runs.
   - zettelkasten/_system/registries/CONCEPTS.md
 
@@ -356,7 +449,7 @@ exclude:
   - zettelkasten/_system/views/
 
   # Owner's live Obsidian vault state (seeded once by integrations/obsidian
-  # /seed.sh; friend's customisations live here and must not leak upstream).
+  # /seed.sh; the user's customisations live here and must not leak upstream).
   # `.obsidian.backup-*` directories are created by `seed.sh --force`.
   - zettelkasten/.obsidian/
   - zettelkasten/.obsidian.backup-
@@ -384,11 +477,11 @@ exclude:
   - .claude/settings.local.json
   - integrations/claude-code/built/
 
-  # Owner-only CI. Friend's repo stays CI-free by design — engine quality
-  # is upstream's concern, friend just consumes verified releases. Linter
-  # is one-shot pre-extraction; tests verify engine scripts that ship to
-  # friends. Both serve owner's quality assurance, not friend's runtime.
-  - .github/workflows/
+  # The maintainer repository's CI and repository config. The user's repo stays
+  # CI-free by design — engine quality is upstream's concern, the user just
+  # consumes verified releases. A file under it that must ship gets a more
+  # specific `engine:` entry, which the precedence rule above makes legal.
+  - .github/
 
   # This instance's real personal-data-linter patterns (owner name, employer,
   # coworkers, internal project terms). Git-tracked here so CI on THIS repo
@@ -399,7 +492,7 @@ exclude:
   # `scripts/check_no_personal_data.py::load_owner_blacklist`.
   - personal-data-blacklist.txt
   # Instance-local exceptions for the linter's verbatim-corpus layer:
-  # a friend's own recording coinciding with a shipped example. Same
+  # a user's own recording coinciding with a shipped example. Same
   # promise as the blacklist above — tracked here, shipped nowhere.
   - shipped-quote-exceptions.txt
 
@@ -412,7 +505,7 @@ exclude:
   # PROJECTS.md, SOUL.md's Identity section, and every 0_constitution/
   # axiom/principle/rule's title + statement — so every real person/project/
   # identity value is auto-covered without a hand-maintained blacklist line
-  # per entry. A friend's clone therefore gets a linter that already covers
+  # per entry. A user's clone therefore gets a linter that already covers
   # their own real data as soon as PEOPLE.md/PROJECTS.md/SOUL.md fill in,
   # even before they touch `personal-data-blacklist.txt` (still worth
   # populating from `personal-data-blacklist.example.txt`, shipped, for
@@ -424,6 +517,24 @@ exclude:
 # the engine deleted; a former name there is the point, and the rename map must
 # not turn a retirement into a live path.
 retired:
+  # The entry's old copy and the program that made it. `AGENTS.md` is the entry for every agent.
+  - .claude/CLAUDE.md
+  - scripts/render_entry.py
+  - zettelkasten/_system/scripts/tests/test_render_entry.py
+  # The two commands; the skills of the same names answer.
+  - integrations/claude-code/commands/minder/mem/recap.md
+  - integrations/claude-code/commands/minder/mem/search.md
+
+  # Engine documents whose content the author canon in `dev/` now holds.
+  # Where each one's content lives is recorded once, in `dev/map.md → Retired
+  # engine documents`, read through `scripts/lib/retired_docs.py`. The decision
+  # log's former path also stays in the rename's exclusions while a clone can
+  # still hold it.
+  - zettelkasten/5_meta/DECISION_LOG.md
+  - zettelkasten/_system/docs/CONVENTIONS.md
+  - zettelkasten/_system/docs/ENGINE_MAP.md
+  - zettelkasten/_system/docs/ARCHITECTURE.md
+  - zettelkasten/_system/docs/harness-setup.md
   # People are born from candidates through the people core; the bare-name
   # buffer appender of the old pipeline has no caller left.
   - zettelkasten/_system/scripts/append_person_candidate.py
@@ -531,10 +642,10 @@ retired:
   - scripts/scheduler/recover-stranded.sh
   - scripts/scheduler/save.sh
 
-  # One-off data migrations that have since moved, and the spec of a derived
-  # shape the engine no longer renders. Left in place they are runnable
-  # scripts that rewrite frontmatter to a schema the current pipeline does
-  # not use.
+  # One-off data migrations that have since moved — left in place they are
+  # runnable scripts that rewrite frontmatter to a schema the current pipeline
+  # does not use — and the spec of the derived chronological map, whose
+  # content's homes are recorded in `dev/map.md → Retired engine documents`.
   - zettelkasten/_system/docs/derived-chronological-map-spec.md
   - zettelkasten/_system/scripts/migrate_legacy_frontmatter.py
   - zettelkasten/_system/scripts/tests/test_migrate_legacy_frontmatter.py

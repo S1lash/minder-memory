@@ -1,0 +1,151 @@
+{
+  "zettelkasten/3_resources/people/PEOPLE.template.md": {
+    "## Owner": [
+      "0cadb337fdf9f267a1a28c8360d6d0dd54ef6ecfa80875577e3586b86ebad0ef",
+      "211e5e918f05f2abb4e66990068911c6cebb36d532bc67ea46a536ddaa430808",
+      "5c3836c90cbbb104dd3e3983172e0be800e81697ba1e991b0178b5422ab7f7d3"
+    ],
+    "## People": [
+      "24b286115e3d8030c181477536844b35d26064787c631ad7d7d380e91dcb7f28",
+      "84921bfe2b0a894f12f101651dcd6c5d65457ceccc3c16ecbb1dc8151479d079"
+    ],
+    "## Removed": [
+      "cbd32de9f51ec411f71d7e393cfdec7da799cbde6d579937732c109eb6b820c2",
+      "ea374f18410babe3776f837fd3ccf30d04bbabbe85a164efef7b2d3d76ae9b06"
+    ],
+    "## Stale People": [
+      "c8971952d75b53bf27af3bfaaa51166f115d983bad7a8f1edffcefc55e643e34",
+      "cd14902282cc3dbc7d55c02b9b9cf2299bcfa2eed0eead238399634561fa70a9"
+    ],
+    "_preamble": [
+      "2ec808747388779b3acd4af56ea9d49a80a278ebba8774618f2ca16d2684408c",
+      "4ff023c05da36aecb3576f1ca4d1e90670c0d2969b63a8b75c3c3e294d23d8eb",
+      "84461dbffd419a7be12a9b1a9f7cef6941659b0d654579ba43b2f4e0099ff433",
+      "d19558424136101fe3c72c63a62ed01f18333c30a3b0d3950012286d93fc7948",
+      "dca652297d33eef9694b88884bf4023d688715f35639525f2bb5e83fce3d2797",
+      "e0ca3103bbd784f181633706f57865e8306a313086f24cac7eb96908cb775c8d"
+    ]
+  },
+  "zettelkasten/_system/registries/AUDIENCES.template.md": {
+    "## Examples": [
+      "53317b29b44d82509cc3ce4d39b43d2ecd7b8aea240273cd20741e8f7ce0c3e5",
+      "7046e9fbcecd33e4fed6aa784833829a3c9b2408cdadeee4db168421cd691ec8"
+    ],
+    "## Format (extensions)": [
+      "4f01a200207a4c48034d36ed8656b88281bee94a9e4020a812f22ad80a26d28b"
+    ],
+    "## Heuristics for novel cases": [
+      "16d26620f3f1314034edc52ddfe968f75c6ffc54f732b39fda04a1c4c1bdbc5f",
+      "3577b8d53866eec19f5d9bcc80900556abda159e83731d10dcda3030914b88fe",
+      "e6759cf91941e41230dc28c1708538e2121a07e6a19bd347d95b0a7d541cb659"
+    ],
+    "## On violation": [
+      "7e9dcf9e213af02c5c49ede12da5aae4dc4fc5b4c1248ee61d0e16141c2b0490"
+    ],
+    "## On violation — autonomous resolution (no CLARIFICATIONs)": [
+      "551f7b3e49b0bf11a0d8c81911c919c6c52fb926216a3e4bf1689388fdf3610b",
+      "7b809b59c2fa0f91b88e071e409438ccaf9846de4f20d6c8bd70f4b593ed666e",
+      "aa67233548b9b96a53bb410f4e91e4487387db5fb5b32e40ea923982199b7890"
+    ],
+    "## Semantics": [
+      "9670a500e5391d7d8f36e039be5a6ebbc927307b514761f98152e1ad9577a0a2"
+    ],
+    "## What an audience tag means": [
+      "7a84430fb183c0b398806677fc70f37d22677a66f8055e27a5b1499e8bc6b7ff"
+    ],
+    "## Why three privacy axes, not one": [
+      "4a60842ff23038040c2af0eded0e55297ba73010198ab580618e67d56bc81c0c",
+      "e8782445cc5ba8d164f96aef84faa200927f86820a20a1d7359e94ec702b1457"
+    ],
+    "### The canonical five": [
+      "83723c04617ece27f085a1c43ad1b742ffda60e3f10e6ba43107cf3128f6e192",
+      "8562164020d518e0ba39976c6778746657f1394758fd939b9e0ee1989e5ca08d",
+      "af0c685111411aa6df2a99ff38924d526c985a1c42c85f1b13cc75107399e808"
+    ],
+    "### Why `is_sensitive` is orthogonal": [
+      "7875dcaee928fee508419e5808ad5e885ffb11644d9da409da8d24face5c12fe"
+    ],
+    "### Why empty `[]` means owner-only": [
+      "1da183aee1aea3b03390f86aa555b77702f9c26306fe5562b0796277dd194287"
+    ],
+    "### Why flat (no hierarchy)": [
+      "57f2a4dd6e89ec2a53596a271466502fac3304c4240e6104346759d2dfa07c9c",
+      "bf9859f6699e18f2a80f19ee538c563b716e0d861c22d7f0f0ce0c5a349aefb6"
+    ],
+    "_preamble": [
+      "1e4fa2d31cf0cb17d9b206ed631ea6dfb082828a075aa2c16775776649891add"
+    ]
+  },
+  "zettelkasten/_system/registries/DOMAINS.template.md": {
+    "## Examples": [
+      "2ddc8c9cf79b9a51c091abdeb76b8d2753283257633b76b0dfd50d21978ec66f",
+      "e3750d7726cee8a0bedffd771b031a1371e2e9adaa7c7c5fd4ca7f70d8df3d50"
+    ],
+    "## Format (extensions)": [
+      "268cd19ab0652949e7b0fe820db11ceb8f5c9c74ac95f85c318bcc3bd8081912"
+    ],
+    "## Heuristics for novel cases": [
+      "65ccff2a07fce2a961cb3cec6bb971e8f5fb81bb46c35311a8e0cd7186e6947c",
+      "e2964da6c3d071174365dd0ec7e27ac1dd8368e108681015124fa4fb5a921ee5"
+    ],
+    "## On violation — autonomous resolution": [
+      "1adbc24af74a06fcbef48006dc3c4d6be835a807f419b78f69dd339c34cfa54a",
+      "3519454ea0200619370d6bd2cc21cf7f8e270bef976e53ddf97d6d92821f5b01",
+      "8cb53d4ef95c8405f3ceafa0cf5b8b61becec1cfc9fd6d66f3dab76e2f514ad3",
+      "974476b87b21466a1267052d12197be57b86a4d4489909d04da172813b70cbd8",
+      "9c130464825819c4a6ff7d428f14f7758f7dabfa996bb101e53f01a58686f2b4",
+      "f9dc0030b2642b1adef6eb5a83abe3745195972844ae6b829d45ebd07d262223"
+    ],
+    "## Relationship to Minder downstream": [
+      "26adf27937e7f42b4f6448c2c00d5c0542147c80531e1f8cbaf47535ae3f4cc2",
+      "499206d095e22078fd60ea3d14ba1e06b5f176b95707a2b96c4b2508f2097aba",
+      "ceb767c090a306a8da5cd05fd9d528930bba9b93d816823888077dfb33b6e6bc"
+    ],
+    "## Semantics": [
+      "fd6afa065af6da98c34fb358a3edbdd6ae5a9572ad086d3c2e866269ea9e18cd"
+    ],
+    "## What a domain means": [
+      "85503ef32bc9eba28a35caf998770184c796b18f190185d01e873f575c43e5c5"
+    ],
+    "## Why a closed registry, not free-form vocabulary": [
+      "9d0872ba06a0860c93e4f4347761f9ae68f3d04e7db0e4f809fa2478deb21c87"
+    ],
+    "### The canonical thirteen": [
+      "6963ef8bd8b7db890d3202039f20b916193432f2077cb6c0460d961ac0cd25b4"
+    ],
+    "### What a domain means for a principle": [
+      "63ce38422aefbe820ac72394a2f3d034946803cb05d25ec70eb46afb7419fc87"
+    ],
+    "### Why `personal` exists alongside the granular labels": [
+      "ade30808abbeafacd65f1eefddbb384eb017a696913dff9c73fdd79fe84297b4"
+    ],
+    "### Why empty `[]` is allowed": [
+      "58f2ae74eebc9240dc96d81a7f340fed0141589b1574c1a93ee0f7a1391d7518"
+    ],
+    "### Why flat (no hierarchy)": [
+      "5d7271c195da7cbbf5ec95339539f74079eed40fa322512c648c98e4fab18a4a"
+    ],
+    "#### Investments — active investment of energy / resources": [
+      "2c10e5d17d61bcf434c2b7b025db4bd8488ff6becc9e26740f15cfff99909795"
+    ],
+    "#### Life context — where the activity happens": [
+      "5ed4bb3b1cccf75f6a9b92387e81e97a18e3045c0c5ca0bb32c3e5937bab792c"
+    ],
+    "#### People — with whom": [
+      "5399456a8116d2c3aca51984f8cc1b9311f49460dcd3d2bb459712ab9879f97e",
+      "a9f2459ecb90b6f57590ce8cef3490caa5d5b26472d4c883d7073be3ef0ebd8b"
+    ],
+    "#### Practices — cross-cutting toolboxes": [
+      "50377a989a337a8c93f644d51768bb4689d1e0771b5c5d14b1fe5d2fa6aa58cf",
+      "52aa8353ce4e4eb4ddab2929f48264ce61bf5037a2b767285099d5c971f865b7",
+      "b9e402d159de7d5626642f90d5a23ea063222953266f96340ec9225d539f0bd9"
+    ],
+    "#### Self & values — about me": [
+      "78788092959ef5e7d4899a324742f4d36c38fda5163a7660c2f715fdbe0d8e3e"
+    ],
+    "_preamble": [
+      "b7f144fef4087f45abdf249c0441d7ef6076cee777d88f6f30e76f64a5f8274f",
+      "efffdd6d17a861658a854602e9ef71fa5ade4837a5fca93142e41376727303a0"
+    ]
+  }
+}

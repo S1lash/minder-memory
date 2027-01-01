@@ -7,7 +7,7 @@ exists to deliver silently never appears. With it, the approval is settled once
 
 What these pin: the narrow yes, the many nos, and the shape of the answer. The
 Windows case is not decoration — the first implementation searched the JSON
-rendering of the input, where the encoder doubles every backslash, so a friend
+rendering of the input, where the encoder doubles every backslash, so a user
 on Windows would have been asked every night while the tests passed.
 """
 

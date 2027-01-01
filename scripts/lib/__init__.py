@@ -10,6 +10,7 @@ every call site:
 
 - `portable`  — LF/UTF-8 stdout and file I/O that behaves the same on Windows
 - `manifest`  — the single reader of `.engine-manifest.yml`
+- `retired_docs` — the single reader of where each retired engine document went
 - `migrations` — the migration ledger: what ran, with what outcome
 - `tick_identity` — what a scheduler delivery declares about itself: the base its
   tree was built on, and its run id

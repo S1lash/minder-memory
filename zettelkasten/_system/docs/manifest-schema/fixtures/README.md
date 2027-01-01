@@ -5,17 +5,17 @@ against the version of `manifest-schema/v{N}.json` they are paired with.
 
 ## Files
 
-- `process.json` — `/minder:mem:process` emission. Sanitized from a real
+- [process.json](process.json) — `/minder:mem:process` emission. Sanitized from a real
   reprocess-corpus batch: people, project, and source IDs replaced with
   realistic placeholders; record titles overwritten; concept hints kept
   where generic. Substantive — non-empty `records.updated[]`,
   `concepts.upserts[]`.
-- `maintain.json` — `/minder:mem:maintain` emission. Real batch from the same
+- [maintain.json](maintain.json) — `/minder:mem:maintain` emission. Real batch from the same
   pipeline; carries `stats` only because no graph-completion changes
   were emitted that run.
-- `lint.json` — `/minder:mem:lint` emission. Real batch with non-zero
+- [lint.json](lint.json) — `/minder:mem:lint` emission. Real batch with non-zero
   `autofixes_applied` and the `autofixes_by_fix_id` breakdown.
-- `agent-lens.json` — `/minder:mem:agent-lens` emission. **Synthesized**: it
+- [agent-lens.json](agent-lens.json) — `/minder:mem:agent-lens` emission. **Synthesized**: it
   pins the expected shape rather than sanitizing a real batch. Real
   `{ts}-agent-lens.json` manifests now exist under
   `_system/state/batches/`, so this fixture is due to be replaced with

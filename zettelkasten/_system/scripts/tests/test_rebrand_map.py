@@ -27,6 +27,7 @@ _MIGRATIONS = _REPO_ROOT / "scripts" / "migrations"
 sys.path.insert(0, str(_MIGRATIONS))
 
 import _032_minder_memory_rebrand as rb  # noqa: E402
+from lib.manifest import load_manifest, shipped_files  # noqa: E402 — the map put `scripts/` on the path
 
 _ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -129,6 +130,27 @@ class TokenMapTests(unittest.TestCase):
         for src, want in self.CASES.items():
             with self.subTest(src=src):
                 self.assertEqual(rb.rebrand_text(src), want)
+
+    def test_names_the_engine_uses_now_stay(self):
+        """032 runs after the release has landed: `minder-mem-recap` is a skill's folder."""
+        for name in ("minder-mem-recap", "minder-mem-search"):
+            for text in (name, f"integrations/skills/{name}/SKILL.md", f"~/.codex/skills/{name}"):
+                for code in (False, True):
+                    self.assertEqual(rb.rebrand_text(text, code=code), text)
+                    self.assertEqual(rb.rebrand_path(text, code=code), text)
+
+    def test_no_file_the_engine_ships_is_changed(self):
+        """Also where the clone cannot tell which release it stands at."""
+        found = []
+        for rel in shipped_files(_REPO_ROOT, load_manifest(_REPO_ROOT), include_template=False).paths:
+            path = _REPO_ROOT / rel
+            code = rb.is_code_path(rel, path.name, path.suffix.lower())
+            if rb._never(rel) or path.is_symlink() or path.suffix.lower() not in rb.TEXT_SUFFIXES:
+                continue
+            text = path.read_bytes().decode("utf-8")
+            if rb.rebrand_text(text, code=code) != text or rb.rebrand_path(rel, code=code) != rel:
+                found.append(rel)
+        self.assertEqual(found, [])
 
     def test_the_source_path_is_the_only_protected_span(self):
         line = "source: _sources/processed/plaud/2026-05-19T18:36:21Z/ztn-transcript.md — about ZTN\n"
@@ -342,6 +364,115 @@ class RunTests(unittest.TestCase):
             self.assertEqual((root / "keep/ztn.md").read_text(encoding="utf-8"), "ZTN\n")
             self.assertTrue((root / "go/minder-memory.md").exists())
             self.assertIn("go/ztn.md", inv.read_text(encoding="utf-8"))
+
+
+class DecisionLogTests(unittest.TestCase):
+    """Both decision-log paths are history the rename never rewrites (PR2-D9, CX-3).
+
+    The log moves from `zettelkasten/5_meta/DECISION_LOG.md` to
+    `dev/decisions.md`. On a never-updated clone taking "[y] full" on the old
+    update text, migration 031 lands `dev/` BEFORE 032 runs, so the new path
+    meets the rename; on "[m] migrations only", or with a kept-local copy, the
+    old path is still there when 032 runs. Either file carries the former
+    product name by design — ADR-029 records the rename itself — so 032 must
+    leave both byte-identical, whichever one the clone holds, or both.
+    """
+
+    NEW = "dev/decisions.md"
+    OLD = "zettelkasten/5_meta/DECISION_LOG.md"
+    # Every shape of the former name the map rewrites elsewhere: product forms,
+    # the Cyrillic form, the slash namespace, a skill directory, the slug, an
+    # engine variable and the managed-block marker.
+    BODY = (
+        "# Decision log\n\n"
+        "### ADR-027: Skill namespace `ztn:*`\n\n"
+        "**Status:** superseded by ADR-029\n\n"
+        "All Minder ZTN skills moved to `/ztn:process`, `ztn-lint`, ZTN_BASE.\n\n"
+        "### ADR-029: The product is called Minder Memory\n\n"
+        "«ZTN» was the name of the method the product grew from; "
+        "«ЗТН» in speech. The skeleton was minder-ztn, "
+        "the marker MINDER-ZTN BEGIN.\n"
+    )
+
+    def _floor_tree(self, root: Path, *, new: bool, old: bool) -> dict[str, bytes]:
+        """A floor-shaped clone: a git repository holding a base whose other
+        files DO carry the former name, so a run that leaves the logs alone is
+        a run that rewrote around them, not one that found nothing to do."""
+        _write(root, "zettelkasten/_system/SOUL.md", "I run /ztn:process with Minder ZTN.\n")
+        _write(root, "docs/CHANGELOG.md", "## 0.1 — /ztn:process\n")
+        logs = {}
+        if new:
+            logs[self.NEW] = _write(root, self.NEW, self.BODY).read_bytes()
+        if old:
+            logs[self.OLD] = _write(root, self.OLD, self.BODY.replace("# Decision log",
+                                                                      "# Журнал решений")).read_bytes()
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "a floor clone before the rename")
+        return logs
+
+    def _assert_untouched(self, root: Path, logs: dict[str, bytes], report) -> None:
+        for rel, raw in logs.items():
+            self.assertEqual((root / rel).read_bytes(), raw, f"{rel} was rewritten")
+            self.assertNotIn(rel, [c.path for c in report.changes], f"{rel} is reported as changed")
+            self.assertNotIn(rel, report.residue, f"{rel} is counted as residue")
+        # The run did rewrite the rest of the tree.
+        self.assertEqual((root / "zettelkasten/_system/SOUL.md").read_text(encoding="utf-8"),
+                         "I run /minder:mem:process with Minder Memory.\n")
+
+    def test_decision_log_paths_are_both_never_touched(self):
+        self.assertIn(self.NEW, rb.NEVER_TOUCH)
+        self.assertIn(self.OLD, rb.NEVER_TOUCH)
+        self.assertTrue(rb._never(self.NEW))
+        self.assertTrue(rb._never(self.OLD))
+
+    def test_decision_log_new_path_is_named_in_the_docstring(self):
+        """The module's `Never touched:` list is its contract to a reader."""
+        doc = rb.__doc__ or ""
+        never = doc[doc.index("Never touched:"):doc.index("Naming style")]
+        self.assertIn(f"`{self.NEW}`", never)
+        self.assertIn(f"`{self.OLD}`", never)
+
+    def test_decision_log_new_path_left_byte_identical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = self._floor_tree(root, new=True, old=False)
+            self._assert_untouched(root, logs, rb.run(root, dry_run=False))
+
+    def test_decision_log_old_path_left_byte_identical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = self._floor_tree(root, new=False, old=True)
+            self._assert_untouched(root, logs, rb.run(root, dry_run=False))
+
+    def test_decision_logs_both_left_byte_identical_and_unreported_in_a_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = self._floor_tree(root, new=True, old=True)
+            dry = rb.run(root, dry_run=True)
+            for rel in logs:
+                self.assertNotIn(rel, [c.path for c in dry.changes])
+                self.assertNotIn(rel, dry.residue)
+            self._assert_untouched(root, logs, rb.run(root, dry_run=False))
+
+    def test_decision_logs_both_survive_the_migration_run(self):
+        """End to end: the shell migration a floor clone actually runs."""
+        import shutil  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts" / "migrations").mkdir(parents=True)
+            shutil.copytree(_REPO_ROOT / "scripts" / "lib", root / "scripts" / "lib")
+            for name in ("_032_minder_memory_rebrand.py", "032-minder-memory-owner-surfaces.sh"):
+                shutil.copy(_MIGRATIONS / name, root / "scripts" / "migrations" / name)
+            logs = self._floor_tree(root, new=True, old=True)
+            res = subprocess.run(
+                ["bash", str(root / "scripts" / "migrations" / "032-minder-memory-owner-surfaces.sh")],
+                capture_output=True, text=True, encoding="utf-8", env=_ENV)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            for rel, raw in logs.items():
+                self.assertEqual((root / rel).read_bytes(), raw, f"{rel} was rewritten")
+            self.assertEqual((root / "zettelkasten/_system/SOUL.md").read_text(encoding="utf-8"),
+                             "I run /minder:mem:process with Minder Memory.\n")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 The gate answers one question: did this engine delete a shipped path without
 declaring it in `.engine-manifest.yml → retired:`? An undeclared deletion never
-leaves a friend's clone, and a half-declared removal leaves the survivors
+leaves a user's clone, and a half-declared removal leaves the survivors
 importing what was retired — so the gate has to keep working, and a gate that
 silently stops finding things is indistinguishable from a clean repo.
 
@@ -18,6 +18,7 @@ Coverage:
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,7 +91,7 @@ class RetirementGate(unittest.TestCase):
     def test_real_repo_is_clean(self):
         """Every shipped path this engine deleted is declared. Guards the subject.
 
-        Skipped anywhere but here on purpose. A friend's clone carries the
+        Skipped anywhere but here on purpose. A user's clone carries the
         SKELETON's history, where every release strips template markers and
         rewrites the tree — so this assertion would fail on their first
         `pytest`, for a question that has no meaning in their repo.
@@ -177,6 +178,56 @@ class RetirementGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = _fixture(Path(td), retired=["shipped/keep.py"])
             self.assertEqual(G.conflicts(root), ["shipped/keep.py"])
+
+    def test_a_script_1_7_0_shipped_is_not_retired(self):
+        """Its `sync_engine.sh` stops on a deletion under `scripts/`. A script that was gone
+        by then, and a path elsewhere, are retired as ever."""
+        shipped, earlier, page = "scripts/lib/harness_entries.py", "scripts/before.py", "docs/page.md"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            root.mkdir()
+            for args in (("init", "--quiet"), ("config", "user.email", "gate@test"),
+                         ("config", "user.name", "gate")):
+                _git(root, *args)
+            steps = (("1.6.0", (shipped, earlier, page), ()), ("1.7.0", (), (earlier,)),
+                     ("1.9.0", (), (shipped, page)))
+            for version, comes, goes in steps:
+                _write(root / "integrations/VERSION", f"{version}\n")
+                for rel in comes:
+                    _write(root / rel)
+                for rel in goes:
+                    (root / rel).unlink()
+                _write(root / "scripts/check_retirements.py",
+                       (_REPO / "scripts/check_retirements.py").read_text(encoding="utf-8"))
+                shutil.copytree(_REPO / "scripts/lib", root / "scripts/lib", dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__", "harness_entries.py"))
+                retired = [r for r in (earlier, shipped, page) if not (root / r).exists()]
+                self._declare(root, retired)
+                _git(root, "add", "-A")
+                _git(root, "commit", "--quiet", "-m", version)
+            red = self._gate(root)
+            self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
+            said = red.stdout + red.stderr
+            self.assertIn(shipped, said)
+            self.assertNotIn(earlier, said)
+            self.assertNotIn(page, said)
+            _write(root / shipped)
+            self._declare(root, [earlier, page])
+            _git(root, "add", "-A")
+            _git(root, "commit", "--quiet", "-m", "the script stays")
+            green = self._gate(root)
+            self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+
+    @staticmethod
+    def _declare(root: Path, retired: list) -> None:
+        lines = ["engine:", "  - scripts", "  - docs", "  - integrations", "retired:"]
+        _write(root / ".engine-manifest.yml",
+               "\n".join(lines + [f"  - {r}" for r in retired]) + "\n")
+
+    @staticmethod
+    def _gate(root: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(root / "scripts/check_retirements.py")],
+                              cwd=str(root), capture_output=True, text=True, encoding="utf-8")
 
     def test_released_clone_refuses_and_skill_seed_does_not_fool_it(self):
         """A clone has no strip-seed sources; it does still have skill-seed ones.

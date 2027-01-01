@@ -13,19 +13,22 @@ disable-model-invocation: false
 
 # /minder:mem:capture-candidate — Append Principle Candidate to Buffer
 
+> **Base.** Work on the base your caller or `MINDER_MEMORY_BASE` names; otherwise on the folder in the
+> `**Minder Memory base:**` line of your instructions; otherwise, for reading only, on `zettelkasten/` of
+> the repository you are in, and say so. A base is a folder whose parent holds `.engine-manifest.yml`.
+> With no such base, or nothing but the last case and something to write, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. Paths below are relative
+> to the base.
+
 Append-only write to the principle-candidates buffer. **No reasoning,
 no review, no decisions** — that is `/minder:mem:lint` Scan F.3 and the owner's job.
 The skill exists so that observations do not get lost between sessions.
 
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
-
 ## When to invoke — and when not
 
 The triggers and the exclusions have one home: the constitution-capture rule,
-`_system/docs/constitution-capture.md`. Every Claude Code session on an
-installed machine already carries it — it is what sent you here. Apply it as
+`_system/docs/constitution-capture.md`. A session on a wired machine already
+carries it — it is what sent you here. Apply it as
 written, including its two carve-outs: how the owner wants information
 presented, and how the owner decides when someone else has a stake in the
 outcome. Both are captured even as a bare instruction. If the rule is not in
@@ -96,7 +99,7 @@ from the owner's own corpus, not from this skill's prompt.
 3. **Invoke the helper:**
 
    ```bash
-   MINDER_MEMORY_BASE="$MINDER_MEMORY_BASE" python3 "$MINDER_MEMORY_BASE/_system/scripts/append_candidate.py" \
+   MINDER_MEMORY_BASE="<base>" python3 "<base>/_system/scripts/append_candidate.py" \
        --situation "$SITUATION" \
        --observation "$OBSERVATION" \
        ${HYPOTHESIS:+--hypothesis "$HYPOTHESIS"} \
@@ -106,6 +109,8 @@ from the owner's own corpus, not from this skill's prompt.
        ${RECORD_REF:+--record-ref "$RECORD_REF"} \
        ${APPLIES_IN_CONCEPTS:+--applies-in-concepts "$APPLIES_IN_CONCEPTS"}
    ```
+
+   `<base>` is the absolute path of the base named above.
 
    `--applies-in-concepts` is optional and accepts a comma-separated
    list of concept names (e.g. `delegation_pattern,code_review_quality`).
@@ -169,11 +174,11 @@ per `_system/registries/CONCEPT_NAMING.md` enforced by the helper.
 |---|---|
 | Empty `situation` | Helper fails, skill reports to user "capture needs a 1-2-sentence situation" |
 | Bogus `suggested_type` or `suggested_domain` | Helper fails with a listing of allowed values; skill fixes and retries, or falls back to `unknown` |
+| The base is refused | Helper names the folder that is not a base and writes nothing; say so and stop, never try another folder |
 | Buffer file write fails (permissions, disk full) | Helper errors; skill surfaces stderr — do not silently drop the observation |
 
 ## Multi-environment notes
 
-- `MINDER_MEMORY_BASE` env var resolves the zettelkasten root.
 - Origin tagging is an explicit `--origin` argument; omitted → `personal`.
 - The buffer lives inside the repo (`_system/state/principle-candidates.jsonl`)
   so scheduler tasks accumulate directly into the shared file.

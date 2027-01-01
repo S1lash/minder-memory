@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Portability gate — makes `ENGINE_DOCTRINE §3.9` executable.
+"""Portability gate — makes `dev/scripts.md → Portability` executable.
 
-§3.9 requires every shipped artefact to behave identically on Windows (Git
+That rule requires every shipped artefact to behave identically on Windows (Git
 Bash), macOS (system **bash 3.2**) and Linux. Until this gate existed the rule
-was enforced by human memory, and memory does not scale: a friend's Windows
+was enforced by human memory, and memory does not scale: a user's Windows
 clone was found running an engine update that silently applied nothing, an
 installer that aborted halfway leaving residue, and a release gate that could
 not start at all — every one of them a violation of a rule already written down.
 
 What it does. For every file the manifest actually ships (`engine:` +
-`template:`, minus `exclude:`), it looks for the specific constructs §3.9
+`template:`, minus `exclude:`), it looks for the specific constructs the rule
 forbids and reports each with the reason and the correct replacement.
 
 Where it looks. Rules match against **code**, never prose: shell `#` comments,
@@ -31,8 +31,15 @@ Usage:
   python3 scripts/check_portability.py --rules      # describe every rule
   python3 scripts/check_portability.py --path X     # scan one path (repo-relative)
 
-Run by CI and by `release_engine.py`, alongside the personal-data gate. A
-release cannot ship a §3.9 violation.
+Run by `scripts/verify.py` and, before every release copies anything, by
+`release_engine.py` (both read it from the invariant registry). A release cannot
+ship a portability violation.
+
+Exit codes (the result protocol every gate speaks): `0` clean; `1` a finding,
+each listed; `2` could not run, the reason on stderr — PyYAML missing, a
+manifest that does not parse, a shipped file the filesystem refuses to read,
+or an allowlist row without its reason. A file this gate cannot read is a file
+it has not checked, so skipping it would report it clean.
 """
 
 from __future__ import annotations
@@ -51,7 +58,7 @@ ALLOWLIST_FILENAME = "scripts/portability-allowlist.txt"
 
 # Fence languages whose body is shell. Unlabelled fences are included: in engine
 # docs they are overwhelmingly shell snippets, and a false positive there costs
-# one allowlist row while a false negative costs a friend's Windows install.
+# one allowlist row while a false negative costs a user's Windows install.
 SHELL_FENCE_LANGS = frozenset({"", "bash", "sh", "shell", "console", "zsh"})
 PYTHON_FENCE_LANGS = frozenset({"python", "python3", "py"})
 
@@ -488,6 +495,17 @@ def _crlf_bytes(ctx: LineCtx) -> list[tuple[int, str]]:
 # The rule set
 # ---------------------------------------------------------------------------
 
+_BARE_PYTHON_RE = re.compile(r"(?:^|\$\(|`|[|;&(]|\b(?:exec|then|do|else|if|while|until|env|!)\s)\s*"
+                             r"(?:[A-Za-z_]\w*=\S*\s+)*(?:python3?|py\s+-3)(?=\s|$)")
+_BARE_PYTHON_EXEMPT = ("scripts/scheduler/", "scripts/lib/interpreter.sh")
+
+
+def _bare_python(ctx: LineCtx) -> list[tuple[int, str]]:
+    if not ctx.path.endswith(".sh") or ctx.path.startswith(_BARE_PYTHON_EXEMPT):
+        return []
+    return [(no, text) for no, text, code in ctx.rows if _BARE_PYTHON_RE.search(code)]
+
+
 RULES: tuple[Rule, ...] = (
     # -- shell: bash 4 constructs absent from macOS's system bash 3.2 --------
     Rule(
@@ -582,9 +600,19 @@ RULES: tuple[Rule, ...] = (
         "bare-symlink", "sh",
         "Git Bash does not create real symlinks unless "
         "`MSYS=winsymlinks:nativestrict` is set; `ln -s` fails or writes a stub file",
-        "guard the script with the Git-Bash re-exec used by "
-        "`integrations/claude-code/install.sh`",
+        "create the link from Python (`os.symlink`), with a copy where the system "
+        "refuses it, as `scripts/install/files.py` does",
         regex_matcher(r"\bln\s+(-[A-Za-z]+\s+)*-[A-Za-z]*s\b", absent_in_file="winsymlinks"),
+    ),
+    Rule(
+        "bare-python", "sh",
+        "Windows has no `python3`: the name is absent, or an alias that opens the store "
+        "and may still exit 0. Covers every shipped `.sh` a user's machine runs; the hooks in "
+        "`.claude/settings.json` and `scripts/scheduler/` run in the cloud, where `python3` "
+        "exists and no other launcher is proven",
+        "`bash \"$ROOT/scripts/lib/interpreter.sh\" x.py`, or source that file and call "
+        "`$MINDER_PY x.py`",
+        _bare_python,
     ),
     # -- python -------------------------------------------------------------
     Rule(
@@ -592,7 +620,8 @@ RULES: tuple[Rule, ...] = (
         "invoking a `.sh` from python fails on Windows (`WinError 193`) — there "
         "is no executable bit and `.sh` is not a Win32 application",
         "run the python entrypoint via `sys.executable`, or `['bash', path]`",
-        regex_matcher(r"subprocess\.(?:run|call|Popen|check_call|check_output)\s*\(\s*\[[^\]]*\.sh[\"']"),
+        # A list whose first element is the shell itself is the remedy, not the defect.
+        regex_matcher(r"subprocess\.(?:run|call|Popen|check_call|check_output)\s*\(\s*\[(?!\s*[\"'](?:ba)?sh[\"'])[^\]]*\.sh[\"']"),
     ),
     Rule(
         "py-encoding-read-text", "py",
@@ -706,7 +735,7 @@ _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 def _inline_code_rows(lines: list[str], *, skip: set[int]) -> list[tuple[int, str, str]]:
     """Prose lines reduced to their inline `code spans` only.
 
-    A doc that says «run `./install.sh`» is giving a friend an instruction, and
+    A doc that says «run `./install.sh`» is giving a user an instruction, and
     the instruction is wrong on Windows just as it would be inside a fence.
     Scanning only fences left that hole open, so inline spans are scanned too —
     with a deliberately narrow rule set (`INLINE_MD_RULES`), because a span is
@@ -745,13 +774,18 @@ def _fenced_regions(lines: list[str]) -> list[tuple[str, int, list[str]]]:
     return regions
 
 
+class CannotRun(Exception):
+    """The gate cannot look — exit 2 with the reason, never a finding and never clean."""
+
+
 def scan_file(path: Path, rel: str) -> list[Finding]:
     if rel in SELF_EXEMPT:
         return []
     try:
         raw = path.read_bytes()
-    except OSError:
-        return []
+    except OSError as exc:
+        raise CannotRun(f"{rel} cannot be read ({exc.strerror or exc}) — an unread file "
+                        "is an unchecked one") from exc
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -820,7 +854,7 @@ def load_allowlist(root: Path) -> dict[tuple[str, str], str]:
             continue
         parts = [c.strip() for c in raw.split("\t") if c.strip()]
         if len(parts) < 3:
-            raise SystemExit(
+            raise CannotRun(
                 f"{ALLOWLIST_FILENAME}:{lineno}: need `path<TAB>rule<TAB>reason`, got {line!r}"
             )
         out[(parts[0], parts[1])] = "\t".join(parts[2:])
@@ -839,11 +873,31 @@ def collect(root: Path, targets: list[Path]) -> list[Finding]:
     return findings
 
 
+def _manifest(root: Path) -> dict:
+    """The manifest, or the reason the gate cannot read it."""
+    try:
+        import yaml  # noqa: F401 — `load_manifest` needs it
+    except ImportError as exc:
+        raise CannotRun(f"PyYAML is not installed ({exc}) — "
+                        "pip install -r zettelkasten/_system/scripts/requirements.txt") from exc
+    if not (root / ".engine-manifest.yml").is_file():
+        raise CannotRun(f"no .engine-manifest.yml at {root}")
+    try:
+        manifest = load_manifest(root)
+    except Exception as exc:  # noqa: BLE001 — yaml.YAMLError and an unreadable file alike
+        raise CannotRun(f".engine-manifest.yml does not parse: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise CannotRun(".engine-manifest.yml is not a mapping")
+    return manifest
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Portability gate for ENGINE_DOCTRINE §3.9")
+    ap = argparse.ArgumentParser(description="Portability gate for the rule in dev/scripts.md, section Portability")
     ap.add_argument("--report", action="store_true", help="list findings but exit 0")
     ap.add_argument("--rules", action="store_true", help="describe every rule and exit")
     ap.add_argument("--path", action="append", default=[], help="scan this repo-relative path only")
+    ap.add_argument("--rule", choices=sorted({rule.rule_id for rule in RULES}),
+                    help="report this rule only")
     args = ap.parse_args(argv)
 
     configure_stdout()
@@ -854,21 +908,28 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     root = repo_root()
-    if args.path:
-        targets: list[Path] = []
-        for entry in args.path:
-            p = root / entry
-            if p.is_dir():
-                targets.extend(sorted(x for x in p.rglob("*") if x.is_file()))
-            elif p.is_file():
-                targets.append(p)
-    else:
-        targets = scan_targets(root, load_manifest(root))
-
-    findings = collect(root, targets)
+    try:
+        if args.path:
+            targets: list[Path] = []
+            for entry in args.path:
+                p = root / entry
+                if p.is_dir():
+                    targets.extend(sorted(x for x in p.rglob("*") if x.is_file()))
+                elif p.is_file():
+                    targets.append(p)
+        else:
+            targets = scan_targets(root, _manifest(root))
+        findings = [f for f in collect(root, targets) if args.rule in (None, f.rule.rule_id)]
+    except CannotRun as exc:
+        print(f"portability: cannot run — {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:  # a shipped directory the filesystem refuses to list
+        print(f"portability: cannot run — {exc}", file=sys.stderr)
+        return 2
 
     if not findings:
-        print(f"portability: clean — {len(targets)} shipped file(s), {len(RULES)} rule(s)")
+        print(f"portability: clean — {len(targets)} shipped file(s), "
+              f"{1 if args.rule else len(RULES)} rule(s)")
         return 0
 
     by_rule: dict[str, list[Finding]] = {}

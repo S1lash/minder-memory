@@ -3,7 +3,8 @@
 
 Every writing operation runs under the caller's lock (`--lock process|lint|resolve`,
 checked as `_sources/.processing.lock` / `.lint.lock` / `.resolve.lock` under
-`--root`). Output is one JSON object on stdout. Exit codes: 0 success, 2 bad
+`--root`; with `--lock-token T` the lock must be the one of that token, so that a run
+that lost its lock decides nothing any more). Output is one JSON object on stdout. Exit codes: 0 success, 2 bad
 arguments, 3 lock not held, 4 state changed underneath, 6 any other refusal
 (`{"error": "E_…", "message": …}`).
 
@@ -27,6 +28,7 @@ Usage:
   python3 people_core.py scan-plan --json
   python3 people_core.py judge --lock lint --by lint --json-file PATH
   python3 people_core.py queue-plan --json
+  python3 people_core.py round-plan [--size N] --out DIR
   python3 people_core.py render-queue --lock lint --texts-file PATH
   python3 people_core.py index --json --out PATH
   python3 people_core.py recognize --name-display NAME [--surname S] --json
@@ -58,13 +60,14 @@ from pathlib import Path
 from _common import configure_std_streams
 import people_lib as pl
 
+_ENGINE = str(Path(__file__).resolve().parents[3] / "scripts")
+if _ENGINE not in sys.path:
+    sys.path.append(_ENGINE)
+from lib import locks  # noqa: E402
+
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 
-LOCK_FILES = {
-    "process": ".processing.lock",
-    "lint": ".lint.lock",
-    "resolve": ".resolve.lock",
-}
+LOCK_FILES = {skill: locks.LOCKS[skill][0] for skill in ("process", "lint", "resolve")}
 
 EXIT_OK = 0
 EXIT_ARGS = 2
@@ -87,12 +90,10 @@ class CoreError(Exception):
 utc_now = pl.utc_now
 
 
-def require_lock(root: Path, lock: str) -> None:
-    path = root / "_sources" / LOCK_FILES[lock]
-    if not path.exists():
-        raise CoreError("E_LOCK_NOT_HELD",
-                        f"{path.relative_to(root).as_posix()} is not held; run under the {lock} lock",
-                        exit_code=EXIT_LOCK)
+def require_lock(root: Path, lock: str, token: str | None = None) -> None:
+    problem = locks.token_problem(root, lock, token)
+    if problem:
+        raise CoreError("E_LOCK_NOT_HELD", problem, exit_code=EXIT_LOCK)
 
 
 def profile_rel(pid: str) -> str:
@@ -154,6 +155,25 @@ def load_state(root: Path) -> State:
 # Staging: edits are computed and proven against a copy before anything is written
 # ---------------------------------------------------------------------------
 
+def readable(rel: str, read) -> str | None:
+    """The text `read` gives for a profile, None when there is no file. One that
+    exists and cannot be read is an error: it holds the aliases, and a person
+    without them is somebody else to a comparison of names."""
+    try:
+        text = read()
+        if text is not None:
+            pl.fm_items(text, "aliases")
+        return text
+    except (OSError, UnicodeDecodeError, pl.PeopleError) as exc:
+        raise CoreError("E_PROFILE_UNREADABLE", f"{rel} exists and cannot be read ({exc.__class__.__name__}): "
+                                                "repair the file and repeat", path=rel) from exc
+
+
+def profile_text(root: Path, pid: str) -> str | None:
+    rel = profile_rel(pid)
+    return readable(rel, lambda: pl._read_text(root / rel) if (root / rel).is_file() else None)
+
+
 class Stage:
     """A lazily populated copy of the files an operation touches. Edits are
     applied here first; a drift here means nothing is written to the base."""
@@ -188,6 +208,9 @@ class Stage:
         if not path.is_file():
             return None
         return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    def profile(self, pid: str) -> str | None:
+        return readable(profile_rel(pid), lambda: self.text(profile_rel(pid)))
 
     def exists(self, rel: str) -> bool:
         self._ensure(rel)
@@ -291,7 +314,7 @@ def namesake_offsets(stage: Stage, state: State, cid: str, pid: str, person_name
     is the very mention the answer is about."""
     occ = state.first(cid)
     own, others = pl.namesake_surnames(registry_people(stage.root, state), pid, person_name,
-                                       occ.get("surname_display"), stage.text(profile_rel(pid)))
+                                       occ.get("surname_display"), stage.profile(pid))
     out: dict[str, set[int]] = {}
     left = False
     for rel in files:
@@ -314,13 +337,22 @@ def stamp_marks(stage: Stage, edits: list[dict], cid: str, rels, bound: str) -> 
 
 
 def link_edits(stage: Stage, state: State, cid: str, pid: str, basis: str,
-               person_name: str, files: list[str] | None = None,
+               person_name: str, ts: str, files: list[str] | None = None,
                released: dict[str, set[int]] | None = None) -> tuple[list[dict], list[str]]:
     """`(edits, dropped)`: the edits that link one open candidate to `pid`, proven
     on `stage` as they are built so the next candidate sees them, and the files
-    where no place takes the link. `released` names the places that take none;
-    without it they are the ones a namesake's surname follows."""
+    that take no link. `released` names the places that take none; without it they
+    are the ones a namesake's surname follows. `ts` is the decision's, for the
+    profile it may write.
+
+    A file that holds the mention only as a pending entry is linked when its text
+    names the person, or when it is the file the mention was heard in — that one
+    may not repeat the name. Any other loses the entry and takes no link: being
+    derived from the record does not make a note about everybody the record heard."""
     occ = state.first(cid)
+    heard_in = (occ.get("files") or [None])[0]
+    person = pl.PersonRecord(pid, person_name, tuple(
+        pl._safe_items(stage.profile(pid) or "", "aliases")))
     files = state.files(cid) if files is None else files
     namesakes = (namesake_offsets(stage, state, cid, pid, person_name, files)
                  if released is None else released)
@@ -333,7 +365,13 @@ def link_edits(stage: Stage, state: State, cid: str, pid: str, basis: str,
         stage.apply(edit)
         out.append(edit)
 
-    p5_lines: list[str] = []
+    def add_reference(rel: str, field: str, item: str) -> None:
+        """The person's id in a list of a note, with the plain links to them already
+        there: an undo gives the field back although those links stay."""
+        links = pl.plain_links(stage.text(rel) or "", pid)
+        add({"kind": "fm-add", "path": rel, "field": field, "item": item, **({"beside": links} if links else {})})
+
+    p5_lines: list[tuple[str, str]] = []
     for rel in files:
         text = stage.text(rel)
         if text is None:
@@ -354,17 +392,18 @@ def link_edits(stage: Stage, state: State, cid: str, pid: str, basis: str,
             except pl.PeopleError as exc:
                 raise CoreError(exc.code, str(exc)) from exc
         if pending:
-            add({"kind": "fm-remove", "path": rel, "field": "people_pending", "item": cid})
+            add(pl.pending_removal(stage.text(rel), rel, cid))
         if rel in namesakes:
             stamp_marks(stage, out, cid, {rel}, "max")
-        if rel in namesakes and pl.marker(cid) not in stage.text(rel):
+        if (rel in namesakes and pl.marker(cid) not in stage.text(rel)
+                or not has_marker and rel != heard_in and not pl.names_person(text, occ, person)):
             dropped.append(rel)
             continue
         text = stage.text(rel)
         if pid not in pl._safe_items(text, "people"):
-            add({"kind": "fm-add", "path": rel, "field": "people", "item": pid})
+            add_reference(rel, "people", pid)
         if f"person/{pid}" not in pl._safe_items(text, "tags"):
-            add({"kind": "fm-add", "path": rel, "field": "tags", "item": f"person/{pid}"})
+            add_reference(rel, "tags", f"person/{pid}")
         note_id, title, created = note_meta(rel, text)
         p5_lines.append((note_id, pl.p5_line(note_id, title, created, cid)))
 
@@ -374,25 +413,67 @@ def link_edits(stage: Stage, state: State, cid: str, pid: str, basis: str,
         if archived:
             raise CoreError("E_PROFILE_ARCHIVED", f"the profile of {pid} is in the archive while the person is "
                                                   f"live; move it back to {profile}", path=archived[0])
-        content = profile_from_row(stage.text(TEMPLATE_REL), state.row(pid))
+        content = profile_from_row(stage.text(TEMPLATE_REL), state.row(pid), ts[:10])
         add({"kind": "profile-create", "path": profile,
              "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(), "content": content})
     # A line `/minder:mem:process` wrote for this note, without a marker, is the
     # same mention as ours: it is replaced rather than joined, so one mention
-    # leaves one line in the profile the owner reads.
-    for note_id, line in p5_lines:
-        for written in pl.unmarked_mention_lines(stage.text(profile) or "", note_id):
-            add({"kind": "line-delete", "path": profile, "section": MENTIONS_SECTION, "line": written})
-        add({"kind": "line-insert", "path": profile, "section": MENTIONS_SECTION, "line": line})
+    # leaves one line in the profile the owner reads. Ours takes the place of the
+    # first, so an undo in any order puts each line back where it stood. A line that
+    # says something of its own keeps its words: the first takes the marker as it
+    # stands, another one stays.
+    for note_id, plain in p5_lines:
+        def told(line: str) -> bool:
+            return line.rstrip() != plain.replace(pl.marker(cid), "")
+
+        text = stage.text(profile) or ""
+        lines = text.split("\n")
+        start, end = pl.section_bounds(lines, MENTIONS_SECTION) or (0, 0)
+        ours = [i for i in pl.unmarked_mention_lines(lines, note_id) if start < i < end]
+        replaced = next((i for i in ours if told(lines[i])), ours[0] if ours else None)
+        line, taken = plain, None
+        if replaced is not None and told(lines[replaced]):
+            taken = lines[replaced]
+            line = taken.rstrip() + pl.marker(cid)
+        add({"kind": "line-insert", "path": profile, "section": MENTIONS_SECTION, "line": line,
+             **({"place": pl.line_place(lines, replaced)} if replaced is not None else {}), **missing_section(text)})
+        equal: set[str] = set()
+        while True:
+            lines = (stage.text(profile) or "").split("\n")
+            written = [i for i in pl.unmarked_mention_lines(lines, note_id)
+                       if lines[i] == taken or not told(lines[i])]
+            if not written:
+                break
+            old = lines[written[0]]
+            twins = lines.count(old) - 1
+            equal |= {old} if twins else set()
+            add({"kind": "line-delete", "path": profile, "section": MENTIONS_SECTION, "line": old,
+                 "place": pl.line_place(lines, written[0]), **({"twins": twins} if old in equal else {})})
 
     if basis == "owner":
         first, surname, display = pl.occurrence_name(occ)
-        if surname and display:
-            if (pl.first_key(first), pl.surname_stem(surname)) != pl.person_keys(person_name):
-                profile_text = stage.text(profile) or ""
-                if display not in pl._safe_items(profile_text, "aliases"):
-                    add({"kind": "fm-add", "path": profile, "field": "aliases", "item": display})
+        if surname and display and display not in pl._safe_items(stage.text(profile) or "", "aliases"):
+            if pl.compare_names(first, surname, pl.PersonRecord(pid, person_name)) != "same":
+                add({"kind": "fm-add", "path": profile, "field": "aliases", "item": display})
     return out, dropped
+
+
+def missing_section(profile: str) -> dict:
+    """The field of a `line-insert` that gives a profile the mentions section it lacks."""
+    if pl.section_bounds(profile.split("\n"), MENTIONS_SECTION) is not None:
+        return {}
+    return {"made": pl.made_section(profile, MENTIONS_SECTION)}
+
+
+def decision_times(root: Path, ts: str | None = None):
+    """The `ts` each next decision of one run will carry in the journal, whose last
+    line may be ahead of this clock: what an edit says about its day is decided
+    before the decision is written."""
+    rows = pl.read_jsonl(root / pl.JOURNAL_REL)
+    while True:
+        ts = pl.next_ts(rows, now=ts)
+        rows = [{"ts": ts}]
+        yield ts
 
 
 def dropped_field(dropped: list[str]) -> dict:
@@ -411,6 +492,7 @@ def plan_attach(root: Path, candidates: list[str], pid: str, basis: str, by: str
     if state.row(pid) is None:
         raise CoreError("E_PERSON_NOT_LIVE", f"{pid} is not a live person in the registry")
     resolve = successor_resolver(root)
+    people = person_records(root, state) if basis != "owner" else []
     todo: list[str] = []
     for cid in candidates:
         if cid not in state.by_cid:
@@ -422,16 +504,18 @@ def plan_attach(root: Path, candidates: list[str], pid: str, basis: str, by: str
             raise CoreError("E_NOT_OPEN", f"{cid} is {cstate.state}")
         if any(pid in (o.get("exclude_ids") or []) for o in state.by_cid[cid]):
             raise CoreError("E_EXCLUDED", f"the text of {cid} excludes {pid}")
+        if basis != "owner" and pl.is_question(people, state.by_cid[cid], pid):
+            raise CoreError("E_NAME_QUESTION", f"the name of {cid} is a question about somebody in the registry: "
+                                               "only the owner says who it is")
         if basis != "owner":
             refuse_undone(cid, pl.taken_back(cstate, pid, resolve))
         todo.append(cid)
     if not todo:
         return []
-    ts = ts or utc_now()
     decisions: list[dict] = []
     with Stage(root) as stage:
-        for cid in todo:
-            edits, dropped = link_edits(stage, state, cid, pid, basis, state.row(pid).cells.get("Name", ""))
+        for cid, ts in zip(todo, decision_times(root, ts)):
+            edits, dropped = link_edits(stage, state, cid, pid, basis, state.row(pid).cells.get("Name", ""), ts)
             proof = evidence if evidence is not None else (
                 state.first(cid).get("proposal_evidence") if basis == "context" else None)
             decisions.append(make_decision("attach", cid, pid, basis, by, ts, edits, evidence=proof,
@@ -441,7 +525,7 @@ def plan_attach(root: Path, candidates: list[str], pid: str, basis: str, by: str
 
 def cmd_attach(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_attach(root, args.candidate, args.person, args.basis, args.by, args.evidence)
     if not decisions:
@@ -465,12 +549,7 @@ def names_owner(people: list[pl.PersonRecord], first: str | None, surname: str |
     enough — somebody else may carry it."""
     if not first or not surname:
         return False
-    for person in people:
-        tokens = person.name.split()
-        if (person.owner and len(tokens) > 1 and pl.first_key(first) == pl.first_key(tokens[0])
-                and pl.surname_stem(surname) == pl.surname_stem(tokens[-1])):
-            return True
-    return False
+    return any(person.owner and pl.compare_names(first, surname, person) == "same" for person in people)
 
 
 def retired_ids(root: Path) -> list[str]:
@@ -506,7 +585,9 @@ _SCALAR_LINE_RE = re.compile(r'^(name|role|org):\s*"?\{(?:name|role|org)\}"?\s*$
 
 
 def render_profile(template_text: str, pid: str, name: str, role: str | None, org: str | None,
-                   origin: str, is_sensitive: bool, context: str) -> str:
+                   origin: str, is_sensitive: bool, context: str, day: str) -> str:
+    """The person template filled in; `day` is the day of the decision that makes
+    the profile (`YYYY-MM-DD`, UTC)."""
     lines = template_text.replace("\r\n", "\n").split("\n")
     start = next((i for i, line in enumerate(lines) if line.strip() == "```markdown"), None)
     if start is None:
@@ -527,7 +608,7 @@ def render_profile(template_text: str, pid: str, name: str, role: str | None, or
     text = "\n".join(block) + "\n"
     for key, value in (("{id}", pid), ("{name}", name), ("{role_line}", role_line(role, org)),
                        ("{role}", role or ""), ("{org}", org or ""), ("{origin}", origin),
-                       ("{is_sensitive}", "true" if is_sensitive else "false"),
+                       ("{is_sensitive}", "true" if is_sensitive else "false"), ("{day}", day),
                        ("{context}", context.strip())):
         text = text.replace(key, value)
     return text
@@ -542,13 +623,13 @@ def _row_value(row, column: str) -> str:
     return "" if value in _EMPTY_CELLS else value
 
 
-def profile_from_row(template: str | None, row) -> str:
+def profile_from_row(template: str | None, row, day: str) -> str:
     """The profile of a person whose registry row has none: what the row says and
     nothing else, so nobody reads a guess as the owner's word."""
     if template is None:
         raise CoreError("E_TEMPLATE_MISSING", f"{TEMPLATE_REL} does not exist")
     return render_profile(template, row.id, _row_value(row, "Name") or row.id, _row_value(row, "Role") or None,
-                          _row_value(row, "Org") or None, "personal", False, ROW_PROFILE_CONTEXT)
+                          _row_value(row, "Org") or None, "personal", False, ROW_PROFILE_CONTEXT, day)
 
 
 def archived_profiles(root: Path, pid: str) -> list[str]:
@@ -560,17 +641,17 @@ def archived_profiles(root: Path, pid: str) -> list[str]:
 
 def name_conflicts(name: str, people: list[pl.PersonRecord]) -> list[str]:
     """Registry people blocking an owner's create under R3/R4 (same surname
-    stem, or the same first key with a surname within the distance)."""
+    stem, or a first name in common with a surname within the distance)."""
     tokens = name.split()
     if len(tokens) < 2:
         return []
-    fk, stem = pl.first_key(tokens[0]), pl.surname_stem(tokens[-1])
+    stem = pl.surname_stem(tokens[-1])
     out: list[str] = []
     for person in people:
-        pfk, pstem = pl.person_keys(person.name)
+        _, pstem = pl.person_keys(person.name)
         if pstem is None:
             continue
-        if pstem == stem or (pfk == fk and pl.levenshtein(pstem, stem) <= pl.SURNAME_DISTANCE_MAX):
+        if pstem == stem or (pl.share_key(tokens[0], person.name.split()[0]) and pl.levenshtein(pstem, stem) <= pl.SURNAME_DISTANCE_MAX):
             out.append(person.id)
     return sorted(set(out))
 
@@ -603,7 +684,7 @@ def plan_create(root: Path, candidates: list[str], pid: str, name: str, role: st
         if state.candidate_state(cid).state != "OPEN":
             raise CoreError("E_NOT_OPEN", f"{cid} is {state.candidate_state(cid).state}")
 
-    people = registry_people(root, state)
+    people = person_records(root, state)
     if basis == "rule":
         for cid in candidates:
             refuse_undone(cid, any(d["action"] == "create" for d in state.candidate_state(cid).undone))
@@ -621,13 +702,14 @@ def plan_create(root: Path, candidates: list[str], pid: str, name: str, role: st
             raise CoreError("E_CONFLICT", "a registry person shares or nearly shares this surname",
                             conflicts=conflicts)
 
-    ts = ts or utc_now()
+    times = decision_times(root, ts)
+    ts = next(times)
     decisions: list[dict] = []
     with Stage(root) as stage:
         template = stage.text(TEMPLATE_REL)
         if template is None:
             raise CoreError("E_TEMPLATE_MISSING", f"{TEMPLATE_REL} does not exist")
-        content = render_profile(template, pid, name, role, org, origin, is_sensitive, context)
+        content = render_profile(template, pid, name, role, org, origin, is_sensitive, context, ts[:10])
         birth = [
             {"kind": "row-insert", "section": "## People", "id": pid,
              "cells": {"ID": pid, "Name": name, "Role": role or "", "Org": org or "",
@@ -638,7 +720,8 @@ def plan_create(root: Path, candidates: list[str], pid: str, name: str, role: st
         for edit in birth:
             stage.apply(edit)
         for index, cid in enumerate(candidates):
-            links, dropped = link_edits(stage, state, cid, pid, basis, name)
+            ts = ts if index == 0 else next(times)
+            links, dropped = link_edits(stage, state, cid, pid, basis, name, ts)
             edits = (birth if index == 0 else []) + links
             decisions.append(make_decision("create", cid, pid, basis, by, ts, edits,
                                            evidence=evidence if basis == "rule" else None,
@@ -648,7 +731,7 @@ def plan_create(root: Path, candidates: list[str], pid: str, name: str, role: st
 
 def cmd_create(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     try:
         context = Path(args.context_file).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -685,8 +768,7 @@ def dismiss_edits(stage: Stage, state: State, cid: str) -> list[dict]:
             except pl.PeopleError as exc:
                 raise CoreError(exc.code, str(exc)) from exc
         if pending:
-            edits.append({"kind": "fm-remove", "path": rel, "field": "people_pending", "item": cid,
-                          "field_lines_before": pl.fm_field_lines(text, "people_pending")})
+            edits.append(pl.pending_removal(text, rel, cid))
         for edit in edits:
             stage.apply(edit)
         out += edits
@@ -738,7 +820,7 @@ def plan_dismiss(root: Path, candidates: list[str], reason: str, by: str, basis:
 
 def cmd_dismiss(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_dismiss(root, args.candidate, args.reason, args.by)
     if not decisions:
@@ -750,6 +832,30 @@ def cmd_dismiss(args) -> dict:
 # ---------------------------------------------------------------------------
 # detach (§9.2, §5.6.2 «detach хранит свои правки», §6 T13/T14)
 # ---------------------------------------------------------------------------
+
+def field_history(state: State, edits: list[dict], attached: dict[str, set[str]],
+                  resolve) -> tuple[dict, list[dict]]:
+    """What the journal knows of the lists the reversed `edits` touch: for every id
+    it put there and has not taken out, the `Origin`, and all its edits of those
+    files, oldest first. With them go the edits that made a section or took it away."""
+    touched = {e["path"] for e in edits if "path" in e}
+    made = {d.get("decision_id"): i for i, d in enumerate(state.folded.decisions)}
+    given = {cid: made.get((state.candidate_state(cid).terminal or {}).get("decision_id"), -1) for cid in attached}
+    origins: dict[tuple[str, str, str], pl.Origin] = {}
+    past: list[dict] = []
+    for i, d in enumerate(state.folded.decisions):
+        past += [e for e in d.get("edits") or [] if "made" in e and e["path"] in touched]
+        for edit in pl.translate_edits([e for e in d.get("edits") or []
+                                        if e["kind"] in ("fm-add", "fm-remove") and e["path"] in touched], resolve):
+            past.append(edit)
+            key = (edit["path"], edit["field"], edit["item"])
+            if edit["kind"] == "fm-remove":
+                origins.pop(key, None)
+            # Two people merged into one put one id there twice; the first brought it.
+            elif edit["field"] in ("people", "tags") and key not in origins:
+                origins[key] = pl.Origin(edit, {c: files for c, files in attached.items() if given[c] >= i})
+    return origins, past
+
 
 def plan_detach(root: Path, cid: str, by: str, ts: str | None = None) -> list[dict]:
     state = load_state(root)
@@ -767,13 +873,11 @@ def plan_detach(root: Path, cid: str, by: str, ts: str | None = None) -> list[di
     # person keeps the person in the note.
     attached = {other: set(state.files(other)) for other, s in state.folded.states.items()
                 if other != cid and s.state == "ATTACHED" and pl._same_person(s.pid, target, resolve)}
-    introduced = {(e["path"], e["field"], e["item"]) for d in state.folded.decisions
-                  for e in d.get("edits") or []
-                  if e.get("kind") == "fm-add" and e.get("field") in ("people", "tags")}
     try:
+        introduced, past = field_history(state, terminal["edits"], attached, resolve)
         inverse = pl.inverse_edits(root, terminal["edits"], attached=attached,
                                    resolve_pid=resolve, person=target,
-                                   introduced=introduced)
+                                   introduced=introduced, past=past)
     except pl.EditDrift as exc:
         raise CoreError("E_EDIT_DRIFT", str(exc), **exc.details) from exc
     except pl.PeopleError as exc:
@@ -858,7 +962,8 @@ def plan_correct(root: Path, cid: str, places, by: str, ts: str | None = None) -
         raise CoreError("E_NOTHING_LEFT", f"no place of {cid} would be left; the whole answer is wrong: "
                                           + ("detach it and answer again" if terminal else "dismiss it"))
 
-    ts = ts or utc_now()
+    times = decision_times(root, ts)
+    ts = next(times)
     first = (plan_detach(root, cid, by, ts)[0] if terminal
              else make_decision("correct", cid, None, "owner", by, ts, []))
     corrected = {place["path"] for place in places}
@@ -899,15 +1004,16 @@ def plan_correct(root: Path, cid: str, places, by: str, ts: str | None = None) -
             if rel in corrected and not order:
                 dropped.append(rel)
                 if cid in pl._safe_items(stage.text(rel), "people_pending"):
-                    add({"kind": "fm-remove", "path": rel, "field": "people_pending", "item": cid})
+                    add(pl.pending_removal(stage.text(rel), rel, cid))
             elif rest:
                 released[rel] = rest
         stamp_marks(stage, first["edits"], cid, corrected, "min" if terminal else "max")
         first.update(dropped_field(dropped))
         if not terminal:
             return [first]
+        ts = next(times)
         edits, without = link_edits(stage, state, cid, pid, terminal["basis"],
-                                    state.row(pid).cells.get("Name", ""),
+                                    state.row(pid).cells.get("Name", ""), ts,
                                     files=[rel for rel in state.mention_files(cid) if rel not in dropped],
                                     released=released)
     return [first, make_decision("attach", cid, pid, terminal["basis"], by, ts, edits,
@@ -921,12 +1027,12 @@ def link_person(stage: Stage, add, rel: str, pid: str, is_owner: bool) -> None:
         if item not in pl._safe_items(stage.text(rel), field_name):
             add({"kind": "fm-add", "path": rel, "field": field_name, "item": item})
     profile = None if is_owner else stage.text(profile_rel(pid))
-    if profile is None or not pl.section_bounds(profile.split("\n"), MENTIONS_SECTION):
+    if profile is None:
         return
     note_id, title, created = note_meta(rel, stage.text(rel))
     if not any((m := pl.MENTION_NOTE_RE.match(line)) and m.group(1) == note_id for line in profile.split("\n")):
         add({"kind": "line-insert", "path": profile_rel(pid), "section": MENTIONS_SECTION,
-             "line": pl.p5_line(note_id, title, created)})
+             "line": pl.p5_line(note_id, title, created), **missing_section(profile)})
 
 
 def _line_count(root: Path, rel) -> int:
@@ -947,7 +1053,7 @@ def _moved_places(root: Path, places, lines_at_start: dict[str, int]):
 
 def cmd_correct(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     doc = _load_json_file(args.json_file)
     if not isinstance(doc, list) or not all(isinstance(e, dict) and isinstance(e.get("candidate_id"), str)
                                             for e in doc):
@@ -980,7 +1086,7 @@ def cmd_correct(args) -> dict:
 
 def cmd_detach(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_detach(root, args.candidate, args.by)
     commit(root, decisions, snapshot)
@@ -1000,46 +1106,53 @@ def live_dismissal_keys(state: State) -> dict[str, str]:
 
 
 def plan_apply_known(root: Path, by: str, ts: str | None = None) -> list[dict]:
+    """Repeat what the owner has already answered: a learned alias attaches, a name
+    they called nobody is dismissed again. An alias gives way to the person whose
+    name this is, and settles nothing where the name is a question (`ask`) or the
+    mention was flagged as a namesake. A name that merely fits one person is not
+    an answer of the owner and stays open."""
     state = load_state(root)
     keys = live_dismissal_keys(state)
     resolve = successor_resolver(root)
-    ts = ts or utc_now()
+    people = person_records(root, state)
+    times = decision_times(root, ts)
     decisions: list[dict] = []
     with Stage(root) as stage:
-        aliases: dict[str, list[str]] = {}
-        for row in state.rows:
-            text = stage.text(profile_rel(row.id)) or ""
-            aliases[row.id] = [pl._norm_words(a) for a in pl._safe_items(text, "aliases")]
         order = sorted(state.by_cid, key=lambda c: (state.first(c).get("captured_at") or "", c))
         for cid in order:
             cstate = state.candidate_state(cid)
             if cstate.state != "OPEN":
                 continue
-            occ = state.first(cid)
-            first, surname, display = pl.occurrence_name(occ)
+            first, surname, _ = pl.occurrence_name(state.first(cid))
             if not surname:
                 continue
-            written = pl._norm_words(display)
-            matches = [pid for pid, forms in aliases.items() if written in forms]
-            if len(matches) == 1:
-                pid = matches[0]
-                excluded = any(pid in (o.get("exclude_ids") or []) for o in state.by_cid[cid])
-                if not excluded and state.row(pid) is not None and not pl.taken_back(cstate, pid, resolve):
+            if pl.is_question(people, state.by_cid[cid]):
+                continue
+            known = pl.recognize(people, state.first(cid)["name_display"], surname, keys)
+            if len(known["exact"]) == 1 and not flagged_namesake(state, cid):
+                [pid] = known["exact"]
+                [record] = [p for p in people if p.id == pid]
+                if pl.match_name(*pl.whole_name(state.first(cid)), record).by_alias and may_be(state, resolve, cid, pid):
+                    ts = next(times)
                     edits, dropped = link_edits(stage, state, cid, pid, "alias",
-                                                state.row(pid).cells.get("Name", ""))
+                                                state.row(pid).cells.get("Name", ""), ts)
                     decisions.append(make_decision("attach", cid, pid, "alias", by, ts, edits,
                                                    **dropped_field(dropped)))
                     continue
-            key = dismissal_key(occ)
-            if key in keys and not pl.taken_back(cstate, None, resolve):
-                decisions += plan_dismiss(root, [cid], keys[key], by, basis="repeat", ts=ts,
+            if known["dismissed_repeat"] and not pl.taken_back(cstate, None, resolve):
+                reason = next(r for key, r in keys.items() if pl.is_dismissed(first, surname, [key]))
+                decisions += plan_dismiss(root, [cid], reason, by, basis="repeat", ts=next(times),
                                           stage=stage, state=state)
     return decisions
 
 
+def flagged_namesake(state: State, cid: str) -> bool:
+    return any((o.get("flags") or {}).get("namesake_suspect") for o in state.by_cid[cid])
+
+
 def cmd_apply_known(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_apply_known(root, args.by)
     if decisions:
@@ -1055,7 +1168,8 @@ def attach_judged(root: Path, by: str) -> tuple[list[dict], list[dict]]:
     """Under `attach_context: auto`, attach the open mentions M1 has already said
     `same` about — `/minder:mem:process` when it captured them, or a `judge` —
     where no text rules the person out and nobody took the answer back. A
-    proposal of the conversion is nobody's judgment and is left for one.
+    proposal of the conversion is nobody's judgment and is left for one, and a
+    name that is a question (`people_lib.is_question`) for the owner.
 
     Each mention stands alone: a note the answer cannot be written into keeps
     its own mention open and holds up no other."""
@@ -1063,6 +1177,7 @@ def attach_judged(root: Path, by: str) -> tuple[list[dict], list[dict]]:
         return [], []
     state = load_state(root)
     resolve = successor_resolver(root)
+    people = person_records(root, state)
     done: list[dict] = []
     skipped: list[dict] = []
     for cid in sorted(state.by_cid):
@@ -1070,7 +1185,7 @@ def attach_judged(root: Path, by: str) -> tuple[list[dict], list[dict]]:
         if cstate.state != "OPEN" or cstate.proposal_basis != "context":
             continue
         pid = live_person(state, resolve, cstate.proposal)
-        if pid is None or not may_be(state, resolve, cid, pid):
+        if pid is None or not may_be(state, resolve, cid, pid) or pl.is_question(people, state.by_cid[cid], pid):
             continue
         try:
             snapshot = journal_snapshot(root)
@@ -1266,7 +1381,7 @@ def plan_forget(root: Path, pid: str, reason: str, ts: str | None = None) -> lis
 
 def cmd_forget(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_forget(root, args.person, args.reason)
     commit(root, decisions, snapshot)
@@ -1297,21 +1412,20 @@ def derived_pending(root: Path, pid: str) -> list[str]:
 
 def match_clusters(root: Path, person: str | None = None, name_display: str | None = None) -> dict:
     """Open clusters, new or historical, that may be `person` (or the written
-    name): a learned alias of the person, else the same first-name key."""
+    name): a learned alias of the person, else a first name that may be the same."""
     state = load_state(root)
     aliases: set[str] = set()
     if person is not None:
         row = state.row(person)
         if row is None:
             raise CoreError("E_PERSON_NOT_LIVE", f"{person} is not a live person in the registry")
-        key = pl.person_keys(row.cells.get("Name", ""))[0]
-        profile_text = pl._safe_text(root, profile_rel(person)) or ""
-        aliases = {pl._norm_words(a) for a in pl._safe_items(profile_text, "aliases")}
+        first = (row.cells.get("Name", "").split() or [""])[0]
+        aliases = {pl._norm_words(a) for a in pl._safe_items(profile_text(root, person) or "", "aliases")}
     else:
         tokens = (name_display or "").split()
         if not tokens:
             raise CoreError("E_SCHEMA", "match needs --person or a non-empty --name-display")
-        key = pl.first_key(tokens[0])
+        first = tokens[0]
     clusters = []
     for anchor, view in open_clusters(state).items():
         written = []
@@ -1320,7 +1434,7 @@ def match_clusters(root: Path, person: str | None = None, name_display: str | No
             written.append((occ.get("name_display") or "", full))
         if aliases and any(pl._norm_words(full or display) in aliases for display, full in written):
             reason = "alias"
-        elif any(display.split() and pl.first_key(display.split()[0]) == key for display, _ in written):
+        elif any(display.split() and pl.share_key(display.split()[0], first) for display, _ in written):
             reason = "first_key"
         else:
             continue
@@ -1417,7 +1531,7 @@ def place_markers_op(root: Path, doc, state: State | None = None) -> dict:
 
 def cmd_place_markers(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return place_markers_op(root, _load_json_file(args.json_file))
 
 
@@ -1532,7 +1646,7 @@ def fix_people_values(root: Path) -> dict:
 
 def cmd_fix_people_values(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return fix_people_values(root)
 
 
@@ -1764,6 +1878,20 @@ def _check_dismissal(anchor: str, texts: dict, view: "ClusterView") -> None:
                     "dismissal cannot be proposed — offer to open the record instead")
 
 
+def _check_namesakes(root: Path, state: State, anchor: str, texts: dict, view: "ClusterView") -> None:
+    """The text names, by surname or registry id, everybody of `same_record`
+    who has a surname, one with letters in it: an owner who is not told of the other one answers about the
+    wrong person."""
+    said = " ".join([texts["proposal"], texts["context"], *texts["evidence"], *texts["competitors"]])
+    words = [part for m in pl.TEXT_WORD_RE.finditer(said) for part in {m.group(0), *m.group(0).split("-")}]
+    ids = set(re.findall(pl._PID_CHARS, said))
+    left_out = [o["name"] for o in same_record(root, state, view)
+                if any(ch.isalpha() for ch in o.get("surname") or "") and o.get("id") not in ids and not any(pl.writes_surname(word, o["surname"]) for word in words)]
+    if left_out:
+        raise CoreError("E_TEXT_NAMESAKE", f"{anchor}: the same record holds others of this first name, and the "
+                                           "text does not name them", namesakes=left_out)
+
+
 def _validate_texts(anchor: str, texts) -> dict:
     ok = (isinstance(texts, dict) and texts.get("suggested_action") in SUGGESTED_ACTIONS
           and isinstance(texts.get("proposal"), str) and texts["proposal"].strip()
@@ -1989,8 +2117,9 @@ def link_mechanical(root: Path, by: str) -> dict:
     stranger — and that is a claim the base would then carry as fact.
 
     Two groups become one only when every surname of the one is every surname of
-    the other, no text or record tells them apart, and no `unlink` has: a chain
-    of near spellings, or a new mention, never joins what was split."""
+    the other, no name of the one is another person's for the other
+    (`people_lib.two_people`), no text or record tells them apart, and no `unlink` has: a
+    chain of near spellings, or a new mention, never joins what was split."""
     snapshot = journal_snapshot(root)  # before the plan, or it guards nothing
     state = load_state(root)
     parted = pl.parted_pairs(state.folded.decisions)
@@ -2006,6 +2135,8 @@ def link_mechanical(root: Path, by: str) -> dict:
             continue  # без фамилии механика не решает
         by_first.setdefault(first, []).append({
             "anchor": anchor, "stems": {pl.surname_stem(s) for s in surnames},
+            "names": {pl.occurrence_name(o)[:2] for c in state.folded.cluster_of(anchor)
+                      for o in state.by_cid.get(c, []) if pl.occurrence_name(o)[0]},
             "members": state.folded.cluster_of(anchor) if parted else frozenset(view.members),
             "places": {(o.get("record_id"), c.rsplit("-", 1)[0]): c for c in view.members
                        for o in state.by_cid[c] if o.get("record_id")},
@@ -2014,6 +2145,7 @@ def link_mechanical(root: Path, by: str) -> dict:
 
     def one_person(a: dict, b: dict) -> bool:
         return (all(pl.same_surname(p, q) for p in a["stems"] for q in b["stems"])
+                and not any(pl.two_people(*p, *q) for p in a["names"] for q in b["names"])
                 # One record gave the same name two numbers: it heard two people.
                 and all(b["places"].get(place, cid) == cid for place, cid in a["places"].items())
                 and not (a["proposed"] & b["excluded"] or b["proposed"] & a["excluded"])
@@ -2030,7 +2162,7 @@ def link_mechanical(root: Path, by: str) -> dict:
                 continue
             decisions += plan_link(root, "link", home["anchor"], group["anchor"], by, False,
                                    "одна фамилия при одном имени", state=state, parted=parted)
-            for key in ("stems", "members", "proposed", "excluded"):
+            for key in ("stems", "names", "members", "proposed", "excluded"):
                 home[key] = home[key] | group[key]
             home["places"] = {**home["places"], **group["places"]}
     if decisions:
@@ -2040,7 +2172,7 @@ def link_mechanical(root: Path, by: str) -> dict:
 
 def cmd_link_mechanical(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return link_mechanical(root, args.by)
 
 
@@ -2142,6 +2274,7 @@ def cmd_queue_plan(args) -> dict:
                      if a in clusters and item_outdated(item, clusters[a], prior_answer(state, clusters[a])))
     families, _ = _families(clusters)
     people = People(root, state)
+    records, retired = person_records(root, state), retired_ids(root)
     eligible = {e["anchor"] for e in creatable(root, state, clusters)}
     entries = []
     for anchor in plan["render"] + rewrite:
@@ -2157,6 +2290,10 @@ def cmd_queue_plan(args) -> dict:
                          if state.candidate_state(c).proposal), None)
         if proposal is not None:
             entry["proposal_evidence"] = proposal.proposal_evidence
+        entry["why"] = why_open(state, view, records, retired)
+        namesakes = same_record(root, state, view)
+        if namesakes:
+            entry["same_record"] = namesakes
         if anchor in plan["render"]:
             near = [clusters[a] for a in families[name_family(view)] if a != anchor and _comparable(view, clusters[a])]
             near.sort(key=_answerable)
@@ -2165,6 +2302,81 @@ def cmd_queue_plan(args) -> dict:
         entries.append(entry)
     return {**plan, "rewrite": rewrite, "clusters": entries,
             "people": people.cards({p for e in entries for p in e["compatible"] + [e.get("proposal")] if p})}
+
+
+def same_record(root: Path, state: State, view: ClusterView) -> list[dict]:
+    """Everybody else the records of this item know by the same first name:
+    mentions in any state and registry people of `people:`, each once, with the
+    surname and the registry id when there is one. A question that calls somebody
+    the only one of that name is checked against this. The owner is not listed, and
+    a forgotten person is not brought back."""
+    written = (view.display or "").split()
+    records = {o["record_id"]: (o.get("files") or [None])[0] for o in view.occurrences if o.get("record_id")}
+    if not written or not records:
+        return []
+    resolve = successor_resolver(root)
+    found: dict[str, dict] = {}
+
+    def add(name: str, surname: str | None, pid: str | None = None) -> None:
+        found.setdefault(pid or pl._norm_words(name), {
+            "name": name, **({"surname": surname} if surname else {}), **({"id": pid} if pid else {})})
+
+    def add_person(pid: str | None) -> bool:
+        pid = live_person(state, resolve, pid)
+        if pid is None:
+            return False
+        tokens = state.row(pid).cells.get("Name", "").split() or [pid]
+        add(" ".join(tokens), tokens[-1] if len(tokens) > 1 else None, pid)
+        return True
+
+    for rel in dict.fromkeys(records.values()):
+        text = pl._safe_text(root, rel) if rel else None
+        for pid in pl._safe_items(text or "", "people"):
+            row = state.row(live_person(state, resolve, pid) or "")
+            if row is not None and pl.share_key(written[0], (row.cells.get("Name", "").split() or [""])[0]):
+                add_person(pid)
+    for cid, occs in state.by_cid.items():
+        cstate = state.candidate_state(cid)
+        if cid in view.members or cstate.state == "FORGOTTEN":
+            continue
+        for occ in occs:
+            first, surname, display = pl.occurrence_name(occ)
+            if occ.get("record_id") not in records or not first or not pl.share_key(written[0], first):
+                continue
+            if cstate.state != "ATTACHED" or not add_person(cstate.pid):
+                add(display or occ["name_display"], surname)
+    return list(found.values())
+
+
+def why_open(state: State, view: ClusterView, people: list[pl.PersonRecord], retired: list[str]) -> list[str]:
+    """Why nobody but the owner settles this: the rules of recognition and of
+    automatic creation that failed, in words an item is written from. `policy` when
+    none did."""
+    whole = state.folded.cluster_of(view.anchor)
+    occurrences = [o for cid in sorted(whole) for o in state.by_cid.get(cid, [])]
+    names = {(first, surname) for first, surname, _ in map(pl.occurrence_name, occurrences) if first and surname}
+    failed = {rule for group in (whole, frozenset(view.members))
+              for rule in _eligibility(state, group, people, retired)["failed_rules"]}
+    wholes = {pl.whole_name(o) for o in occurrences if pl.occurrence_name(o)[1]}
+    answers = {name: [pl.compare_names(*name, p) for p in people] for name in wholes}
+    same = any(found.count("same") > 1 for found in answers.values())
+    ask = pl.two_full_names(occurrences) or any("ask" in found for found in answers.values())
+    settled = any(answer in ("same", "ask") for found in answers.values() for answer in found)
+    relative = any(pl.person_keys(p.name)[1] == pl.surname_stem(surname)
+                   and not pl.share_key(first, p.name.split()[0])
+                   for first, surname in names for p in people if len(p.name.split()) > 1)
+    flagged = any((o.get("flags") or {}).get(flag) for o in occurrences for flag in pl.R7_FLAGS)
+    why = [reason for reason, holds in (
+        ("no_surname", not names),
+        ("several_people", same),
+        ("different_full_name", ask),
+        ("surname_differs", "R4" in failed and not settled),
+        ("role_conflict", "R6" in failed),
+        ("flagged", flagged),
+        ("relative", relative),
+        ("forgotten_person", "R5" in failed),
+        ("not_enough_known", bool(names) and not failed.isdisjoint(("R1", "R2", "R8")))) if holds]
+    return why or ["policy"]
 
 
 # How many mentions of the same name M3 compares with one new item.
@@ -2214,15 +2426,16 @@ class People:
 
     def __init__(self, root: Path, state: State):
         self.root, self.state = root, state
-        self.keys = {row.id: pl.first_key(row.cells["Name"].split()[0])
-                     for row in state.rows if row.cells.get("Name", "").split()}
+        self.firsts = {row.id: row.cells["Name"].split()[0]
+                       for row in state.rows if row.cells.get("Name", "").split()}
 
     def compatible(self, view: ClusterView) -> list[str]:
-        family = name_family(view)
-        return sorted(pid for pid, key in self.keys.items() if key == family)
+        """Everybody whose first name may be the one written."""
+        written = (view.display or "").split()
+        return sorted(pid for pid, first in self.firsts.items() if written and pl.share_key(written[0], first))
 
     def _text(self, pid: str) -> str:
-        return pl._safe_text(self.root, profile_rel(pid)) or ""
+        return profile_text(self.root, pid) or ""
 
     def facts(self, pid: str) -> dict:
         """What M1 weighs of a person. Counters and mention lines are not here:
@@ -2249,7 +2462,7 @@ class People:
 
 def creatable(root: Path, state: State, clusters: dict[str, ClusterView]) -> list[dict]:
     """The clusters the automatic-creation rule accepts."""
-    people, retired = registry_people(root, state), retired_ids(root)
+    people, retired = person_records(root, state), retired_ids(root)
     out = []
     for anchor, view in clusters.items():
         # R1 needs a mention captured by process; history is most of a converted base.
@@ -2281,12 +2494,12 @@ def judgments(root: Path, state: State, clusters: dict[str, ClusterView]) -> tup
     resolve = successor_resolver(root)
     people = People(root, state)
     facts: dict[str, dict] = {}
-    made: dict[str, set[str]] = {}
+    made: set[str] = set()
     for d in pl.live_decisions(state.folded.decisions):
         if d.get("action") == "create" and d.get("basis") == "rule":
             pid = live_person(state, resolve, d.get("target"))
-            if pid is not None and pid in people.keys:
-                made.setdefault(people.keys[pid], set()).add(pid)
+            if pid is not None:
+                made.add(pid)
     asked: list[tuple[tuple, dict]] = []
     answered = 0
     for anchor, view in clusters.items():
@@ -2294,7 +2507,7 @@ def judgments(root: Path, state: State, clusters: dict[str, ClusterView]) -> tup
         wanted = {live_person(state, resolve, pid) for pid, basis in proposals if basis == "legacy"} - {None}
         if not proposals:
             stems = {pl.surname_stem(s) for s in (pl.occurrence_name(o)[1] for o in view.occurrences) if s}
-            for pid in made.get(name_family(view), ()):
+            for pid in made.intersection(people.compatible(view)) if made else ():
                 own = pl.person_keys(state.row(pid).cells.get("Name", ""))[1]
                 if own is None or all(pl.levenshtein(own, stem) <= pl.SURNAME_DISTANCE_MAX for stem in stems):
                     wanted.add(pid)
@@ -2353,7 +2566,8 @@ def cmd_scan_plan(args) -> dict:
 
 def judge_verdicts(root: Path, verdicts, by: str) -> dict:
     """Write M1 verdicts, one after another. `same` attaches under
-    `attach_context: auto` and proposes under `journal`; `different` drops the
+    `attach_context: auto` and proposes under `journal` or when the names are a
+    question for the owner (`people_lib.is_question`); `different` drops the
     proposal of that person; `unknown` leaves everything as it is. What did not
     end in an attach is written down with what it was given on, so the question
     is not asked again until the mentions or the person change."""
@@ -2382,7 +2596,8 @@ def judge_verdicts(root: Path, verdicts, by: str) -> dict:
                 refuse_undone(view.anchor, any(pl.taken_back(state.candidate_state(c), pid, resolve)
                                                for c in view.members))
                 raise CoreError("E_EXCLUDED", f"the text of {view.anchor} excludes {pid}")
-            if v["verdict"] == "same" and auto:
+            mentions = [o for c in members for o in state.by_cid[c]]
+            if v["verdict"] == "same" and auto and not pl.is_question(person_records(root, state), mentions, pid):
                 try:
                     decisions = plan_attach(root, members, pid, "context", by, v["evidence"])
                     commit(root, decisions, snapshot, count=False)
@@ -2410,7 +2625,7 @@ def judge_verdicts(root: Path, verdicts, by: str) -> dict:
 
 def cmd_judge(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return judge_verdicts(root, _load_json_file(args.json_file), args.by)
 
 
@@ -2435,7 +2650,8 @@ def round_plan(root: Path, size: int, out_dir: Path) -> dict:
     lint run between rounds and never asks what the last answer settled.
 
     The mentions go to one file per name outside the base: together they are far
-    more than one reader can hold, and each name is judged on its own."""
+    more than one reader can hold, and each name is judged on its own. `item` is the
+    queue item of the name; when several are open, `items` lists them all."""
     if size < 1:
         raise CoreError("E_SCHEMA", "--size must be a positive number")
     base, out_dir = root.resolve(), out_dir.resolve()
@@ -2445,7 +2661,10 @@ def round_plan(root: Path, size: int, out_dir: Path) -> dict:
     clusters = open_clusters(state)
     policy, _ = pl.load_policy(root)
     families, mentions = _families(clusters)
-    items = {name_family(clusters[s]): s for s in sorted(_open_cluster_subjects(root)) if s in clusters}
+    items: dict[str, list[str]] = {}
+    for subject in sorted(_open_cluster_subjects(root)):
+        if subject in clusters:
+            items.setdefault(name_family(clusters[subject]), []).append(subject)
     ordered: list[tuple[tuple, str]] = []
     held_back = 0
     for family, anchors in families.items():
@@ -2461,8 +2680,10 @@ def round_plan(root: Path, size: int, out_dir: Path) -> dict:
     names = []
     for number, (_, family) in enumerate(ordered[:size], 1):
         views = [clusters[a] for a in families[family]]
+        subjects = items.get(family) or [None]
         entry = {"name": views[0].display.split()[0], "mentions": mentions[family],
-                 "clusters": len(views), "item": items.get(family),
+                 "clusters": len(views), "item": subjects[0],
+                 **({"items": subjects} if len(subjects) > 1 else {}),
                  "prior": next((p for p in (prior_answer(state, v) for v in views) if p != "none"), "none"),
                  "file": f"name-{number:03d}.json"}
         pl._write_text(out_dir / entry["file"], json.dumps(
@@ -2535,6 +2756,7 @@ def plan_render_queue(root: Path, texts_doc) -> tuple[dict[str, str], list[str],
                 missing.append(anchor)
                 continue
             _check_dismissal(anchor, entry, view)
+            _check_namesakes(root, state, anchor, entry, view)
             rewrites[anchor] = _with_carried_fields(item_lines(date, view, entry, prior), item)
         else:
             if anchor not in planned:
@@ -2548,6 +2770,7 @@ def plan_render_queue(root: Path, texts_doc) -> tuple[dict[str, str], list[str],
             new_items.append(anchor)
             entry = _validate_texts(anchor, entry)
             _check_dismissal(anchor, entry, view)
+            _check_namesakes(root, state, anchor, entry, view)
             rewrites[anchor] = item_lines(date, view, entry, prior)
     if missing:
         raise CoreError("E_TEXTS_MISSING", "clusters whose item must be written have no texts",
@@ -2659,7 +2882,7 @@ def plan_render_queue(root: Path, texts_doc) -> tuple[dict[str, str], list[str],
 
 def cmd_render_queue(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     docs, rendered, archived = plan_render_queue(root, _load_json_file(args.texts_file))
     for rel, key in ((QUEUE_REL, "queue"), (ARCHIVE_REL, "archive")):
         path = root / rel
@@ -2679,8 +2902,7 @@ def person_records(root: Path, state: State) -> list[pl.PersonRecord]:
     """Live rows with their learned aliases, plus the owner (recognition skips it)."""
     records = []
     for row in state.rows:
-        path = root / profile_rel(row.id)
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        text = profile_text(root, row.id) or ""
         records.append(pl.PersonRecord(row.id, row.cells.get("Name", ""),
                                        aliases=tuple(pl._safe_items(text, "aliases"))))
     records += [p for p in registry_people(root, state) if p.owner]
@@ -2809,7 +3031,7 @@ def cmd_create_eligible(args) -> dict:
     state = load_state(root)
     if args.anchor not in state.by_cid:
         raise CoreError("E_UNKNOWN_CANDIDATE", f"{args.anchor} is not in the occurrence buffer")
-    return _eligibility(state, state.folded.cluster_of(args.anchor), registry_people(root, state), retired_ids(root))
+    return _eligibility(state, state.folded.cluster_of(args.anchor), person_records(root, state), retired_ids(root))
 
 
 def _eligibility(state: State, members, people: list[pl.PersonRecord], retired: list[str]) -> dict:
@@ -2859,7 +3081,7 @@ def plan_link(root: Path, action: str, cid: str, target: str, by: str, role_conf
 
 def cmd_link(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_link(root, args.command, args.candidate, args.target, args.by,
                           args.role_conflict == "true", args.evidence)
@@ -2888,7 +3110,7 @@ def plan_propose(root: Path, cid: str, pid: str, basis: str, by: str, evidence: 
 
 def cmd_propose(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     snapshot = journal_snapshot(root)
     decisions = plan_propose(root, args.candidate, args.person, args.basis, args.by, args.evidence)
     if not decisions:
@@ -2968,8 +3190,7 @@ def append_occurrence(root: Path, obj) -> dict:
                             f"{cid} already belongs to record {existing.get('record_id')}")
 
     if ordered["captured_by"] == "process":
-        first, surname, _ = pl.occurrence_name(ordered)
-        if names_owner(registry_people(root, load_state(root)), first, surname):
+        if names_owner(registry_people(root, load_state(root)), *pl.whole_name(ordered)):
             raise CoreError("E_OWNER", f"«{ordered['name_display']}» is the owner of this base, not a candidate: "
                                        "their id goes into `people:`, without a marker")
         token = pl.marker(cid)
@@ -2985,7 +3206,7 @@ def append_occurrence(root: Path, obj) -> dict:
 
 def cmd_append_occurrence(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return append_occurrence(root, _load_json_file(args.json_file))
 
 
@@ -3015,7 +3236,7 @@ def apply_pending(root: Path) -> dict:
 
 def cmd_apply_pending(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return apply_pending(root)
 
 
@@ -3084,7 +3305,7 @@ def recount(root: Path) -> list[str]:
 
 def cmd_recount(args) -> dict:
     root = Path(args.root)
-    require_lock(root, args.lock)
+    require_lock(root, args.lock, getattr(args, "lock_token", None))
     return {"changed": recount(root)}
 
 
@@ -3098,6 +3319,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the zettelkasten/ root (default: this engine's)")
     locked = argparse.ArgumentParser(add_help=False, parents=[common])
     locked.add_argument("--lock", required=True, choices=sorted(LOCK_FILES))
+    locked.add_argument("--lock-token", help="the token `locks.py acquire` printed")
 
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3157,7 +3379,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.set_defaults(handler=cmd_index)
 
-    p = sub.add_parser("recognize", parents=[common], help="exact and compatible people for a written name")
+    p = sub.add_parser("recognize", parents=[common], help="who a written name may be: exact, compatible, and ask, whom only the owner settles")
     p.add_argument("--name-display", required=True)
     p.add_argument("--surname")
     p.add_argument("--json", action="store_true")
@@ -3182,7 +3404,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=cmd_link_mechanical)
 
     p = sub.add_parser("queue-plan", parents=[common],
-                       help="which clusters reach the queue now, in which order, with what their texts need")
+                       help="which clusters reach the queue now, in which order, with what their texts need: "
+                            "why each is a question and who else of that name is in its record")
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=cmd_queue_plan)
 
@@ -3198,7 +3421,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=cmd_judge)
 
     p = sub.add_parser("round-plan", parents=[common],
-                       help="the next names to ask the owner about, each with every open mention")
+                       help="the next names to ask the owner about, each with every open mention and queue item")
     p.add_argument("--size", type=int, default=20)
     p.add_argument("--out", required=True, help="directory outside the base for one file per name")
     p.set_defaults(handler=cmd_round_plan)
@@ -3237,13 +3460,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=cmd_check)
 
-    p = sub.add_parser("render-queue", parents=[common], help="write person-cluster items and archive closed ones")
+    p = sub.add_parser("render-queue", parents=[common], help="write person-cluster items and archive closed ones; refuses a text silent about a namesake")
     p.add_argument("--lock", required=True, choices=("lint",))
+    p.add_argument("--lock-token")
     p.add_argument("--texts-file", required=True)
     p.set_defaults(handler=cmd_render_queue)
 
     p = sub.add_parser("forget", parents=[common], help="remove a person the owner does not keep")
     p.add_argument("--lock", required=True, choices=("resolve",))
+    p.add_argument("--lock-token")
     p.add_argument("--person", required=True)
     p.add_argument("--reason", required=True)
     p.set_defaults(handler=cmd_forget)
@@ -3260,6 +3485,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("fix-people-values", parents=[common], help="repair people: values that name no identity")
     p.add_argument("--lock", required=True, choices=("lint",))
+    p.add_argument("--lock-token")
     p.set_defaults(handler=cmd_fix_people_values)
 
     p = sub.add_parser("apply-pending", parents=[locked], help="finish decisions whose edits did not land")

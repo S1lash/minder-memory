@@ -12,13 +12,17 @@ disable-model-invocation: false
 
 # /minder:mem:source-add — Register a New Source
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Single-purpose skill that adds a source-type to the engine's whitelist.
 After this skill returns, the next `/minder:mem:process` run will scan the new
 inbox folder automatically — no further configuration required.
-
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md` — файл описывает current behavior без
-version/phase/rename-history narratives.
 
 ## When to invoke
 
@@ -32,7 +36,7 @@ Do **not** invoke for:
   (`notes` or `crafted` are usually right).
 - Renaming an existing source — that is a manual edit (rename folder
   + edit SOURCES.md row + grep referrers); intentionally not automated.
-- Retiring a source — manual: move the row to `## Deprecated Sources` and populate the `Reason` cell per Archive Contract Form B (`_system/docs/SYSTEM_CONFIG.md`). Empty `Reason` on a deprecated row surfaces as `archive-reason-missing` CLARIFICATION on next `/minder:mem:lint` Scan G.2.
+- Retiring a source — manual: move the row to `## Deprecated Sources` and populate the `Reason` cell per Archive Contract Form B (`_system/docs/lifecycle.md → Form by entity shape`). Empty `Reason` on a deprecated row surfaces as `archive-reason-missing` CLARIFICATION on next `/minder:mem:lint` Scan G.2.
 
 ## Arguments (all optional — skill prompts when missing)
 
@@ -121,9 +125,7 @@ In order:
    | {id} | `_sources/inbox/{id}/` | {family} | {layout} | {default-domain} | {skip-subdirs or "—"} | {description} | {status} |
    ```
 
-3. **Update `Last Updated`** field at the top of SOURCES.md to today's ISO date (`YYYY-MM-DD`).
-
-All three writes happen as separate filesystem operations — there is no transaction. If step 2 fails after step 1 already created folders, the next invocation must detect the orphan folders and continue from where it left off (idempotency, see Step 5).
+The writes happen as separate filesystem operations — there is no transaction. If step 2 fails after step 1 already created folders, the next invocation must detect the orphan folders and continue from where it left off (idempotency, see Step 5).
 
 ## Step 5: Idempotency Contract
 
@@ -149,7 +151,7 @@ Next: drop input files into _sources/inbox/{id}/ and run /minder:mem:process.
 ## What this skill does NOT do
 
 - **Never edits any other SKILL.md** — the engine is decoupled from per-source IDs by design. If a downstream skill needs source-specific behaviour, that behaviour lives as a column on SOURCES.md, not as code.
-- **Never edits CONCEPT.md / SYSTEM_CONFIG.md / FOLDERS.md** — those describe the layout in source-agnostic terms.
+- **Never edits CONCEPT.md / FOLDERS.md / a document of `_system/docs/`** — those describe the layout in source-agnostic terms.
 - **Never moves or processes files** — input handling is `/minder:mem:process`'s job.
 - **Never deprecates or removes sources** — deprecation is manual to enforce a deliberate audit-trail entry.
 - **Never modifies the deny-by-default `.engine-manifest.yml`** — owner data layer (`_sources/inbox/`, `_sources/processed/`) stays in the manifest's `exclude:` list.
@@ -163,7 +165,7 @@ Next: drop input files into _sources/inbox/{id}/ and run /minder:mem:process.
 
 ## Locks
 
-This skill writes only to a registry row + two `.gitkeep` files. It is **not** in the cross-skill mutex set (the matrix in `_system/docs/SYSTEM_CONFIG.md`), because:
+This skill writes only to a registry row + two `.gitkeep` files. It is **not** in the cross-skill mutex set (`_system/docs/locks.md`), because:
 
 - It does not scan inbox content.
 - It does not touch system state files (`_system/state/*`, logs, batches).

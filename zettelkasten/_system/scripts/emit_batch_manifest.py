@@ -51,14 +51,18 @@ from pathlib import Path
 
 from _common import (
     ALLOWED_DOMAINS,
-    AUDIENCE_CANONICAL,
+    EMITTED_CONCEPT_TYPES,
+    accepted_audiences,
+    accepted_domains,
     expand_domain_entry,
     normalize_audience_tag,
     normalize_concept_list,
     normalize_concept_name,
     normalize_domain,
-    parse_extensions_table,
+    read_extensions,
+    read_source_registry,
     repo_root,
+    sources_registry_path,
     configure_std_streams,
 )
 
@@ -95,7 +99,8 @@ def canonical_processor(value) -> str | None:
     return None
 
 # Major version this emitter / consumer pair speaks. Bump only on
-# breaking schema changes (per ARCHITECTURE.md §8.12.2). Manifests
+# breaking schema changes, per the SemVer rules in
+# `manifest-schema/README.md` → «Evolution rules (SemVer)». Manifests
 # with a different major are rejected — minor drift is forward-compat
 # via section_extras.
 SUPPORTED_FORMAT_MAJOR = 2
@@ -149,7 +154,7 @@ EMPTY_REQUIRED_SECTION: dict[str, object] = {
 }
 
 # Empty-shorthand reconciliation. The accumulator inside Claude-driven
-# /minder:mem:process sometimes emits `tier1_objects.tasks: []` (and friends) as
+# /minder:mem:process sometimes emits `tier1_objects.tasks: []` (and its sibling lists) as
 # a literal empty list when no entities exist, instead of the canonical
 # `{"created": [], "updated": []}` envelope the schema declares.
 # The schema (manifest-schema/v2.json) is strict on the sectioned shape,
@@ -174,8 +179,8 @@ TIER2_SUBSECTION_KEYS: frozenset[str] = frozenset({
 })
 
 # Legacy concept-type aliases — historical /minder:mem:process emissions used
-# wider vocabulary than the schema's 17-value enum. Mapping to the
-# closest canonical value; the original is preserved under
+# wider vocabulary than the emitted concept types. Mapping to the
+# closest emitted type; the original is preserved under
 # section_extras.legacy_type so the audit chain stays recoverable.
 # Types NOT in this map and NOT in the enum fail-safe to `other` (see
 # process_concepts_upserts) — the producer never emits a non-enum
@@ -272,13 +277,14 @@ LEGACY_CONCEPT_TYPE_ALIASES: dict[str, str] = {
     "business_event": "event",
     # → constraint (a blocker)
     "psychological_barrier": "constraint",
-    # → other (genuinely unclassifiable in the 17-value enum)
+    # → other (genuinely unclassifiable among the emitted types)
     "task": "other",
     "setting": "other",
 }
 
 # Legacy tier2.tasks → tier1.tasks relocation. Owner tasks belong in
-# tier1_objects.tasks (per ARCHITECTURE.md three-tier model). The
+# tier1_objects.tasks — tier1 holds first-class typed objects
+# (`manifest-schema/README.md → What is in the manifest`). The
 # /minder:mem:process accumulator historically misrouted them under
 # tier2_objects.tasks (tier2 is for typed registries: inventory,
 # wardrobe, lens-observation). Producer relocates with
@@ -290,23 +296,16 @@ TIER2_TO_TIER1_OWNERSHIP_MAP: dict[str, str] = {
     "waiting": "WAITING",
 }
 
-CONCEPT_TYPE_ENUM: frozenset[str] = frozenset({
-    "theme", "tool", "decision", "idea", "event", "organization",
-    "skill", "technical", "location", "emotion", "goal", "value",
-    "preference", "constraint", "algorithm", "fact", "other",
-})
+# The concept types a manifest may carry: the registry's emitted set
+# (`_system/registries/CONCEPT_TYPES.md`, read through `_common`).
+CONCEPT_TYPE_ENUM: frozenset[str] = EMITTED_CONCEPT_TYPES
 
-# Folder-prefix → SOURCES.md source_type inference for the
-# `sources_processed` coercion. Bare-string entries from the
-# Claude-driven accumulator are wrapped into structured
-# `source_entry` objects with source_type inferred from the path. Keys
-# are checked longest-prefix first; unmatched paths fall through to
-# `unknown` (counted in stats).
-SOURCE_TYPE_PREFIX_MAP: tuple[tuple[str, str], ...] = (
-    ("_sources/processed/garmin/", "garmin-daily"),
-    ("_sources/processed/plaud/", "plaud-transcript"),
-    ("_sources/processed/claude-sessions/", "claude-session"),
-)
+# `sources_processed[].source_type` is a source id of the clone's own
+# `SOURCES.md` or `unknown`: the `<id>` segment of `_sources/processed/<id>/`
+# when that id is in the registry. The registry is the one home of the ids;
+# nothing here restates them.
+_PROCESSED_SOURCE_RE = re.compile(r"(?:^|/)_sources/processed/([^/]+)/")
+UNKNOWN_SOURCE_TYPE = "unknown"
 
 # Privacy-trio defaults. Applied when any of origin / audience_tags /
 # is_sensitive is missing on an entity-list entry (see
@@ -449,39 +448,11 @@ class ManifestValidationError(Exception):
     """
 
 
-def parse_audience_extensions(path: Path) -> set[str]:
-    """Mirror of `lint_concept_audit.parse_audience_extensions`. Returns
-    the set of active extension tags from AUDIENCES.md, or empty if the
-    file is missing / malformed.
-    """
-    if not path.exists():
-        return set()
-    import re
-    text = path.read_text(encoding="utf-8")
-    m = re.search(
-        r"<!-- BEGIN extensions -->(.*?)<!-- END extensions -->",
-        text, re.DOTALL,
-    )
-    if not m:
-        return set()
-    extensions: set[str] = set()
-    for line in m.group(1).splitlines():
-        if not line.strip().startswith("|"):
-            continue
-        if "---" in line:
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 3:
-            continue
-        tag, _added, status = cells[0], cells[1], cells[2]
-        if not tag or tag.lower() == "tag":
-            continue
-        if tag.startswith("_(") or tag in {"—", "-"}:
-            continue
-        if status.lower().startswith("deprecated"):
-            continue
-        extensions.add(tag)
-    return extensions
+class EveryLabel(frozenset):
+    """Accepts any label: with no readable registry nobody can say which is not one."""
+
+    def __contains__(self, label) -> bool:
+        return True
 
 
 def normalise_domain_list(
@@ -537,10 +508,10 @@ def normalise_domain_list(
 
 
 def coerce_domain_singular(
-    value, accept_set: set[str], events: list[dict], path: str,
+    value, events: list[dict], path: str,
 ) -> str | None:
-    """Singular `domain:` (constitution principles) → return value if in
-    accept set, else None (caller decides what to do; `validate_manifest`
+    """Singular `domain:` (constitution principles) → return value if it is one
+    of the engine's words, whatever labels notes may carry, else None (caller decides what to do; `validate_manifest`
     will catch missing required fields). Emits autofix event on normalise
     success, drop event on failure.
 
@@ -551,10 +522,10 @@ def coerce_domain_singular(
     drop, not to guess a default that would later contradict the
     principle's id-prefix (`{type}-{domain}-{NNN}`).
     """
-    if isinstance(value, str) and value in accept_set:
+    if isinstance(value, str) and value in ALLOWED_DOMAINS:
         return value
     norm = normalize_domain(value) if isinstance(value, str) else None
-    if norm is not None and norm in accept_set:
+    if norm is not None and norm in ALLOWED_DOMAINS:
         events.append({
             "fix_id": "domain-normalise-autofix",
             "field_path": path, "before": value, "after": norm,
@@ -739,43 +710,61 @@ def process_concepts_upserts(
     return kept
 
 
-def infer_source_type(path: str) -> str | None:
-    """Return the SOURCES.md source_type for a `_sources/processed/...`
-    path, or None if no prefix matches. Conservative — callers map
-    None to `unknown` and bump the stats counter.
+def infer_source_type(path: str, source_ids=None) -> str | None:
+    """The source id a `_sources/processed/<id>/...` path was processed under,
+    or None when the path has no such segment or `<id>` is not an ID in the
+    clone's `SOURCES.md` (any of its sources tables, deprecated ones included,
+    so history stays valid). Callers map None to `unknown`.
+
+    `source_ids` defaults to the registry of the current base
+    (`<base>/_system/registries/SOURCES.md`).
     """
     if not isinstance(path, str):
         return None
-    for prefix, source_type in SOURCE_TYPE_PREFIX_MAP:
-        if path.startswith(prefix):
-            return source_type
-    return None
+    match = _PROCESSED_SOURCE_RE.search(path.replace("\\", "/"))
+    if match is None:
+        return None
+    if source_ids is None:
+        source_ids = read_source_registry(sources_registry_path())
+    segment = match.group(1)
+    return segment if segment in source_ids else None
 
 
 def coerce_sources_processed(
     data: dict, events: list[dict], stats: dict,
 ) -> None:
     """Coerce `sources_processed[i]` bare strings into `source_entry`
-    objects with inferred `source_type`. Mixed lists of strings + dicts
-    are handled in place — dict entries pass through untouched.
+    objects whose `source_type` is a `SOURCES.md` id or `unknown`.
 
     Schema requirement: each item must be an object with `path`. Bare
     strings violate this; the producer accumulator occasionally emits
-    raw paths instead of structured entries.
+    raw paths instead of structured entries. A dict entry whose `path`
+    resolves to a registry id gets that id as its `source_type` — the
+    producer reconciling its own output; any other dict passes through.
     """
     raw = data.get("sources_processed")
     if not isinstance(raw, list):
         return
+    source_ids = read_source_registry(sources_registry_path())
     coerced: list = []
     unknown = 0
     for i, item in enumerate(raw):
         if isinstance(item, dict):
+            resolved = infer_source_type(item.get("path"), source_ids)
+            if resolved is not None and item.get("source_type") != resolved:
+                events.append({
+                    "fix_id": "sources-processed-source-type-autofix",
+                    "field_path": f"$.sources_processed[{i}].source_type",
+                    "before": item.get("source_type"), "after": resolved,
+                    "reason": "registry-id-from-path",
+                })
+                item = {**item, "source_type": resolved}
             coerced.append(item)
             continue
         if isinstance(item, str):
-            source_type = infer_source_type(item)
+            source_type = infer_source_type(item, source_ids)
             if source_type is None:
-                source_type = "unknown"
+                source_type = UNKNOWN_SOURCE_TYPE
                 unknown += 1
             new_entry = {
                 "path": item,
@@ -1585,9 +1574,7 @@ def walk_and_normalise(
                 # Singular `domain:` (constitution principles). Drop on
                 # failure rather than silently default — see
                 # coerce_domain_singular docstring.
-                norm = coerce_domain_singular(
-                    value, domain_accept, events, child_path,
-                )
+                norm = coerce_domain_singular(value, events, child_path)
                 if norm is None:
                     del node[key]
                 else:
@@ -1691,8 +1678,8 @@ def walk_and_normalise(
                 and isinstance(item, dict)
                 and item.get("is_hypothesis") is not True
             ):
-                # Lens output is hypothesis by definition (ARCHITECTURE
-                # §8.11.6 invariant 3 — schema `const: true`).
+                # Lens output is hypothesis by definition; the schema pins
+                # `const: true` (`manifest-schema/README.md → Epistemic markers`).
                 before_hyp = item.get("is_hypothesis")
                 item["is_hypothesis"] = True
                 events.append({
@@ -2110,32 +2097,14 @@ def main(argv: list[str] | None = None) -> int:
     audiences_path = args.audiences or (
         repo_root() / "_system" / "registries" / "AUDIENCES.md"
     )
-    if not audiences_path.exists():
-        # AUDIENCES.md missing → accept_set collapses to canonical 5
-        # only. Owner extensions are silently lost. This is recoverable
-        # (just re-emit after fixing the path) but worth a stderr line
-        # so the operator notices the regression.
-        sys.stderr.write(
-            f"emit_batch_manifest: warning: AUDIENCES.md not found at "
-            f"{audiences_path} — extensions table not loaded; "
-            f"accept_set limited to canonical 5\n"
-        )
-    audience_extensions = parse_audience_extensions(audiences_path)
-    audience_accept = set(AUDIENCE_CANONICAL) | audience_extensions
+    _, audience_problem = read_extensions(audiences_path, "tag")
+    audience_accept = accepted_audiences(repo_root(), audiences_path)
 
     domains_path = args.domains or (
         repo_root() / "_system" / "registries" / "DOMAINS.md"
     )
-    if not domains_path.exists():
-        sys.stderr.write(
-            f"emit_batch_manifest: warning: DOMAINS.md not found at "
-            f"{domains_path} — extensions table not loaded; "
-            f"accept_set limited to canonical 13\n"
-        )
-    domain_extensions = parse_extensions_table(
-        domains_path, canonical_blacklist=ALLOWED_DOMAINS,
-    )
-    domain_accept = set(ALLOWED_DOMAINS) | domain_extensions
+    _, domain_problem = read_extensions(domains_path, "domain")
+    domain_accept = EveryLabel() if domain_problem else accepted_domains(repo_root(), domains_path)
 
     events: list[dict] = []
     if not isinstance(data.get("stats"), dict):
@@ -2151,6 +2120,13 @@ def main(argv: list[str] | None = None) -> int:
     relocate_tier2_misplaced_sections(data, events, stats)
     coerce_sensitive_entities(data, events, stats)
     walk_and_normalise(data, audience_accept, domain_accept, events)
+    if domain_problem:
+        sys.stderr.write(f"emit_batch_manifest: warning: {domain_problem}; the manifest carries every "
+                         "domain as the note has it\n")
+    if audience_problem:
+        dropped = sorted({str(ev["before"]) for ev in events if ev["fix_id"] == "audience-tag-drop-autofix"})
+        sys.stderr.write(f"emit_batch_manifest: warning: {audience_problem}; left out of the manifest, and "
+                         f"kept in the notes: {', '.join(dropped) or 'nothing'}\n")
 
     try:
         validate_manifest(data)

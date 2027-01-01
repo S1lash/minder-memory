@@ -1,0 +1,87 @@
+{"version": 1,
+ "ticks": {"process": ["process", "maintain"], "lint": ["lint"], "agent-lens": ["agent-lens"], "roles": ["roles"], "content": ["content"]},
+ "routines": {
+  "process": {"skill": "minder-mem-process", "steps": [
+   {"id": "sources", "title": "Every transcript taken is accounted for", "phase": "start", "check": "process_sources", "do": "../integrations/skills/minder-mem-process/SKILL.md → Step 3: Process Files", "gate": null},
+   {"id": "self-review", "title": "Self-review of each transcript", "phase": "transcripts", "check": "self_review", "do": "../integrations/skills/minder-mem-process/SKILL.md → 3.7 Self-Review", "gate": "not_reprocess_corpus"},
+   {"id": "matcher", "title": "Concept matcher of each transcript", "phase": "transcripts", "check": "concept_matcher", "do": "../integrations/skills/minder-mem-process/SKILL.md → 3.4.5 Concept Matcher Subagent", "gate": null},
+   {"id": "alignment", "title": "Decisions checked against the constitution", "phase": "alignment", "check": "decision_alignment", "do": "../integrations/skills/minder-mem-process/SKILL.md → 3.7.5 Constitution Alignment Check", "gate": "not_reprocess_corpus"},
+   {"id": "log", "title": "Entry in log_process.md", "phase": "end", "check": "process_logged", "do": "../integrations/skills/minder-mem-process/SKILL.md → 3.9 System Updates", "gate": null},
+   {"id": "batch", "title": "Batch report, manifest and BATCH_LOG row", "phase": "batch", "check": "batch_artefacts", "do": "../integrations/skills/minder-mem-process/SKILL.md → Step 5.5: Batch Artifacts Write", "gate": null, "after_gate": true}
+  ]},
+  "maintain": {"skill": "minder-mem-maintain", "steps": [
+   {"id": "batches", "title": "Every waiting batch integrated", "phase": "start", "check": "maintain_batches", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Per-Batch Loop", "gate": null},
+   {"id": "threads", "title": "Threads that may be closing", "phase": "threads", "check": "thread_answers", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 5: Thread Closure Suggestion", "gate": "batch_waiting"},
+   {"id": "patterns", "title": "Patterns among recent decisions", "phase": "patterns", "check": "decision_patterns", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.5: Pattern", "gate": "batch_waiting"},
+   {"id": "current-context", "title": "CURRENT_CONTEXT.md", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7: CURRENT_CONTEXT Full Regen", "gate": "post_loop_due"},
+   {"id": "index", "title": "INDEX.md", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.6: INDEX.md Full Regen", "gate": "post_loop_due"},
+   {"id": "hub-maps", "title": "Derived chronological maps of hubs", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.7: Derived Chronological-Map Render", "gate": "post_loop_due"},
+   {"id": "content-map", "title": "CONTENT_MAP.md", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.8: Content Map Render", "gate": "post_loop_due"},
+   {"id": "cognitive-model-hub", "title": "Table of the cognitive-model hub", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.9: Cognitive-Model Hub Render", "gate": "post_loop_due"},
+   {"id": "tags", "title": "TAGS.md", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.10: Tag Registry Render", "gate": "post_loop_due"},
+   {"id": "hub-index", "title": "HUB_INDEX.md", "phase": "post-loop", "check": "maintain_render", "do": "../integrations/skills/minder-mem-maintain/SKILL.md → Step 7.11: HUB_INDEX Render", "gate": "post_loop_due"}
+  ]},
+  "lint": {"skill": "minder-mem-lint", "steps": [
+   {"id": "regeneration", "title": "Derived views of the constitution", "phase": "start", "check": "constitution_regenerated", "do": "python3 _system/scripts/regen_all.py", "gate": "real_run"},
+   {"id": "daily-context", "title": "Daily summaries", "phase": "start", "check": "daily_context", "do": "../integrations/skills/minder-mem-lint/SKILL.md → Step 5 — Lint Context Store — Daily Generation", "gate": "real_run"},
+   {"id": "monthly-context", "title": "Monthly summaries", "phase": "start", "check": "monthly_context", "do": "../integrations/skills/minder-mem-lint/SKILL.md → Step 6 — Lint Context Store — Monthly Generation", "gate": "real_run"},
+   {"id": "A.1", "title": "Broken wikilinks", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.1", "gate": "full_run"},
+   {"id": "A.2", "title": "Frontmatter schema normalization", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.2", "gate": "full_run"},
+   {"id": "A.3", "title": "Duplicate hub bullets", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.3", "gate": "full_run"},
+   {"id": "A.4", "title": "Duplicate back-refs in frontmatter threads: lists", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.4", "gate": "full_run"},
+   {"id": "A.5", "title": "Orphan files", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.5", "gate": "full_run"},
+   {"id": "A.6", "title": "INDEX heartbeat", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.6", "gate": "full_run"},
+   {"id": "A.6.1", "title": "Task aggregation reconciliation", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.6.1", "gate": "full_run"},
+   {"id": "A.6.2", "title": "Hub index completeness", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.6.2", "gate": "full_run"},
+   {"id": "A.6.3", "title": "Calendar aggregation reconciliation", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.6.3", "gate": "full_run"},
+   {"id": "A.7", "title": "Concept and audience-tag format autofix", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.7", "gate": "full_run"},
+   {"id": "A.8", "title": "Identity consistency — every surface of every registry identity", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.8", "gate": "full_run"},
+   {"id": "A.9", "title": "Hub frontmatter integrity", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.9", "gate": "full_run"},
+   {"id": "A.10", "title": "Portable filename backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.10", "gate": "full_run"},
+   {"id": "A.10a", "title": "Split-name backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.10a", "gate": "full_run"},
+   {"id": "A.11", "title": "Content markup canonicalization", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.11", "gate": "full_run"},
+   {"id": "A.12", "title": "Un-integrated batch backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.12", "gate": "full_run"},
+   {"id": "A.13", "title": "Tick telemetry backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.13", "gate": "full_run"},
+   {"id": "A.14", "title": "Dead-selector backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.14", "gate": "full_run"},
+   {"id": "A.15", "title": "Reverted-delivery backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.15", "gate": "full_real_run"},
+   {"id": "A.16", "title": "People backfill backstop", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only A.16", "gate": "full_run"},
+   {"id": "B.1", "title": "Stale thread detection per-status", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only B.1", "gate": "full_run"},
+   {"id": "B.2", "title": "Thread-hub linkage backfill", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only B.2", "gate": "full_run"},
+   {"id": "B.3", "title": "Orphan CLARIFICATIONS escalation", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only B.3", "gate": "full_run"},
+   {"id": "C.1", "title": "Consistency", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only C.1", "gate": null},
+   {"id": "C.2", "title": "Candidate resolution", "phase": "scans", "check": "lint_scan", "do": "../integrations/skills/minder-mem-lint/SKILL.md → C.2", "gate": "real_run"},
+   {"id": "D.1", "title": "Dedup scan", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only D.1", "gate": "full_scope"},
+   {"id": "D.2", "title": "Evidence Trail backfill", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only D.2", "gate": "full_scope"},
+   {"id": "D.3", "title": "Orphan notes", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only D.3", "gate": "full_run"},
+   {"id": "D.4", "title": "Stale hub vs fresh material", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only D.4", "gate": "full_run"},
+   {"id": "E.1", "title": "SOUL focus drift", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only E.1", "gate": "full_run"},
+   {"id": "F.1", "title": "Stale principles", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only F.1", "gate": "full_run"},
+   {"id": "F.2", "title": "Historical drift re-scan", "phase": "scans", "check": "lint_scan", "do": "../integrations/skills/minder-mem-lint/SKILL.md → F.2", "gate": "drift_due"},
+   {"id": "F.3", "title": "Candidate aggregation", "phase": "scans", "check": "lint_scan", "do": "../integrations/skills/minder-mem-lint/SKILL.md → F.3", "gate": "candidates_due"},
+   {"id": "F.4", "title": "Health metrics", "phase": "scans", "check": "lint_scan", "do": "../integrations/skills/minder-mem-lint/SKILL.md → F.4", "gate": "month_due"},
+   {"id": "F.5", "title": "LLM-judge merge", "phase": "scans", "check": "lint_scan", "do": "../integrations/skills/minder-mem-lint/SKILL.md → F.5", "gate": "full_real_run"},
+   {"id": "F.6", "title": "Core bloat watch", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only F.6", "gate": "full_run"},
+   {"id": "F.7", "title": "Evidence Trail compaction", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only F.7", "gate": "trail_due"},
+   {"id": "F.8", "title": "Cognitive-axes integrity", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only F.8", "gate": "full_run"},
+   {"id": "G.1", "title": "File-based entities: missing ## Archive Note", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only G.1", "gate": "full_run"},
+   {"id": "G.2", "title": "Registry-row entities: empty Reason cell", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only G.2", "gate": "full_run"},
+   {"id": "G.3", "title": "Bullet-list variant", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only G.3", "gate": "full_run"},
+   {"id": "G.4", "title": "Queue-based archival: missing required field", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only G.4", "gate": "full_run"},
+   {"id": "G.5", "title": "Lenses their runs have paused", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only G.5", "gate": "full_run"},
+   {"id": "H.1", "title": "Validate recent batches against schema", "phase": "scans", "check": "lint_scan", "do": "python3 _system/scripts/lint_scans.py run --fix --only H.1", "gate": "full_run"},
+   {"id": "publish", "title": "The findings in the queue", "phase": "end", "check": "findings_published", "do": "../integrations/skills/minder-mem-lint/SKILL.md → Publish — the findings become questions", "gate": "real_run"},
+   {"id": "log", "title": "Entry in log_lint.md", "phase": "end", "check": "lint_logged", "do": "../integrations/skills/minder-mem-lint/SKILL.md → Step 7 — Write log_lint.md Entry", "gate": "real_run"},
+   {"id": "auto-resolve", "title": "Nightly resolve of the queue", "phase": "end", "check": "clarifications_resolved", "do": "../integrations/skills/minder-mem-lint/SKILL.md → Step 7.5 — Dispatch", "gate": "real_run"},
+   {"id": "manifest", "title": "Batch manifest", "phase": "manifest", "check": "lint_manifest", "do": "../integrations/skills/minder-mem-lint/SKILL.md → Step 7.6 — Emit the batch manifest", "gate": "real_run", "after_gate": true}
+  ]},
+  "agent-lens": {"skill": "minder-mem-agent-lens", "steps": [
+   {"id": "lenses", "title": "Every due lens has its result", "phase": "start", "check": "lens_runs", "do": "../integrations/skills/minder-mem-agent-lens/SKILL.md → Step 5 — Per-Lens Execution", "gate": null}
+  ]},
+  "roles": {"skill": "minder-mem-roles", "steps": [
+   {"id": "roles", "title": "Every due role has its run line", "phase": "start", "check": "role_runs", "do": "none — a role is not run again", "gate": null}
+  ]},
+  "content": {"skill": "minder-mem-content", "steps": [
+   {"id": "themes", "title": "Every theme and live draft has its outcome", "phase": "start", "check": "draft_outcomes", "do": "../integrations/skills/minder-mem-content/SKILL.md → Mode: --maintain", "gate": null}
+  ]}
+ }
+}

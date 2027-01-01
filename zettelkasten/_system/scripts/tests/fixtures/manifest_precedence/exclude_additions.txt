@@ -1,0 +1,20 @@
+# The `exclude:` change PR1-D3 makes to `.engine-manifest.yml`, and the tracked
+# paths it moves into owner space. Read by
+# `test_manifest_classify.py::test_the_exclude_additions_move_exactly_their_own_paths`.
+#
+# `added:` / `removed:` are the entries the change adds and drops; the "before"
+# manifest is the live `exclude:` minus `added:` plus `removed:`. `flip:` lines
+# are the tracked paths that flip from not-owner to owner because of them,
+# derived from `git ls-files -z` filtered to the added entries: `.github/workflows/`
+# was already excluded, so its files do not flip. A path added later under an
+# added directory (e.g. `maintainer/`) flips too and needs no line here — the
+# test requires every flip to sit under an added entry, and every `flip:` line
+# to be among the flips.
+added: maintainer/
+added: presentation/
+added: .engine-migrations.jsonl
+added: .engine-migrations-applied
+added: .github/
+removed: .github/workflows/
+flip: .engine-migrations-applied
+flip: presentation/index.html

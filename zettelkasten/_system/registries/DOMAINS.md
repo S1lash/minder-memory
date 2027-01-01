@@ -1,5 +1,44 @@
 ---
 last_updated: 2026-05-02
+registry:
+  identity: the life-area value an entity's `domains:` (or a principle's `domain:`) carries
+  writers:
+    - scripts/lib/spec_sections.py   # the spec sections, and nothing else
+    - zettelkasten/_system/scripts/add_extension.py   # rows of `## Extensions`, run by /minder:mem:resolve-clarifications on the owner's yes
+  readers:
+    - zettelkasten/_system/scripts/_common.py
+    - zettelkasten/_system/scripts/emit_batch_manifest.py
+    - zettelkasten/_system/scripts/lint_concept_audit.py
+    - zettelkasten/_system/scripts/render_index.py
+    - zettelkasten/_system/scripts/rewrite_manifest_violations.py
+  completeness:
+    kind: closed
+  checked_by: check_registries
+  # Every heading of this file is in exactly one list. A spec section is
+  # engine text, byte-identical in every live file; an owner section is the
+  # owner's, to the next heading of its own level or higher.
+  spec_sections:
+    - "_preamble"
+    - "## Why a closed registry, not free-form vocabulary"
+    - "## What a domain means"
+    - "### The canonical thirteen"
+    - "#### Life context — where the activity happens"
+    - "#### Self & values — about me"
+    - "#### People — with whom"
+    - "#### Investments — active investment of energy / resources"
+    - "#### Practices — cross-cutting toolboxes"
+    - "### What a domain means for a principle"
+    - "### Why flat (no hierarchy)"
+    - "### Why `personal` exists alongside the granular labels"
+    - "### Why empty `[]` is allowed"
+    - "## Format (extensions)"
+    - "## Semantics"
+    - "## On violation — autonomous resolution"
+    - "## Heuristics for novel cases"
+    - "## Examples"
+    - "## Relationship to Minder downstream"
+  owner_sections:
+    - "## Extensions"
 ---
 
 # Domains Registry
@@ -7,7 +46,8 @@ last_updated: 2026-05-02
 Whitelist of valid `domains:` values — the "which life area is this
 in?" slot on every entity in the knowledge base. Same registry serves
 the singular `domain:` field on constitution principles (see
-`0_constitution/CONSTITUTION.md` §3) and the plural `domains:` array
+`0_constitution/CONSTITUTION.md` §3), which takes one of the canonical
+thirteen only, and the plural `domains:` array
 on notes, hubs, and typed objects.
 
 ---
@@ -75,7 +115,7 @@ peers in the validation set.
 
 | Domain | Meaning | What distinguishes it |
 |---|---|---|
-| `relationships` | Close circle — family, partner, friends | Voluntary or kinship-bound bonds. Not transactional / professional contacts (those are work-context people, not a `relationships` matter). |
+| `relationships` | Close circle — family, partner, people you are close to | Voluntary or kinship-bound bonds. Not transactional / professional contacts (those are work-context people, not a `relationships` matter). |
 
 #### Investments — active investment of energy / resources
 
@@ -101,8 +141,30 @@ clearly distinct longer label — `work-platform` is fine alongside
 `work`, `health-mental` is fine alongside `health`. The test:
 would a reader instantly see them as different domains? If yes,
 allowed. If a reader would think «that's just `work` spelt
-differently», the engine treats it as a reserved-keyword conflict
-and silently drops the extension at load time (the canonical wins).
+differently», the engine passes the row over: the canonical word is
+accepted anyway.
+
+### What a domain means for a principle
+
+A principle carries exactly one domain, and one of the thirteen: a label
+of the Extensions table is for notes and hubs. A principle that seems to
+straddle two domains is usually too broad (split it) or belongs in `meta`.
+
+| Domain | What such a principle covers |
+|---|---|
+| `work` | How I approach professional execution, delivery, craft. |
+| `career` | How I choose roles and what I will grow into. |
+| `personal` | Personal life where no narrower domain fits. |
+| `identity` | Who I am. What I will not trade. Self-definition. |
+| `ethics` | What is right or wrong independent of outcome. |
+| `health` | Body, sleep, energy, longevity. |
+| `relationships` | How I engage with partners, family, the people I am close to, colleagues. |
+| `learning` | How I acquire and consolidate knowledge. |
+| `money` | Financial judgment and personal finance. |
+| `time` | Attention, cadence, how hours are spent. |
+| `ai-interaction` | How AI agents should behave on my behalf, counter-principles included («don't moralize on trivial decisions»). |
+| `tech` | Engineering judgment: architecture, tooling, code. |
+| `meta` | Principles about the constitution system itself. |
 
 ### Why flat (no hierarchy)
 
@@ -182,6 +244,8 @@ Scan A.7 (`lint_concept_audit.py::fix_domains`).
 | Value in canonical 13 verbatim | Pass-through. |
 | Value normalises to a canonical or active extension entry | **Silent autofix** — rewrite to normalised form. Fix-id `domain-normalise-autofix`. (Catches `Work` → `work`, `ai_interaction` → `ai-interaction`.) |
 | Slash-syntax (`work/learning`, `personal/psychology`) | **Split-and-filter.** Each part normalised independently and filtered against the accept set. Both canonical → both kept (`work/learning` → `[work, learning]`). Suffix not in whitelist → silent drop of suffix only (`work/process` → `[work]`). Fix-id `domain-normalise-autofix` on the resulting set; `domain-drop-autofix` on each part that fails the filter. The rationale: slash is the owner's compact notation for multi-domain membership; the flat Minder Memory axis is multi-valued (`domains: [work, learning]`), so the substrate honours the intent rather than collapsing it. |
+| The Extensions table cannot be read (file, markers, header, a cut row) | **No field is touched**: lint raises one question naming the file and the line, and the manifest and the index carry each label as the note has it. |
+| One row has a name nobody can use | Its label may be any label nobody knows, so a note with such a label is left as it is; the other rows count, and other notes are handled as below. |
 | Value well-formed but NOT in canonical or extension list | **Silent drop** — entity loses that single value (other valid entries kept). Fix-id `domain-drop-autofix` with reason `not-in-whitelist`. |
 | Value fails kebab-case ASCII / length 2–32 / contains non-ASCII | **Silent drop**. Fix-id `domain-drop-autofix` with reason `format-unfixable`. |
 
@@ -240,8 +304,9 @@ SKILL that owns LLM judgement. Lint never invokes LLM directly.
   Engine silently drops it (entity falls back to its remaining valid
   entries, possibly `[]`). If the value should be a canonical, owner
   proposes a canonical update (manual edit to `_common.py::ALLOWED_DOMAINS`
-  + DOMAINS.md). If it's a personal extension, owner adds a row to
-  the Extensions table below; subsequent emissions accept it.
+  + DOMAINS.md). If it's a personal extension, the owner says so and
+  `/minder:mem:resolve-clarifications` adds the row to the Extensions
+  table below; notes that carry it keep it from then on.
 
 - **Domain retirement?** Append-only. Mark `Status: deprecated:{date}`
   in the extensions table; existing entities keep their historical

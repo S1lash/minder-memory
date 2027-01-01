@@ -19,6 +19,13 @@ daily-metric source is a new profile + a registry row here — no edits to
 the orchestrator. Resolution is by source id (mirrors
 `biometric_extractor._VENDOR_MAPS`); unknown sources fall back to the
 biometric profile (historical default).
+
+Switching windows is not by itself fragmented attention. While an agent works
+in the terminal, its owner goes back and forth between it and the browser, and
+such a day can hold the most switches and the best focus at once. So the
+activity profile compares `human_switches`, with the assisted ones taken out
+by the collector, against the owner's normal; the raw `context_switches` is
+shown and never compared.
 """
 
 from __future__ import annotations

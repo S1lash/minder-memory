@@ -1,107 +1,93 @@
-# Pulling engine updates from upstream
+# Updating the engine
 
-Your data stays yours. Engine updates flow upstream → your repo.
-Two entry points:
+The engine and your notes live in one repository and come from two places. Your notes go to
+`origin`, your own copy on GitHub. The engine comes from `upstream`, the public repository your copy
+was made from. An update brings a new engine and leaves your notes to you.
 
-- **`/minder:mem:update`** — interactive Claude skill (recommended default).
-  Detects local engine customisations, asks per-file before overwriting,
-  applies migrations in order, surfaces follow-ups (re-run install.sh,
-  regen constitution view, run tests).
-- **`scripts/sync_engine.sh`** — non-interactive shell script (CI /
-  power users). Same manifest, no prompts. See «Routine sync (script —
-  CI / power users)» below.
+## The usual way
 
-## One-time setup
-
-```bash
-git remote add upstream https://github.com/<maintainer>/minder-memory.git
-```
-
-Replace `<maintainer>/minder-memory` with the actual upstream URL — the
-repo you cloned the template from.
-
-## Routine sync (skill — recommended)
-
-In a Claude Code session:
+In a session opened in your base, say that you want to update, or run:
 
 ```
 /minder:mem:update
 ```
 
-The skill walks you through VERSION delta, pending migrations,
-divergence detection (per-file ask if you customised an engine path
-locally), and proposes a commit. It does not push — run `/minder:mem:save`
-afterwards.
+Your agent does the work and you answer questions. It shows what the release brings, asks about every
+engine file you have changed yourself, runs the conversions the release needs, refreshes the links on
+this machine, checks the result, and proposes one commit that holds the engine's files and nothing
+else. At the end it says what the release gives you. The commit stays on your machine until you run
+`/minder:mem:save`.
+
+If the repository has no `upstream` yet, the agent offers to add it.
+
+What to know while it runs:
+
+- **Your open notes may stay open, and you may go on writing.** What you save while the update runs is
+  not part of its commit. A file that changed meanwhile and is not the update's work alone is named and
+  left to you.
+- **An engine file with changes you have not saved stops the update** before anything is written. The
+  agent names it and asks whether to save the change or put the file back.
+- **An interrupted update is finished by running it again.** Every step does nothing where there is
+  nothing left to do.
+
+**On another computer** nothing has to be updated twice: run `/minder:mem:sync-data` there. It brings
+the updated copy and offers to refresh the links of that machine.
 
 ## Routine sync (script — CI / power users)
 
-```bash
-bash scripts/sync_engine.sh             # fetch + apply
-bash scripts/sync_engine.sh --dry-run   # preview changes only
-bash scripts/sync_engine.sh --self-heal # repair the script itself, then apply
-```
-
-What the script does:
-
-1. `git fetch upstream main`.
-2. Reads `.engine-manifest.yml`. For each `engine:` path, runs
-   `git checkout upstream/main -- <path>` to overwrite local engine
-   files.
-3. Skips `template:` paths — those seeded once at clone time and are
-   now your data (e.g. your `SOUL.md`, your `PEOPLE.md`).
-4. Checks its own post-conditions: at least one engine path really
-   resolved upstream, and `integrations/VERSION` really moved to what
-   upstream ships. A run that changed nothing is a broken run, not an
-   up-to-date one, and the script refuses to print «done» over it.
-5. Removes the paths the manifest lists as `retired:`, through
-   `scripts/retire_paths.py`. A sync copies what upstream *has*; it
-   cannot express what upstream no longer has, so without this step a
-   module the engine deleted would sit on your clone forever. It only
-   ever deletes what the manifest names, and refuses outright if a
-   retired path falls inside owner space.
-6. Runs any pending migrations through `scripts/run_migrations.py`,
-   which records every attempt in `.engine-migrations.jsonl` (commit
-   it). Each migration declares its kind: a `structural` failure stops
-   the update, a `heal` failure — a repair of existing data — is
-   recorded and retried next time, never blocking.
-7. Prints a recap with the version delta.
-
-If you have local changes inside any engine path, the script aborts
-with `error: engine paths have uncommitted changes`. Commit or stash
-first, then re-run. A path that is dirty but already identical to
-upstream is not an abort — there is nothing there to lose.
-
-When the dirty path is `scripts/`, that is the update machinery having
-repaired itself, and the commit that clears it should contain nothing
-else: `git add scripts && git commit`. Your notes must not go into that
-commit — a `git add -A` here sweeps whatever you had open into a commit
-about the engine, and untangling it later costs more than the update did.
-
-### When the sync itself is broken
-
-The update machinery ships through the update, so a clone carrying a
-broken copy cannot receive its own repair the normal way. If the script
-reports that **none** of the engine paths were found upstream, that is
-what happened — recover with either:
+**First see that nothing of yours is uncommitted in `scripts/`.** The program that starts an update is
+the one in your copy, and an older one writes over that folder without looking. This holds for
+`/minder:mem:update` too: ask your agent to look first.
 
 ```bash
-/minder:mem:update                              # the skill repairs scripts/ first, always
-bash scripts/sync_engine.sh --self-heal  # the script equivalent
+git status --short --untracked-files=all -- scripts
 ```
 
-Both restore `scripts/` from the remote before doing anything else, then
-proceed with the repaired copy.
+When it lists files, commit them and nothing else, so that git holds your text whatever the update does:
+`git add scripts`, then `git commit -m "my scripts" -- scripts`. A copy at 0.69.0 or older also empties
+`.claude/skills/`: if you keep skills of your own there, commit that folder the same way.
 
-Restoring means making `scripts/` match upstream in both directions:
-what upstream ships is written, and what upstream has since dropped — a
-retired migration, a helper that moved — is removed. The removal runs on
-**every** sync, not only under `--self-heal`, because a clone old enough
-to need recovering runs its own older updater: that one restores
-`scripts/` and re-runs the restored script without passing the flag on,
-so anything the new script did only under the flag would never happen on
-the clone that needs it. A copy-only restore leaves those files behind,
-`scripts/` then differs from upstream forever, and every later run
-refuses the tree as dirty.
+The same steps in a terminal, without questions:
+
+```bash
+bash scripts/sync_engine.sh --self-heal # take the release's scripts/ first, then the rest
+bash scripts/sync_engine.sh --dry-run   # show what would change; writes nothing
+bash scripts/sync_engine.sh --help      # every option
+```
+
+Without `--self-heal` the script that runs is the one in your copy, which may be older than the release
+and do less. `--self-heal` writes, so it cannot be joined with `--dry-run`. If `upstream` is missing, add
+it with the address of the repository your copy was made from: `git remote add upstream <address>`.
+
+What it does, in order:
+
+1. It fetches the release and compares every engine file with yours. It stops, naming the file, when
+   the release brings a file where you keep one of your own, or when an engine file has uncommitted
+   changes. Nothing is written until this has passed.
+2. It lands `scripts/`, goes on with the release's own copy of itself, and lands the rest. A file you
+   changed **and committed** stays, and the output names it with the command that takes the release's
+   version. A skill stays or is replaced as a whole.
+3. It removes the files the engine no longer has, where they still hold the engine's text. A file you
+   edited stays and is named, and so does one in a folder that is a link: what stands there is not in
+   your copy.
+4. It refreshes the vault's help pages, runs the pending conversions, and brings the engine's
+   explanations inside your registries up to date. Your rows stay as they are.
+5. It refreshes the links in your home folder, if this copy is the one installed on the machine.
+6. It prints two commands: the check, and the commit of exactly the files it wrote. Run both.
+
+Exit code 0 means done and 2 means that it stopped; the message says at what, and whether anything was
+written. `already current` appears only when no step had anything to do.
+
+**When it stops at uncommitted changes under `scripts/`**, commit those alone:
+`git add scripts && git commit`. A `git add -A` here would put your open notes into a commit about the
+engine.
+
+**When it cannot tell your text from the engine's**, your copy of the engine's history is too short. It
+keeps the file and says so; `git fetch --unshallow upstream` lets the next run decide.
+
+**When it says that no engine path was found upstream**, the update program itself is damaged.
+`bash scripts/sync_engine.sh --self-heal`, with the `--remote` and `--branch` you use, repairs it and
+updates in one go, and `/minder:mem:update` runs that for you. No preview is possible until then.
 
 ## The version floor
 
@@ -116,17 +102,11 @@ git add -A && git commit -m "engine 0.69.0"                       # what /minder
 bash scripts/sync_engine.sh --self-heal                           # then to the current one
 ```
 
-This block is the one the refusal prints — `scripts/lib/version_floor.py` owns
-it and a test pins the two equal, so nobody is handed two different sets of
-commands for the same journey.
+Both sync steps carry `--self-heal`, so each one runs the update program of the release it brings.
+Without it the last step would run the older program you have just committed, which ends without
+the check and without the commit line.
 
-`--self-heal` on BOTH sync steps, for the same reason each time: the step has to
-run the update machinery of the release it is syncing FROM. Without it on the
-last step the clone runs the 0.69.0 script it committed a moment earlier, which
-finishes with that release's own closing text — no self-check, no commit line —
-and leaves four hundred paths changed with nothing telling you to commit them.
-
-## Before a sync: what the people update will ask of you
+## When an update converts your people
 
 An update converts the people your base collected under the older way of
 working. You can see the size of that beforehand — this command reads your base
@@ -161,64 +141,72 @@ a question — carrying your previous answer about that name, so answering it is
 one line, not a fresh decision. A mention that carries a surname is recognised
 and linked without asking.
 
-## After a sync
+## While an engine fix is pending
 
-- Run `python3 scripts/check_update.py`. Migrations that re-wire Claude
-  Code run the installer themselves; re-run
-  `bash integrations/claude-code/install.sh` only if a harness probe
-  fails. The installer also
-  invokes `integrations/obsidian/seed.sh` to seed `<vault>/.obsidian/`
-  and `<vault>/minder-memory.md` if missing — engine improvements to the
-  Obsidian config never overwrite your live `.obsidian/` (run
-  `seed.sh --force` if you want engine defaults back, with auto-backup).
-- Run the test suite: `pytest zettelkasten/_system/scripts/tests/`.
-- Review the diff: `git status` then `git diff`.
-- Commit the engine update: `git add -A && git commit -m "engine sync"`.
+When your agent meets a defect in the engine, it does not fix it in your
+clone: a file changed there stops receiving the engine's fixes. It drafts a contribution
+note for you instead, as `upstream-notes/<yyyy-mm-dd>-<slug>.md`:
+
+- **What it holds:** what fails and where, a synthetic reproduction — made-up
+  data that shows the defect — the change it proposes, and counts (how many
+  files, runs or lines are affected).
+- **What it never holds:** anything from your notes — no record content, no
+  names, no quotes. It is written to be forwarded as it is.
+
+You read the note and forward it to the maintainer. `upstream-notes/` is
+yours: no sync or release touches it, and a scheduled tick neither commits it
+nor reports it. Commit it yourself if you want it kept, with
+`/minder:mem:save`.
+
+Until a release carries the fix:
+
+- **Pause the affected tick** in the scheduler that runs it, if a scheduled
+  run keeps meeting the defect; resume it after the update that brings the
+  fix.
+- **Put a local instruction in `AGENTS.local.md`** — the workaround your
+  agent should use meanwhile. That file is yours and no update touches it;
+  remove the instruction once the fix arrives.
+- **Leave the engine paths as they are.** A change you want everyone to get
+  is made in a fork of the public repository and offered as a pull request
+  (`CONTRIBUTING.md`).
 
 ## Customizing engine behaviour
 
-If you want to override an engine prompt or script for your instance,
-**don't edit the engine path directly** — the next sync will overwrite
-your change. Instead:
+An engine path is better not edited in your clone. An update keeps a change you
+committed, and from then on that file receives none of the engine's fixes until
+you take the release's version. What you can change, and where it lives:
 
-- For the global files (`~/.claude/minder-memory/`), commands and
-  skills: don't edit what the installer links — every run re-links it and
-  moves a file you put in its place into `~/.claude/.minder-memory-backup-*`.
-  Write your own file instead and `@`-import it from `~/.claude/CLAUDE.md`
-  outside the managed `MINDER-MEMORY` block, which the installer never
-  touches. It loads beside the engine's file, not instead of it — write it
-  as an addendum, not a substitute.
-- For system prompts that the engine reads from `_system/`: copy the
-  engine file to a sibling path under `2_areas/personal/`, edit there,
-  and update your `~/.claude/CLAUDE.md` to @-reference your version.
-- For deeper changes you'd like everyone to benefit from: contribute
-  upstream — see `CONTRIBUTING.md`.
+- **How agents work in this clone:** your own rules go in `AGENTS.local.md`
+  at the repository root. Every agent session in the clone reads it, and no
+  update touches it.
+- **How agents work across your machine:** the installer links the global
+  files (`~/.claude/minder-memory/`) and skills, and every run
+  re-links them, moving a file you put in their place into
+  `~/.claude/.minder-memory-backup-*`. Write your own file instead and
+  `@`-import it from `~/.claude/CLAUDE.md` outside the managed
+  `MINDER-MEMORY` block, which the installer never touches. It loads beside
+  the engine's file, not instead of it — write it as an addendum, not a
+  substitute.
+- **A different behaviour of an engine prompt or skill:** say what you want
+  as an instruction in one of the two files above. A copy of an engine file
+  kept somewhere of yours stops receiving every fix the engine file gets.
+- **A change everyone should get:** contribute it upstream — see
+  `CONTRIBUTING.md`.
 
-## What is NOT pulled
+## What an update leaves alone
 
-`sync_engine.sh` deliberately leaves your data alone. It will never
-touch:
+- your notes, records and recordings: `_records/`, `_sources/`, `1_projects/`, `2_areas/`,
+  `3_resources/`, `4_archive/`, `6_posts/`;
+- your principles: `0_constitution/axiom/`, `principle/` and `rule/`;
+- your files in `_system/`: `SOUL.md`, `TASKS.md`, `CALENDAR.md`, `POSTS.md`, the two playbooks, your
+  roles, and the engine's working state;
+- your rows in the registries: people, projects, tags, sources, audiences, domains;
+- `AGENTS.local.md` and `upstream-notes/`.
 
-- `_records/` — your meeting and observation logs.
-- `_sources/` — your raw transcripts (inbox + processed).
-- `1_projects/`, `2_areas/`, `3_resources/`, `4_archive/`,
-  `6_posts/` — your knowledge notes (the PARA layout, except the
-  README explainers).
-- `0_constitution/{axiom,principle,rule}/` — your personal principles.
-- `_system/SOUL.md`, `long-form-playbook.md`,
-  `decision-advisory-playbook.md`, `TASKS.md`,
-  `CALENDAR.md`, `POSTS.md`, and the registries (`PEOPLE.md`,
-  `PROJECTS.md`, `TAGS.md`, `SOURCES.md`, `AUDIENCES.md`,
-  `DOMAINS.md`) — each seeded once from its `.template` sibling and
-  yours from then on.
-- `_system/state/` and `_system/views/` — runtime state, regenerated
-  by skills.
-- `_system/roles/<id>/` — your roles, their state and their logs
-  (the `_`-prefixed engine files beside them *are* pulled).
-
-The authoritative list is `.engine-manifest.yml`. A sync updates the
-`engine:` paths, and a release uses `template:` paths to seed a fresh clone.
-Explicit release entries can sit inside otherwise private directories.
+A new copy gets a starter version of some of these files; from then on they are yours. Which path is
+which is written in `.engine-manifest.yml`. A conversion that a release brings is the one thing that may
+edit notes, and `docs/privacy.md` → «Engine boundaries — what the engine is not allowed to do» names the
+cases.
 
 ### Restore the public seed for SOUL
 

@@ -61,7 +61,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _common import normalize_portable_name  # type: ignore
+from _common import normalize_portable_name, read_source_registry  # type: ignore
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 
@@ -95,48 +95,6 @@ def _children(path: Path) -> list[Path]:
 # Layouts whose items are FOLDERS. Only these can carry a split item folder,
 # and only these are eligible for an autonomous join.
 FOLDER_LAYOUTS = frozenset({"dir-per-item", "dir-with-summary"})
-
-
-def read_source_registry(sources_md: Path) -> dict[str, dict]:
-    """`source-id -> {"layout": str, "skip": set[str]}` from `SOURCES.md`.
-
-    Parsed straight from the registry rather than restated here: `Layout` and
-    `Skip Subdirs` are facts the registry owns, and a second copy of them would
-    be a second thing to keep true.
-
-    An unreadable or absent registry yields `{}`, which makes every source
-    unknown — and an unknown source is surfaced, never joined. Failing towards
-    "ask the owner" is the correct direction for a tool that moves files.
-    """
-    out: dict[str, dict] = {}
-    try:
-        lines = sources_md.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return out
-    headers: list[str] = []
-    for line in lines:
-        if not line.startswith("|"):
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if not cells:
-            continue
-        if cells[0] == "ID":
-            headers = cells
-            continue
-        if not headers or set("".join(cells)) <= set("-: "):
-            continue
-        row = dict(zip(headers, cells))
-        source_id = row.get("ID", "").strip("`")
-        if not source_id or source_id.startswith("_"):
-            continue
-        skip_raw = row.get("Skip Subdirs", "")
-        skip = {
-            s.strip().strip("`/")
-            for s in skip_raw.replace(",", " ").split()
-            if s.strip() and s.strip() != "—"
-        }
-        out[source_id] = {"layout": row.get("Layout", ""), "skip": skip}
-    return out
 
 
 def find_candidates(inbox_root: Path, registry: dict[str, dict] | None = None) -> list[dict]:

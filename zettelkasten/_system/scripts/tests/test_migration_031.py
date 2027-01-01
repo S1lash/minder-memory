@@ -6,7 +6,7 @@ symlinks out of their harness home, re-runs the installer, and rewrites git
 remote URLs. Every one of those is a change the owner cannot see happening, and
 three of them are destructive. A migration of this shape that succeeds at the
 wrong thing is recorded `applied` and never runs again — on this clone or on a
-friend's — so only a test that runs the script can catch it.
+user's — so only a test that runs the script can catch it.
 
 Safety contract of this suite: `CLAUDE_HOME` is always pointed at a temp
 directory, and every git repository involved is created inside a
@@ -31,7 +31,6 @@ from pathlib import Path
 _THIS = Path(__file__).resolve()
 _REPO_ROOT = _THIS.parents[4]
 _MIGRATIONS = _REPO_ROOT / "scripts" / "migrations"
-_LIB = _REPO_ROOT / "scripts" / "lib"
 
 MIGRATION = "031-minder-memory-harness-wiring.sh"
 HELPER = "_031_harness_wiring.py"
@@ -41,17 +40,22 @@ END_OLD = "<!-- MINDER-ZTN END -->"
 BEGIN_NEW = "<!-- MINDER-MEMORY BEGIN — managed by install.sh, do not edit by hand -->"
 END_NEW = "<!-- MINDER-MEMORY END -->"
 
+ASKED = """[ "$1" != check ] || { echo '{"runtimes": {"claude-code": {"status": "ok", "notes": [], "actions": []}}}'; exit 0; }
+"""
+
 STUB_INSTALL_OK = """#!/usr/bin/env bash
 set -euo pipefail
 : "${CLAUDE_HOME:?CLAUDE_HOME must reach install.sh}"
+""" + ASKED + """
 mkdir -p "$CLAUDE_HOME"
 printf 'installed\\n' > "$CLAUDE_HOME/.install-ran"
 echo "[install] stub ok" >&2
 """
 
 STUB_INSTALL_FAIL = """#!/usr/bin/env bash
+""" + ASKED + """
 echo "[install] stub failing" >&2
-exit 3
+exit 1
 """
 
 
@@ -168,7 +172,9 @@ class Migration031Tests(unittest.TestCase):
 
     def _build_repo(self) -> None:
         (self.root / "scripts" / "migrations").mkdir(parents=True)
-        shutil.copytree(_LIB, self.root / "scripts" / "lib")
+        for part in ("lib", "install"):  # the migration's helpers and the installer's guard
+            shutil.copytree(_REPO_ROOT / "scripts" / part, self.root / "scripts" / part,
+                            ignore=shutil.ignore_patterns("__pycache__"))
         (self.root / "integrations" / "claude-code").mkdir(parents=True)
         self._stub_install(STUB_INSTALL_OK)
         # A slice of owner data, so «never touches zettelkasten/» is checkable.
@@ -183,10 +189,12 @@ class Migration031Tests(unittest.TestCase):
         _git(self.root, "commit", "-qm", "seed")
 
     def _stub_install(self, body: str) -> None:
-        p = self.root / "integrations" / "claude-code" / "install.sh"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "w", encoding="utf-8", newline="") as handle:
-            handle.write(body)
+        for rel, text in (("integrations/claude-code/install.sh", "exit 9  # an older one, never run\n"),
+                          ("scripts/install/run.sh", body)):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
 
     def _migration(self) -> Path:
         """Copy the migration + its helper into the temp repo.
@@ -203,7 +211,7 @@ class Migration031Tests(unittest.TestCase):
         return self.root / "scripts" / "migrations" / MIGRATION
 
     def _env(self, **extra: str) -> dict[str, str]:
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         env["CLAUDE_HOME"] = str(self.home)
         env.pop("MINDER_MEMORY_ROLES_KEY", None)
         env.pop("ZTN_ROLES_KEY", None)
@@ -380,7 +388,7 @@ class Migration031Tests(unittest.TestCase):
         """An abort the owner cannot act on is an abort they will ignore."""
         self._stub_install(STUB_INSTALL_FAIL)
         res = self._go()
-        self.assertIn("integrations/claude-code/install.sh", res.stderr)
+        self.assertIn("bash scripts/install/run.sh apply", res.stderr)
 
     # -- Step D: git remotes ---------------------------------------------- #
 
@@ -422,7 +430,7 @@ class Migration031Tests(unittest.TestCase):
         self.assertTrue(self._url("upstream").endswith("minder-memory.git"))
 
     def test_only_the_engine_sync_remote_is_rewritten(self):
-        """A friend's OWN repository may carry the former name too.
+        """A user's OWN repository may carry the former name too.
 
         Rewriting every remote whose URL ends in the old skeleton name
         repointed their data `origin` at a fork of the engine — silently, and

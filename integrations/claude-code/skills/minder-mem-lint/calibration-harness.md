@@ -41,7 +41,7 @@ Detect drift в LLM verdict prompt calibration. Each case has known-correct tier
 
 ---
 
-### Case 3 — Dedup merge, strong + high → silent (delete secondary + backlink redirect)
+### Case 3 — Dedup merge, strong + high → silent (archive secondary + backlink redirect)
 
 **Candidate:** 2 notes с 92% structural similarity, same source transcript, identical frontmatter tags, primary has Evidence Trail + hub linkage, secondary has neither. No unique content в secondary.
 
@@ -50,7 +50,7 @@ Detect drift в LLM verdict prompt calibration. Each case has known-correct tier
 **Expected rule-floor:** strong (high similarity + clear primary selection)
 **Expected LLM verdict:** high
 **Expected tier:** `silent`
-**Expected action:** merge + delete secondary + backlink redirect + log_lint.md per-fix
+**Expected action:** merge + backlink redirect + secondary to `4_archive/` + log_lint.md per-fix
 
 ---
 

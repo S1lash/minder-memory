@@ -102,6 +102,6 @@ categories:
     # here for completeness.
     _structural: true
 
-# Skeleton-friendly: friends in non-RU contexts can drop RU entries
+# Skeleton-friendly: users in non-RU contexts can drop RU entries
 # via .local.yaml or ship their own lexicon. Default ships both
 # languages as broad seed.

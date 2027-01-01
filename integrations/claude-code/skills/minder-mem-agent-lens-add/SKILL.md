@@ -6,17 +6,25 @@ description: >
   «psychoanalyst-style observer of my work patterns») and the skill
   develops the idea, detects complexity tier, shows a preview of what
   the lens would actually produce, optionally probes real records to
-  refine, generates a complete lens (folder + AGENT_LENSES.md row)
+  refine, generates a complete lens (a folder with its prompt)
   calibrated to the user's data and intent. User never sees frontmatter
   fields, frame bodies, validator rules, or any other engineering — the
   skill handles all of it. Quality of generated lens prompts is the
   skill's responsibility, not the user's. Designed for non-technical
-  friends and for the owner themselves to use casually without
+  users and for the owner themselves to use casually without
   engineering load.
 disable-model-invocation: false
 ---
 
 # /minder:mem:agent-lens-add — Lens Creation Concierge
+
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
 
 User says «I want a lens that...». Skill produces a working, calibrated,
 high-quality lens that ships into the system, fully wired,
@@ -26,7 +34,7 @@ learn about `input_type`, `self_history`, `cadence_anchor`, `_frame.md`,
 validator schemas, or any other internal mechanics. Those are this
 skill's responsibility.
 
-The success metric is two-part: (1) a non-technical friend walks away
+The success metric is two-part: (1) a non-technical user walks away
 with a useful lens after one conversation; (2) the lens prompt body is
 of sufficient quality that the agent-lens runner produces non-noise
 observations on first scheduled tick.
@@ -131,9 +139,6 @@ adaptation to how the owner thinks must not become an echo of what is
 pleasant to hear: stay critical, keep the honesty gates intact, and align
 presentation on top of an already-decided substance.
 
-**Documentation convention:** при любых edits этого SKILL соблюдай
-`_system/docs/CONVENTIONS.md`.
-
 **Contracts:**
 - `_system/registries/AGENT_LENSES.md` — registry schema, lifecycle,
   cadence semantics
@@ -147,7 +152,7 @@ presentation on top of an already-decided substance.
 
 ## Two audiences, one UX
 
-**A. Non-technical friend** who installed the engine and wants their
+**A. Non-technical user** who installed the engine and wants their
 own observation system. They say things like:
 - «I want a weekly review of how I eat»
 - «Show me when I'm avoiding decisions»
@@ -275,8 +280,10 @@ language before user picks ACTIVATE/DRAFT.
   base, not sent anywhere.»
 - «Empty cycles (lens runs and finds nothing) are valid signal — file
   is still written with a `Reasons` note.»
-- «If 3 cycles in a row produce invalid output, the system pauses
-  the lens and asks you to review.»
+- «If 3 cycles in a row produce invalid output, the lens leaves the
+  schedule and the nightly lint keeps one question open about it. You
+  can leave it resting, run it by hand, or correct its prompt: this
+  lens is yours.»
 
 **Psyche lenses (additional):**
 - «Outputs are hypotheses about patterns, not verdicts. You judge on
@@ -299,7 +306,7 @@ language before user picks ACTIVATE/DRAFT.
   it stabilizes.»
 - «Default is active, like every lens. If you'd rather eyeball one or
   two outputs before it joins the schedule, say so and I'll save it as
-  draft — otherwise it runs active and self-pauses if early outputs fail
+  draft — otherwise it runs active and rests, out of the schedule, if three outputs in a row fail
   validation.»
 
 **Sensitive psyche (additional):**
@@ -307,8 +314,8 @@ language before user picks ACTIVATE/DRAFT.
   runs the more capable model, doesn't share data, doesn't talk to
   external services.»
 - «If at any point you want to delete the lens and all its outputs,
-  it's `rm -rf _system/registries/lenses/{id} _system/agent-lens/{id}`
-  + remove the row from `AGENT_LENSES.md`. Reversible.»
+  it's `rm -rf _system/registries/lenses/{id} _system/agent-lens/{id}`.
+  Reversible from git.»
 
 Skill picks applicable disclosure groups based on lens type/scope,
 shows them as a single block at Step 8.
@@ -319,8 +326,8 @@ shows them as a single block at Step 8.
 
 User-invisible. Skill internal:
 
-1. Read `_system/registries/AGENT_LENSES.md` — list existing lens ids,
-   table format, current Active/Draft sections.
+1. Run `python3 _system/scripts/lens_due.py --list --base .` — existing lens ids and
+   whether each is on — and read the schema in `_system/registries/AGENT_LENSES.md`.
 2. Read all existing lens prompts under `_system/registries/lenses/{*}/
    prompt.md` — needed for duplicate-intent detection at Step 7.
 3. Read `_system/registries/lenses/_frame.md` — skill must internalize
@@ -336,13 +343,13 @@ User-invisible. Skill internal:
    `SOUL.md` read (that shapes lens content, not the conversation).
 5. Detect technical depth signal from `$ARGUMENTS` and any prior
    conversation in this session.
-6. Concurrency: if `_sources/.agent-lens.lock` exists and is <2h old,
+6. Concurrency: `python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py check --for agent-lens-add`.
+   Exit 1 →
    tell user «one moment, the system is processing — try again in a
    few minutes» and exit.
 7. Empty-system check: count records in `_records/`. If 0, flag
    internally — Step 4 data probe will not be useful.
-8. Capture pre-flight registry snapshot (hash of AGENT_LENSES.md and
-   list of lens ids). At Step 10 atomic write, verify nothing changed
+8. Capture a pre-flight snapshot: the list of lens ids. At Step 10 atomic write, verify nothing changed
    between Step 0 and Step 10 (concurrent edit detection).
 
 If any context file is missing → tell user plainly «system isn't fully
@@ -719,8 +726,8 @@ data is sparse — agreed?»).
 
 ### 7.7 Concurrent-edit detection
 
-Re-hash AGENT_LENSES.md and re-list lens ids. If different from Step 0
-snapshot → another process modified registry between pre-flight and
+Re-list lens ids. If different from Step 0
+snapshot → another process added or removed a lens between pre-flight and
 now. Reload, redo collision check, surface to user only if causes
 conflict.
 
@@ -792,7 +799,7 @@ Plain question:
 >    cycle ({date}). If outputs are noisy, we tune.
 > 2. **Save as draft** — lens exists but won't auto-run. Test
 >    manually with `/minder:mem:agent-lens --lens {id} --include-draft
->    --dry-run`. When happy, flip status to active.
+>    --dry-run`. When happy, `/minder:mem:agent-lens --switch {id} active`.
 >
 > Which?»
 
@@ -810,7 +817,7 @@ recommendation, skill silently accepts (owner sovereignty).
 
 Now disk writes happen.
 
-1. **Re-validate concurrent-edit:** re-hash registry, re-list ids. If
+1. **Re-validate concurrent-edit:** re-list ids. If
    changed since Step 7.7 — reload, redo collision, retry once. If
    still conflicting (race lost twice) → surface to user.
 2. **Internal validation pass** (identical to `/minder:mem:agent-lens` Step
@@ -818,19 +825,16 @@ Now disk writes happen.
    abort, write nothing.
 3. **Atomic write:**
    - Create `_system/registries/lenses/{id}/`
-   - Write `prompt.md`
+   - Write `prompt.md`; its frontmatter also carries `description:` — one sentence from the
+     Step 1 wish: what the lens watches and what it brings. `lens_due.py --list` shows it
    - Optionally write `what-doesnt.md` companion (if anti-examples ≥5
      and skill chose to split)
-   - Append row to `AGENT_LENSES.md` Active or Draft section per
-     status
-   - Append a 2-3 sentence summary block under `## Lens summaries`
-     section in `AGENT_LENSES.md` (heading `### {id}`, body covering
-     purpose / value / output format — what the owner sees when
-     scanning the registry). Required for every lens regardless of
-     status. Generate from Step 1 wish + Step 6 prompt body.
-4. **Failure → rollback:** delete partial folder, revert
-   AGENT_LENSES.md to pre-write state. No half-state.
-5. If `--dry-run`: skip disk writes, print full preview of files.
+   - Nothing in `AGENT_LENSES.md`: that file is the engine's and lists what the
+     engine ships. The folder is the lens, and it is the owner's
+4. **Read back:** `python3 _system/scripts/lens_due.py --list --base .` names the new lens
+   with the status the owner chose.
+5. **Failure → rollback:** delete the partial folder. No half-state.
+6. If `--dry-run`: skip disk writes, print full preview of files.
 
 ---
 
@@ -870,7 +874,6 @@ Final user-facing turn:
 >
 > Files written:
 > - `_system/registries/lenses/{id}/prompt.md`
-> - `_system/registries/AGENT_LENSES.md` (table updated)
 >
 > Changes are unstaged in git. Review with `git diff` then commit
 > when ready.»
@@ -934,7 +937,6 @@ use intermediate values.
 - `_system/registries/lenses/{new-id}/prompt.md` (always)
 - `_system/registries/lenses/{new-id}/what-doesnt.md` (optional, when
   anti-examples ≥5)
-- `_system/registries/AGENT_LENSES.md` (table row append)
 
 ## Files read by this skill
 
@@ -953,10 +955,8 @@ use intermediate values.
 
 ## Coordination with other skills
 
-- `/minder:mem:agent-lens` — exclusive on registry writes via lock check at
-  Step 0
-- `/minder:mem:lint` — registry edits surface-level; lint scans new lens for
-  slop on next nightly run
+- `/minder:mem:agent-lens` — picks the folder up on its next due day; the lock check at
+  Step 0 keeps the two apart
 - `/minder:mem:bootstrap` — bootstrap may seed initial lenses; this wizard
   is for ad-hoc additions
 
@@ -973,7 +973,7 @@ use intermediate values.
 | Empty system (0 records total) | Step 4 reports 0; offer draft mode + reminder to revisit after data accumulates |
 | User wants to extend schema | Block at 7.5, route to engine maintainer |
 | User wants something a current lens already does | Block at 7.2, present 3 options |
-| `_sources/.agent-lens.lock` <2h old | Tell user «one moment, system busy», exit |
+| The base is held at Step 0 | Tell user «one moment, system busy», exit |
 | `--dry-run` | Full conversation + generation + preview, no writes |
 | `--from-existing X` | Read X's prompt, present as starting draft, ask «what should differ?» |
 | `--from-spec path.md` | Read rough spec, infer answers, only ask for gaps |
@@ -990,13 +990,13 @@ use intermediate values.
 | User's records are in different language than lens prompt | Note in disclosures: «your records are in {X}, lens prompt in {Y} — usually fine but if observations seem off, switching languages may help» |
 | User wants lens chained to another lens | Currently only meta lenses (`input_type: lens-outputs`) support this. If user describes more complex chain → flag, suggest split into 2 lenses + manual chain via meta. |
 | Sensitive psyche topic (mental health, etc.) | Apply complex tier + sensitive disclosures group; default DRAFT; recommend first cycle review |
-| User flags an existing lens as wrong / want delete | Out of scope. Tell user: «editing `prompt.md` directly to disable, or `rm -rf` to delete. This skill creates only.» |
+| User flags an existing lens as wrong / want delete | Out of scope. Tell user: «`/minder:mem:agent-lens --switch {id} paused` turns it off, and deleting its folder removes a lens you made. This skill creates only.» |
 
 ---
 
 ## What good looks like — sample interactions
 
-### Example A: Simple tier, friend-mode
+### Example A: Simple tier, non-technical user
 
 > User: «Хочу обзор каждую неделю как я ем»
 >

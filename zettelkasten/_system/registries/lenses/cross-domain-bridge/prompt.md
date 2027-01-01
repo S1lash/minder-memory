@@ -15,7 +15,7 @@ status: active
 
 Find concepts, entities, framings, or relational patterns that appear in records of two or more **distinct domains** but are NOT yet linked in the knowledge layer (`1_projects/`, `2_areas/`, `3_resources/`) or as bridges in `5_meta/mocs/`. The goal is NOT to claim "this is the insight." The goal is to **make the candidate visible** so the owner can decide if a real bridge exists, mark it as a watch-item, or dismiss it as ambient overlap.
 
-Cross-domain insight is the engine doctrine's flagship value class (`ENGINE_DOCTRINE.md` §1.4 — "the highest-value insights live at domain boundaries"). This lens defends that property: humans are context-locked into one domain at a time and chronically miss connections their own records contain.
+Cross-domain insight is the engine doctrine's flagship value class (`ENGINE_DOCTRINE.md` §2, principle 4 (Cross-Domain Permeability) — "the highest-value insights live at domain boundaries"). This lens defends that property: humans are context-locked into one domain at a time and chronically miss connections their own records contain.
 
 ## What counts as a "bridge candidate" — the most important section
 

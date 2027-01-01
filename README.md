@@ -19,11 +19,10 @@ Three things make it different from a notes app:
   follow them.
 - **It's yours.** A single git repo. Records, knowledge, and
   constitution stay where you keep them — on your machine, plus your
-  private remote if you push there. The engine pushes only to that
-  remote, and only when you ask — `/minder:mem:save` after your
-  confirmation, or a scheduled routine you set up. It makes no outbound
-  calls beyond the Claude API (which it uses to process the text you
-  ask it to). See `docs/privacy.md` for the full data flow.
+  private remote if you push there (what pushes, and when:
+  `docs/privacy.md` → «Who pushes»). The text a skill works on goes to the
+  provider of the agent you work in, and a role you connect to an outside service reaches that
+  service. `docs/privacy.md` has the full data flow.
 
 ## What it looks like
 
@@ -71,8 +70,8 @@ bash integrations/claude-code/install.sh
 That's the whole setup. From here, the daily flow is:
 
 - `/minder:mem:process` — voice transcripts in `_sources/inbox/` → records
-- `/minder:mem:lint` — nightly drift detection (auto-scheduled)
-- `/minder:mem:agent-lens` — outside-view observations (auto-scheduled)
+- `/minder:mem:lint` — drift detection, nightly once you schedule it
+- `/minder:mem:agent-lens` — outside-view observations, the same
 - Open the Obsidian vault for orientation, review, and reading
 
 Full walkthrough: `docs/onboarding.md`.
@@ -81,8 +80,11 @@ Daily use manual (hotkeys, graph presets, recipes):
 
 ## What you get
 
-- **Engine** (`integrations/claude-code/`) — rules, slash commands,
-  skills that read and write your vault.
+- **Skills** (`integrations/skills/`) — what reads and writes your vault,
+  and the installer (`integrations/claude-code/`) that makes them available
+  in every Claude Code session, and search, recap and capture in Codex.
+- **Scheduled runs** (`integrations/scheduler/`) — the prompts that let it
+  work while you sleep.
 - **Obsidian UI** (`integrations/obsidian/`) — vault config, dashboard,
   graph presets, bookmarks, visual cues per note type.
 - **Vault layout** (`zettelkasten/`) — three layers (records, knowledge,
@@ -105,8 +107,8 @@ Five engine-shipped scheduler prompts make Minder Memory largely autonomous:
 | `content-tick.md` | 06:00 Tuesdays | Keep living post drafts alive |
 | `roles-nightly.md` | 07:00 daily | Run due standing roles |
 
-You show up for the human-judgment work; the engine handles the rest.
-Setup: `docs/scheduling.md`.
+They run on a schedule you set up yourself. You show up for the
+human-judgment work; the engine handles the rest. Setup: `docs/scheduling.md`.
 
 ## Privacy & data ownership
 
@@ -117,15 +119,18 @@ what stays local — `docs/privacy.md`.
 
 Pull engine improvements with `/minder:mem:update` (interactive Claude
 skill) or `scripts/sync_engine.sh` (CI / power users). Your records,
-constitution, and registries are never touched by updates. Release
-notes: `docs/CHANGELOG.md`.
+constitution, and registry rows stay yours: `docs/upstream-sync.md` says what
+an update changes and what it leaves alone. Release notes: `docs/CHANGELOG.md`.
+
+Already have agent rules of your own on this computer? `docs/integrating.md`
+says how the two live together.
 
 ## Hacking on the engine
 
 Improvements to skills, scripts, the engine pipeline, or the Obsidian
-integration are welcome. Read `CONTRIBUTING.md` and
-`.claude/CLAUDE.md` for the engine boundary, conventions, and
-verification commands.
+integration are welcome. Make them in a fork of this repository, never in
+the clone that holds your base — a file you change there stops receiving
+the engine's updates. Start with `CONTRIBUTING.md`.
 
 ## License
 

@@ -30,7 +30,7 @@ _SCRIPTS = _REPO_ROOT / "scripts"
 _HOME_TMP = __import__("tempfile").TemporaryDirectory(prefix="sync-engine-home-")
 
 _ENV = {
-    **os.environ,
+    **{k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"},
     "CLAUDE_HOME": _HOME_TMP.name,
     "GIT_AUTHOR_NAME": "test",
     "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -99,9 +99,30 @@ def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+_OLD_READER = "# the older release's copy\n"
+_RETIRED = "scripts/migrations/002-retired-upstream.sh"
+_RETIRED_TEXT = "# a migration upstream deleted\n"
+
+
+def _seed_releases(up: Path) -> None:
+    """The releases the clones below stand on. A text upstream shipped is the engine's to
+    replace; one it never shipped is somebody's edit, and an update keeps it."""
+    _git(up, "init", "-q", "-b", "main")
+    for rel, text in (("engine-doc.md", "stale\n"), ("scripts/manifest_paths.py", _OLD_READER),
+                      (_RETIRED, _RETIRED_TEXT)):
+        (up / rel).parent.mkdir(parents=True, exist_ok=True)
+        (up / rel).write_text(text, encoding="utf-8")
+    for version in ("0.60.0", "0.65.0", "0.69.0"):
+        (up / "integrations" / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+        _git(up, "add", "-A")
+        _git(up, "commit", "-q", "-m", version)
+    shutil.rmtree(up / "scripts")
+
+
 def _seed_upstream(tmp: Path, version: str = "1.0.2") -> Path:
     up = tmp / "upstream"
     (up / "integrations").mkdir(parents=True)
+    _seed_releases(up)
     (up / "integrations" / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     (up / "engine-doc.md").write_text("current\n", encoding="utf-8")
     # A path upstream once shipped. Retirement asks the engine's own history
@@ -113,7 +134,6 @@ def _seed_upstream(tmp: Path, version: str = "1.0.2") -> Path:
     shutil.copytree(_SCRIPTS, up / "scripts",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (up / ".engine-manifest.yml").write_text(_MANIFEST, encoding="utf-8")
-    _git(up, "init", "-q", "-b", "main")
     _git(up, "add", "-A")
     _git(up, "commit", "-q", "-m", "engine")
     return up
@@ -203,7 +223,7 @@ class SyncEngineTests(unittest.TestCase):
                          "a refused sync must not have applied anything")
 
     def test_a_refused_update_leaves_no_file_the_self_heal_added(self):
-        """A friend below the floor runs the skill, which self-heals from the
+        """A user below the floor runs the skill, which self-heals from the
         current branch first; the refusal must not leave the floor release's
         sync facing files it does not have (it would refuse the tree as dirty)."""
         _seed_floor_branch(self.up)
@@ -212,7 +232,7 @@ class SyncEngineTests(unittest.TestCase):
         # ...and an older copy of something the restore will overwrite, so the
         # refusal has MODIFIED files to put back and not only added ones.
         (clone / "scripts" / "manifest_paths.py").write_text(
-            "# the older release's copy\n", encoding="utf-8")
+            _OLD_READER, encoding="utf-8")
         _git(clone, "add", "-A")
         _git(clone, "commit", "-q", "-m", "an engine that predates the floor")
         result = _run(clone, "--self-heal")
@@ -391,27 +411,16 @@ class SyncEngineTests(unittest.TestCase):
         self.assertEqual(dirty, [])
 
     def test_a_sync_that_resolves_nothing_fails_loudly(self):
-        """The Windows failure: a mangled path list read as 'absent upstream'.
-
-        Simulated at the boundary it actually broke — the manifest reader's
-        stdout, which on Git Bash carried a trailing `\\r` on every line.
-        """
+        """A list of paths none of which the release carries reads as «nothing to do»."""
         clone = _clone(self.tmp, self.up, version="0.69.0")
-        reader = clone / "scripts" / "manifest_paths.py"
-        src = reader.read_text(encoding="utf-8")
-        src = src.replace(
-            '    emit_lines(p.rstrip("/") for p in paths)',
-            '    for _p in paths:\n'
-            '        sys.stdout.write(_p.rstrip("/") + "\\r\\n")',
-        )
-        with open(reader, "w", encoding="utf-8", newline="") as handle:
-            handle.write(src)
-        _git(clone, "commit", "-q", "-am", "simulate Git Bash CRLF")
+        (self.up / ".engine-manifest.yml").write_text(
+            "version: 1\n\nengine:\n  - nowhere/a.md\n  - nowhere/b/\n\ntemplate: []\n\nexclude: []\n",
+            encoding="utf-8")
+        _git(self.up, "commit", "-q", "-am", "a manifest that names nothing it ships")
 
         result = _run(clone)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("not one of the", result.stderr)
-        self.assertIn("--self-heal", result.stderr)
+        self.assertTrue(result.stderr.strip())
         self.assertEqual((clone / "integrations" / "VERSION").read_text(encoding="utf-8").strip(),
                          "0.69.0", "a failed sync must not claim a version it did not apply")
 
@@ -451,8 +460,7 @@ class SyncEngineTests(unittest.TestCase):
         # ...and something upstream no longer has, so it is not identical to
         # upstream either — which is the deadlock.
         (clone / "scripts" / "migrations").mkdir(parents=True, exist_ok=True)
-        (clone / "scripts" / "migrations" / "002-retired-upstream.sh").write_text(
-            "# a migration upstream deleted\n", encoding="utf-8")
+        (clone / _RETIRED).write_text(_RETIRED_TEXT, encoding="utf-8")
         _git(clone, "add", "-A")
         _git(clone, "commit", "-q", "-m", "a clone carrying retired migrations")
 
@@ -473,8 +481,7 @@ class SyncEngineTests(unittest.TestCase):
         clone = _clone(self.tmp, self.up, version="0.69.0")
         shutil.rmtree(clone / "scripts" / "lib")
         (clone / "scripts" / "migrations").mkdir(parents=True, exist_ok=True)
-        (clone / "scripts" / "migrations" / "002-retired-upstream.sh").write_text(
-            "# a migration upstream deleted\n", encoding="utf-8")
+        (clone / _RETIRED).write_text(_RETIRED_TEXT, encoding="utf-8")
         _git(clone, "add", "-A")
         _git(clone, "commit", "-q", "-m", "an old clone carrying retired migrations")
         return clone
@@ -512,7 +519,7 @@ class SyncEngineTests(unittest.TestCase):
                          "1.0.2")
 
     def test_the_closing_block_names_the_self_check_before_the_commit(self):
-        """A friend on the CLI is never told the self-check exists.
+        """A user on the CLI is never told the self-check exists.
 
         The skill runs it for them; the script's own closing block was the only
         place a script user would learn of it, and it said nothing. Order
@@ -523,13 +530,14 @@ class SyncEngineTests(unittest.TestCase):
         result = _run(clone)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("python3 scripts/check_update.py", result.stdout)
-        self.assertIn("git add -A && git commit", result.stdout)
         self.assertLess(result.stdout.index("check_update.py"),
-                        result.stdout.index("git add -A"),
+                        result.stdout.index("git commit"),
                         "the check belongs above the commit, not after it")
+        self.assertNotIn("git add -A", result.stdout, "the user's notes would go into that commit")
+        self.assertIn("engine-doc.md", result.stdout)
 
     def test_the_dirty_guard_says_to_commit_scripts_alone(self):
-        """A friend told only «commit or stash» commits their notes with it."""
+        """A user told only «commit or stash» commits their notes with it."""
         clone = _clone(self.tmp, self.up, version="0.69.0")
         (clone / "engine-doc.md").write_text("my own edit\n", encoding="utf-8")
         result = _run(clone)

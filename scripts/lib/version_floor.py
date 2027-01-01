@@ -45,7 +45,7 @@ def below_floor(version: str) -> bool:
 
 # The two-step path, as ONE block. It is printed by the refusal and quoted by
 # `docs/upstream-sync.md`; `test_engine_lib.py` pins the doc equal to this, so a
-# friend cannot be handed two different sets of commands for the same journey.
+# user cannot be handed two different sets of commands for the same journey.
 #
 # `--self-heal` on BOTH sync steps, and for the same reason each time: the step
 # must run the update machinery of the release it is syncing FROM, not whatever

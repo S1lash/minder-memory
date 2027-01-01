@@ -28,15 +28,8 @@ gh repo create my-minder-memory --template <maintainer>/minder-memory --private 
 cd my-minder-memory
 ```
 
-You'll need an `upstream` remote later to pull engine updates, but you
-don't have to add it now — `/minder:mem:update` (step 8) will offer to add it
-interactively the first time you run it. Manual:
-
-```bash
-git remote add upstream https://github.com/<maintainer>/minder-memory.git
-```
-
-See `docs/upstream-sync.md` for the full engine-update flow.
+Keep that URL: engine updates come from it, and `/minder:mem:update` (step 8) offers to
+connect it the first time you run it.
 
 > **Windows note.** Windows filesystems forbid colons (and a few other
 > characters) in file names, and some recorder tools — Plaud in
@@ -55,9 +48,27 @@ See `docs/upstream-sync.md` for the full engine-update flow.
 bash integrations/claude-code/install.sh
 ```
 
-The installer writes a managed block into `~/.claude/CLAUDE.md` that imports
+The installer writes a managed block into `~/.claude/CLAUDE.md` that names the folder of your notes and imports
 the engine's global files from `~/.claude/minder-memory/` — nothing to add by
-hand. Open a new Claude Code session to pick them up.
+hand. Open a new Claude Code session to pick them up. Already have agent rules or a
+skill manager of your own on this computer? `docs/integrating.md` says how the two
+live together. Which other agents can work here: `docs/runtimes.md`.
+
+- `bash integrations/claude-code/install.sh check` says whether this machine is wired and changes
+  nothing. If a run was interrupted, run the installer again: it finishes what is left.
+- If you also use Codex, the installer asks whether to connect it, and writes nothing there until you answer.
+  Connected, Codex gets the text of your core and the same skills, and sends that text to its provider,
+  OpenAI, in every session (`docs/privacy.md → Codex`). Yes:
+  `bash integrations/claude-code/install.sh --with codex`; no: the same with `--without codex`. Your answer is
+  remembered.
+- On Windows without developer mode links are refused, and the installer writes copies instead. Run it
+  again after `git pull`; `/minder:mem:update` does it for you.
+- Two copies of Minder Memory on one computer: one of them owns the wiring. The other's installer
+  names the owner and changes nothing; `install.sh --take-over` moves it.
+- If it names a `CLAUDE.md` above your folder, that file keeps Claude Code from reading this folder's
+  `AGENTS.md`. The installer then keeps a copy for this computer alone and says what is best to do.
+- `bash integrations/claude-code/uninstall.sh` takes it all out and puts back the files of yours it has
+  on record as moved aside; the backups it has no record of are named, for you to look through.
 
 ## 3. (Optional but high-leverage) Drop your backlog and write a profile
 
@@ -167,121 +178,26 @@ auto-merge conflicting prose and handing off to you if anything is
 ambiguous. Recommended before `/minder:mem:process`, `/minder:mem:lint`, and
 `/minder:mem:maintain` on any non-canonical device.
 
-## 8. Pull engine updates — `/minder:mem:update`
-
-When the upstream skeleton (the public `minder-memory` repo) ships new
-engine code, prompts, or migrations, pull them:
+## 8. Update the engine — `/minder:mem:update`
 
 ```
 /minder:mem:update
 ```
 
-Different from `sync-data`: this targets the `upstream` remote (engine
-maintainer) instead of `origin` (your data backup). It detects local
-customisations on engine files, asks per-file what to do on
-divergence, and runs migrations in order. Your data is never touched.
+This one goes to the public repository your copy was made from, not to your own data. Your agent shows
+what the release brings, asks about every engine file you changed yourself, does the work and checks it.
+Your notes stay as they are, but for the two cases in `docs/privacy.md` → «Engine boundaries — what the
+engine is not allowed to do». What happens in detail: `docs/upstream-sync.md`.
 
-## 9. (Optional) Schedule autonomous processing
+## 9. (Optional) Let it run by itself
 
-Five ready-made scheduler prompts ship in
-`integrations/claude-code/scheduler-prompts/` (canonical cadence table +
-exact cron in `docs/scheduling.md`):
+Five scheduled runs do the routine part: they file new recordings, look at your notes from outside,
+clean up at night, keep drafts of posts alive, and run your roles. Which runs when, the text each
+scheduler entry holds, and what to set up once on GitHub is `docs/scheduling.md`; start with «Before the
+first routine». Ask your agent to set the runs up with you from that page.
 
-- `process-scheduled.md` — pre-sync → `/minder:mem:process` → `/minder:mem:maintain` →
-  `finalize-tick.sh scheduler/process`.
-  Recommended cadence: 3× per day (e.g. cron `0 9,14,19 * * *`).
-- `agent-lens-nightly.md` — pre-sync → `/minder:mem:agent-lens --all-due` →
-  `finalize-tick.sh scheduler/agent-lens`. Recommended cadence: 1× per
-  night (e.g. cron `0 3 * * *`). The skill filters lenses by per-lens
-  cadence — nightly tick ≠ nightly lens runs.
-- `lint-nightly.md` — pre-sync → `/minder:mem:lint` (which dispatches
-  `/minder:mem:resolve-clarifications --auto-mode` inline via Step 7.5)
-  → `finalize-tick.sh scheduler/lint`. Recommended cadence: ~2 h after
-  agent-lens (e.g. cron `0 5 * * *`).
-- `content-tick.md` — pre-sync → `/minder:mem:content --maintain` →
-  finalize. Recommended cadence: weekly (e.g. cron `0 6 * * 2`, Tuesday).
-- `roles-nightly.md` — pre-sync → `/minder:mem:roles` → finalize. Recommended
-  cadence: 1× per day (e.g. cron `0 7 * * *`). Only needed once you have
-  roles; the tick is a no-op with none. The skill runs only the roles whose
-  own cadence has elapsed.
-
-The daily ticks are offset from each other (lens production isolated from
-lint+resolve consumption; roles last, so what a role writes is processed the
-same morning) — see `docs/scheduling.md` for the offset rationale. To create
-new lenses use `/minder:mem:agent-lens-add`, and new roles `/minder:mem:role:add` — both
-owner-driven, neither scheduled.
-
-You do not paste these bodies into your scheduler. Each routine gets a
-one-line **loader** instead — it points at the file above, so the tick reads
-its contract from the repository at run time and engine updates reach your
-schedules without you re-pasting anything. The loaders are in
-`docs/scheduling.md` → «Plug-in — Claude Code `/schedule`».
-
-**Give every cloud routine a result branch.** In Claude Code `/schedule` that is
-the routine's own branch (`claude/<something>`, one per routine) — the
-configuration field the platform calls the outcome or result branch. With it, a
-tick delivers by pushing to that branch and squash-merging a pull request, so the
-server does the merge: a tick that ran for hours cannot overwrite what arrived
-while it worked, whatever else goes wrong. Without it the tick pushes straight to
-`main`, and although delivery is written to survive that too, the branch removes
-the whole class rather than handling it. A host crontab or a GitHub Action pushes
-to `main` by design and needs no branch — this is about cloud routines. Any runner that
-can launch a Claude Code session with this repository as its working
-directory works: Claude Code `/schedule`, GitHub Actions cron, a host crontab
-calling `claude` headless.
-
-### Required GitHub repo setting — auto-delete head branches
-
-Before relying on Cloud Routines (Claude Code `/schedule`), enable:
-
-**GitHub repo → Settings → General → Pull Requests → ☑ Automatically
-delete head branches**
-
-In Routines mode `finalize-tick.sh` pushes each tick's commit to a
-sandbox branch (the Routines git proxy refuses direct push to `main`),
-then creates and squash-merges a PR. The Routines proxy also refuses
-`git push origin --delete <branch>`, so deleting the sandbox branch
-after merge must happen on GitHub's side via this setting. Without it
-on, every Routines tick leaves a leftover `claude/*` branch on origin
-and they accumulate.
-
-This is a one-time toggle per repository. Local cron / launchd setups
-do not strictly need it (LOCAL delivery mode pushes directly to `main`
-with no PR involved), but enabling it does no harm.
-
-### Your timezone, on the roles routine
-
-Set `TZ` to your IANA zone in the routine's environment config —
-`TZ=Europe/Berlin`, `TZ=America/New_York`. A role's cadence counts days,
-and a cloud run has no idea where you live, so without this it counts
-them in UTC and a `daily` role's day turns over at midnight UTC instead
-of yours. Set it when you create the routine: the symptom afterwards is
-a hand-started run that says `already ran on this local date` on what
-your calendar calls a new day. Details in
-[`scheduling.md`](scheduling.md).
-
-### Push credentials
-
-The scheduler runs in a non-interactive environment, so it cannot
-prompt for SSH passphrases or 2FA. Set up one of:
-
-- **SSH key without passphrase** stored on the scheduler host, added
-  to your GitHub account.
-- **Personal Access Token** with `repo` scope, configured as the
-  remote URL:
-  `git remote set-url origin https://<TOKEN>@github.com/<you>/my-minder-memory.git`.
-- **Platform-managed credentials** — Claude Code cloud `/schedule`
-  inherits your authenticated GitHub session (no extra setup).
-
-Verify before relying on the schedule: run the prompt body manually
-once in the scheduler environment and confirm:
-
-1. The `[scheduled]` commit lands on `origin/main` (via direct push in
-   LOCAL mode, or via squash-merged PR in ROUTINES mode).
-2. The sandbox branch (Routines only) is gone from origin after the
-   tick — proves the auto-delete setting is on and working.
-
-Full design — `docs/scheduling.md`.
+Start with the first three. The content run is for people who publish, and the roles run is needed once
+you have a role (step 11).
 
 ## 10. (Optional) Tune how the assistant talks to you
 
@@ -309,9 +225,9 @@ reflections and proposes "you seem to want X" for you to approve via `/minder:me
 — it only appends to your review buffer and never changes your constitution on
 its own. It fills your cognitive-model hub
 (`5_meta/mocs/hub-cognitive-model.md`). To populate it now instead of waiting for
-the next cycle, run `/minder:mem:agent-lens --lens cognitive-model`. To turn it off, set
-its row to `draft` in `_system/registries/AGENT_LENSES.md` (note: a later
-`/minder:mem:update` re-applies the platform default of `active`). See `docs/privacy.md`
+the next cycle, run `/minder:mem:agent-lens --lens cognitive-model`. To turn it off for
+good, run `/minder:mem:agent-lens --switch cognitive-model paused`; no update turns it
+back on. See `docs/privacy.md`
 for exactly what it reads and produces.
 
 ## 11. (Optional) Stand up a role
@@ -361,18 +277,18 @@ never fire.
 
 ## Reference
 
-- **`integrations/claude-code/skills/minder-mem-bootstrap/SKILL.md`** — the
+- **`integrations/skills/minder-mem-bootstrap/SKILL.md`** — the
   canonical playbook the skill executes. Read this if you want to
   understand exactly what bootstrap does and why.
 - **`docs/upstream-sync.md`** — engine update flow, deeper details
   (`/minder:mem:update` is the friendly wrapper).
 - **`docs/obsidian.md`** — opening the vault in Obsidian; what the
   Minder Memory-shipped `.obsidian/` config does and what to avoid.
-- **`integrations/claude-code/skills/minder-mem-{save,sync-data,update}/SKILL.md`**
+- **`integrations/skills/minder-mem-{save,sync-data,update}/SKILL.md`**
   — git-flow skills.
-- **`zettelkasten/_system/docs/SYSTEM_CONFIG.md`** — full system spec.
+- **`zettelkasten/_system/docs/`** — the rules, one document per question; `SYSTEM_CONFIG.md` there is the index.
 - **`zettelkasten/5_skills/`** — engine reference cards for a hand-picked subset
   of the skills. They are a convenience, not a contract: the SKILL under
-  `integrations/claude-code/skills/{skill}/SKILL.md` is the source of truth, and
+  `integrations/skills/{skill}/SKILL.md` is the source of truth, and
   a skill without a card is no different from one with it. See
   `zettelkasten/5_skills/README.md`.

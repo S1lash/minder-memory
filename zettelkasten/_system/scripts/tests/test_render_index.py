@@ -322,5 +322,27 @@ class RenderIndexTests(unittest.TestCase):
             self.assertEqual(strip_ts(first), strip_ts(second))
 
 
+class TemplateBlankRenderTest(unittest.TestCase):
+    """`INDEX.template.md` is the renderer's output over an empty base, the
+    `generated:` timestamp masked (PRE-FLIGHT PR1-D10, PR1-F12; precedent:
+    `test_render_cognitive_model_hub.py::test_template_matches_blank_render`)."""
+
+    TEMPLATE = Path(r.__file__).resolve().parents[1] / "views" / "INDEX.template.md"
+
+    @staticmethod
+    def _mask(text: str) -> str:
+        return "\n".join("generated: <masked>" if line.startswith("generated:") else line
+                         for line in text.split("\n"))
+
+    def test_index_template_matches_blank_render(self):
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                rendered = r.render_index(Path(td))
+            finally:
+                clear_minder_memory_env()
+        template = self.TEMPLATE.read_text(encoding="utf-8")
+        self.assertEqual(self._mask(template), self._mask(rendered))
+
+
 if __name__ == "__main__":
     unittest.main()

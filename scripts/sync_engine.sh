@@ -1,443 +1,364 @@
 #!/usr/bin/env bash
-# Sync engine paths from upstream/main into this clone.
+# Bring the engine's files of this clone to the upstream release, without touching the
+# owner's data (records, knowledge, registries, constitution principles, SOUL, …).
 #
-# For friends (and the personal instance) — pulls engine updates that
-# the upstream maintainer has shipped, without touching local data
-# (records, knowledge, registries, constitution principles, SOUL, etc).
+# The entry point for CI and power users. The default way is the `/minder:mem:update` skill:
+# the same steps with a preview, the owner's word on the files they changed, and a digest.
 #
-# Reads .engine-manifest.yml. For each `engine:` path, fetches the
-# upstream version and overwrites the local path. `template:` paths are
-# DELIBERATELY skipped — they seed once at clone time and are then
-# friend's data. Then two steps that a plain copy cannot express:
-# `retire_paths.py` removes what the manifest lists as `retired:` (a sync
-# copies what upstream HAS, never what it no longer has), and
-# `run_migrations.py` runs the pending chain, honouring each migration's
-# declared kind.
+# What happens to each file is decided by `scripts/lib/landing.py`, for the script and the
+# skill alike. In this order:
+#   1. fetch, pin the commit, compare every engine file; nothing is written yet
+#   2. stop at a file of yours where the release brings one, and at uncommitted
+#      changes to engine files
+#   3. land `scripts/`, and go on with the release's own copy of this script
+#   4. land the rest; a file you changed and committed stays, and is named with the
+#      command that takes the release's version
+#   5. remove what the manifest lists as `retired:`
+#   6. refresh the vault's help pages, run the pending migrations, bring the engine's
+#      sections inside your registries up to date
+#   7. refresh the wiring in your home, where this clone is the one that is installed
+#   8. name the files that changed, the command that commits exactly those and the one to
+#      run after it while a link in your home waits; ask about Codex until it is answered
+# A run that holds the base (`scripts/lib/locks.py`) stops it: asked before step 3 and
+# again before step 4, for one can start while this one compares and lands.
 #
-# This script is the CI / power-user entry point. The default owner path is
-# the `/minder:mem:update` skill, which does the same work with a preview and a
-# plain-language digest — and which repairs THIS script from upstream before
-# reading it, so a clone stuck on an old broken copy can always recover.
+# Every step does nothing when there is nothing to do, so a run that was interrupted is
+# finished by running it again, and a second run right after the first changes nothing.
 #
 # Preconditions:
 #   - git remote `upstream` configured and reachable
-#   - working tree clean (script aborts if dirty in any engine path)
-#   - python3 + PyYAML (used to parse the manifest)
+#   - Python 3.9 or newer, as `python3`, `python` or `py -3`
 #
 # Usage:
 #   scripts/sync_engine.sh                # fetch + apply
-#   scripts/sync_engine.sh --dry-run      # show what would change
+#   scripts/sync_engine.sh --dry-run      # show what would change; writes nothing,
+#                                         # not even a ref
 #   scripts/sync_engine.sh --remote name  # use a remote other than upstream
-#   scripts/sync_engine.sh --self-heal    # repair THIS script from the remote
-#                                         # first, then re-run — recovery for a
-#                                         # clone whose copy is too broken to
-#                                         # sync itself
+#   scripts/sync_engine.sh --branch name  # use a branch other than main
+#   scripts/sync_engine.sh --self-heal    # take the remote's scripts/ first, then
+#                                         # run: for a clone whose own copy is too
+#                                         # old or too broken to sync itself; it
+#                                         # writes, so not with --dry-run
+#
+# Exit codes: 0 done, or nothing to do · 2 stopped; the message says at what, and
+# whether anything was written.
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-# `scripts/lib/git.sh` is sourced AFTER the self-heal below, never here. A clone
-# old enough to need recovering predates the library entirely, so sourcing it at
-# the top would kill the script on line one — on exactly the clone the recovery
-# path exists for.
-
-REMOTE="upstream"
-BRANCH="main"
-DRY_RUN=0
-SELF_HEAL=0
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --dry-run) DRY_RUN=1 ;;
-    --self-heal) SELF_HEAL=1 ;;
-    --remote) REMOTE="$2"; shift ;;
-    --branch) BRANCH="$2"; shift ;;
-    --branch=*) BRANCH="${1#--branch=}" ;;
-    --remote=*) REMOTE="${1#--remote=}" ;;
-    -h|--help)
-      sed -n '2,31p' "$0"; exit 0 ;;
-    *) echo "unknown arg: $1" >&2; exit 2 ;;
-  esac
+die() {
+  printf 'error: %s\n' "$1" >&2
   shift
-done
-
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT"
-
-if ! git remote get-url "$REMOTE" >/dev/null 2>&1; then
-  echo "error: remote '$REMOTE' not configured." >&2
-  echo "  add it: git remote add $REMOTE <url-to-minder-memory-skeleton>" >&2
-  exit 2
-fi
-
-MANIFEST=".engine-manifest.yml"
-if [ ! -f "$MANIFEST" ]; then
-  echo "error: $MANIFEST not found at repo root" >&2
-  exit 2
-fi
-
-# Self-heal: land the update machinery from the remote before trusting it.
-#
-# The machinery ships THROUGH the update, so a clone carrying a broken copy can
-# never receive its own repair by the normal path. `git checkout <ref> -- <path>`
-# passes no `<ref>:<path>` argument, so it works even where the manifest reader
-# below does not. `/minder:mem:update` does this unconditionally; here it is opt-in,
-# because a CI run wants the script it was invoked with.
-if [ $SELF_HEAL -eq 1 ]; then
-  echo "[sync] self-heal: fetching $REMOTE/$BRANCH and restoring scripts/ ..."
-  git fetch "$REMOTE" "$BRANCH"
-  git checkout "$REMOTE/$BRANCH" -- scripts/
-  # A checkout writes what upstream HAS and says nothing about what upstream
-  # dropped, so every retired migration and its helpers stay in the tree.
-  # `scripts/` then differs from upstream forever and the dirty guard below
-  # refuses it on every run — deadlocking the recovery on exactly the clone it
-  # exists for. `--diff-filter=A` is the paths present here and absent there
-  # (the ref is the diff's OLD side, the working tree its new one).
-  # `core.quotepath=false` so a non-ASCII name arrives as itself; `--ignore-unmatch`
-  # so an untracked leftover is not an error; never `git rm -f`, which would
-  # reach beyond what this loop names.
-  git -c core.quotepath=false diff --name-only --diff-filter=A "$REMOTE/$BRANCH" -- scripts/ |
-    while IFS= read -r _stale; do
-      [ -n "$_stale" ] || continue
-      git rm -q --cached --ignore-unmatch -- "$_stale" >/dev/null 2>&1 || true
-      rm -f -- "$_stale"
-      echo "[sync] self-heal: removed $_stale (upstream no longer ships it)"
-    done
-  echo "[sync] self-heal: scripts/ restored — re-running the repaired script"
-  exec bash "$REPO_ROOT/scripts/sync_engine.sh" --remote "$REMOTE" --branch "$BRANCH"
-fi
-
-# Only now — the self-heal above is what puts this file there on an old clone.
-if [ ! -f "$SCRIPT_DIR/lib/git.sh" ]; then
-  echo "error: $SCRIPT_DIR/lib/git.sh is missing." >&2
-  echo "  This clone predates the shared git helpers. Recover with either:" >&2
-  echo "      /minder:mem:update" >&2
-  echo "      bash scripts/sync_engine.sh --self-heal" >&2
-  exit 2
-fi
-. "$SCRIPT_DIR/lib/git.sh"
-
-VERSION_FILE="integrations/VERSION"
-version_before=""
-[ -f "$VERSION_FILE" ] && version_before="$(tr -d '\r\n' < "$VERSION_FILE")"
-
-# The migration chain starts at 031; a clone older than the floor takes the
-# two-step path `lib/version_floor.py` prints. Only a jump ACROSS the floor is
-# refused — updating to the floor release itself is that first step.
-FLOOR_BRANCH="$(python3 "$SCRIPT_DIR/lib/version_floor.py" --floor-branch)"
-if [ "$BRANCH" != "$FLOOR_BRANCH" ] && ! python3 "$SCRIPT_DIR/lib/version_floor.py" "$version_before"; then
-  # Leave the tree as it was found. A self-heal from the current branch has
-  # just added files under scripts/ that the floor release does not have; its
-  # own sync would refuse the tree as dirty because of them, and the two-step
-  # path the refusal prints would never get past its first step.
-  git diff --cached --name-only --diff-filter=A -z -- scripts/ | while IFS= read -r -d '' added; do
-    git rm -q --cached -- "$added" && rm -f -- "$added"
-  done
-  # Removing what the self-heal ADDED is only half of «as it was found»: every
-  # file it overwrote still carries the newer release, so `scripts/` is dirty
-  # and the floor release's own sync refuses the tree — the same dead end, one
-  # step further along. Restoring from HEAD puts the clone back where it stood.
-  #
-  # This file is one of the files being restored. Bash has already read the
-  # script it is running, so replacing it mid-run is harmless on POSIX; on Git
-  # Bash a write to an open file can fail, and that failure must not turn a
-  # refusal into a crash. So a failure here is reported and stepped over: the
-  # only file at risk is this one, and the friend is about to run the floor
-  # release's copy anyway.
-  if ! git checkout HEAD -- scripts/ 2>/dev/null; then
-    # One path at a time, through a read loop — never `$( )` word-splitting,
-    # which would break on the first path carrying a space.
-    git -c core.quotepath=false diff --name-only HEAD -- scripts/ |
-      while IFS= read -r _path; do
-        [ -n "$_path" ] || continue
-        [ "$_path" = "scripts/sync_engine.sh" ] && continue
-        git checkout HEAD -- "$_path" 2>/dev/null || true
-      done
-    echo "note: scripts/sync_engine.sh could not be restored while it is running." >&2
-    echo "      Run:  git checkout HEAD -- scripts/sync_engine.sh" >&2
-  fi
-  exit 2
-fi
-
-if ! git ls-remote --exit-code "$REMOTE" "refs/heads/$BRANCH" > /dev/null 2>&1; then
-  echo "error: $REMOTE has no branch '$BRANCH'." >&2
-  if [ "$BRANCH" = "$FLOOR_BRANCH" ]; then
-    echo "  The floor release is published on that branch by the engine maintainer; until it is," >&2
-    echo "  a clone below $(python3 "$SCRIPT_DIR/lib/version_floor.py" --min-version) cannot update. Ask them." >&2
-  fi
-  exit 2
-fi
-echo "[sync] fetching $REMOTE/$BRANCH ..."
-git fetch "$REMOTE" "$BRANCH"
-
-# The engine list comes from the manifest this sync is ABOUT TO APPLY — the
-# remote's — never from the clone's copy. The clone's manifest predates the
-# update by definition, so a path added upstream would not be walked here and
-# would never land, while `retire_paths.py` (which reads the manifest after
-# checkout) would already remove its predecessor. The remote copy is read into
-# a temp file so a dry run lists the right paths without touching the tree.
-UPSTREAM_MANIFEST="$(mktemp "${TMPDIR:-/tmp}/engine-manifest.XXXXXX")"
-trap 'rm -f "$UPSTREAM_MANIFEST"' EXIT
-if git_ref_read_path "$REMOTE/$BRANCH" "$MANIFEST" > "$UPSTREAM_MANIFEST" && [ -s "$UPSTREAM_MANIFEST" ]; then
-  MANIFEST_TO_READ="$UPSTREAM_MANIFEST"
-else
-  echo "[sync] warning: $MANIFEST not readable from $REMOTE/$BRANCH — using the local copy" >&2
-  MANIFEST_TO_READ="$MANIFEST"
-fi
-
-# Read engine paths from the manifest.
-#
-# Portable read loop (not `mapfile` — that is bash 4.0+, and macOS ships
-# bash 3.2). The helper emits through `lib.portable.emit_lines`, which forces
-# LF: python's text-mode stdout writes CRLF on Git Bash, and a path carrying a
-# trailing `\r` fails EVERY `git cat-file` below — which this script would then
-# read as "absent upstream" and report success having synced nothing.
-ENGINE_PATHS=()
-while IFS= read -r _line; do
-  [ -n "$_line" ] && ENGINE_PATHS+=("$_line")
-done < <(python3 "$SCRIPT_DIR/manifest_paths.py" --section engine --manifest "$MANIFEST_TO_READ")
-
-if [ ${#ENGINE_PATHS[@]} -eq 0 ]; then
-  echo "error: no engine paths in $MANIFEST" >&2
-  exit 2
-fi
-
-# ---------------------------------------------------------------------------
-# Converge `scripts/` DOWNWARDS, before the dirty guard reads it.
-#
-# The checkout loop below can only copy what upstream HAS; a file upstream has
-# since deleted — a retired migration, a helper that moved — simply stays. Then
-# `scripts/` differs from upstream in a direction no restore can close, and the
-# guard refuses the tree on every run, forever.
-#
-# It has to run HERE, unconditionally, and NOT inside `--self-heal`. A clone old
-# enough to need recovering runs its OWN copy of this script, and that copy's
-# self-heal checks `scripts/` out and re-execs the restored script WITHOUT
-# passing the flag on. Anything guarded by `--self-heal` in this file is
-# therefore unreachable from the only clone that needs it: the repaired script
-# arrives at the guard with the stale files still in place. Running it on the
-# ordinary path is what makes the recovery reachable at all.
-#
-# `scripts/` only, because the manifest declares that directory engine wholesale
-# — a file there is the engine's, and one upstream no longer ships has no owner
-# left. `--diff-filter=A` is «present here, absent there»: the ref is the diff's
-# OLD side and the working tree its new one. A dry run changes nothing.
-# ---------------------------------------------------------------------------
-if [ $DRY_RUN -eq 0 ]; then
-  git -c core.quotepath=false diff --name-only --diff-filter=A "$REMOTE/$BRANCH" -- scripts/ |
-    while IFS= read -r _stale; do
-      [ -n "$_stale" ] || continue
-      git rm -q --cached --ignore-unmatch -- "$_stale" >/dev/null 2>&1 || true
-      rm -f -- "$_stale"
-      echo "  - $_stale (upstream no longer ships it)"
-    done
-fi
-
-# Abort if any engine path has uncommitted local changes.
-#
-# The check exists to protect an owner's uncommitted customisation from being
-# overwritten. A path whose working tree already MATCHES the remote holds no
-# such customisation — there is nothing there to lose — so it is not an abort.
-# Without that carve-out the self-heal below deadlocks the script against
-# itself: `--self-heal` checks `scripts/` out from the remote, which makes it
-# dirty, which the very next run refuses to proceed past.
-DIRTY=0
-for p in "${ENGINE_PATHS[@]}"; do
-  if ! git diff --quiet -- "$p" 2>/dev/null || \
-     ! git diff --cached --quiet -- "$p" 2>/dev/null; then
-    if git diff --quiet "$REMOTE/$BRANCH" -- "$p" 2>/dev/null; then
-      continue  # dirty vs HEAD, identical to upstream — nothing at risk
-    fi
-    echo "  ! dirty: $p" >&2
-    DIRTY=1
-  fi
-done
-if [ $DIRTY -ne 0 ]; then
-  echo "error: engine paths have uncommitted changes — commit or stash first." >&2
-  echo "  When the dirty path is scripts/, that is the update machinery having repaired itself." >&2
-  echo "  Commit scripts/ only (git add scripts && git commit) — your notes must not go into that commit." >&2
-  exit 2
-fi
-
-if [ $DRY_RUN -eq 1 ]; then
-  echo "[sync] dry-run: would overwrite the following paths from $REMOTE/$BRANCH:"
-  for p in "${ENGINE_PATHS[@]}"; do
-    echo "  - $p"
-    git --no-pager diff --stat "$REMOTE/$BRANCH" -- "$p" 2>/dev/null || true
-  done
-  echo "[sync] (dry-run) done. no changes applied."
-  exit 0
-fi
-
-# Engine paths whose upstream layout is a real-file directory but whose local
-# copy may be a symlink or — on a Windows clone with core.symlinks=false — a
-# text file masquerading as a symlink. A plain `git checkout` of the directory
-# then aborts with "blocked by existing file" on the file→dir type change. These
-# paths carry no owner data, so removing the local copy before checkout is safe
-# and lets the real-file tree land cleanly. This is what heals a Windows clone's
-# broken `.claude/skills/` on `/minder:mem:update`.
-DEREF_CLEAN_PATHS=(".claude/skills")
-
-echo "[sync] checking out engine paths from $REMOTE/$BRANCH ..."
-RESOLVED=0
-ABSENT=0
-for p in "${ENGINE_PATHS[@]}"; do
-  # `git_ref_has_path` — never a bare `git cat-file -e "$ref:$p"`. MSYS on Git
-  # Bash rewrites a `<ref>:<path>` argument, and every dotfile engine path
-  # (.gitignore, .claude/CLAUDE.md, .engine-manifest.yml) fails as an invalid
-  # object name under that rewrite.
-  if git_ref_has_path "$REMOTE/$BRANCH" "$p"; then
-    RESOLVED=$((RESOLVED + 1))
-    for clean in "${DEREF_CLEAN_PATHS[@]}"; do
-      if [ "$p" = "$clean" ]; then
-        rm -rf "$p"
-        break
-      fi
-    done
-    git checkout "$REMOTE/$BRANCH" -- "$p"
-    echo "  + $p"
-  else
-    # Path may have been removed upstream — leave local copy alone.
-    ABSENT=$((ABSENT + 1))
-    echo "  · $p (not in upstream, kept local)"
-  fi
-done
-
-# ---------------------------------------------------------------------------
-# Retirement. The loop above can only copy what upstream HAS; a path upstream
-# no longer has is simply never walked, so every file the engine ever removed
-# is still sitting on this clone. `retired:` in the manifest is the other half
-# of that contract, and it runs on every sync rather than once, so a clone at
-# any version converges — including one that has been dark for months.
-#
-# Deliberately NOT inferred from «absent upstream»: that is equally the shape
-# of a botched path list, which is exactly how a bad reader once looked like
-# «upstream deleted the entire engine». Only what the manifest names is
-# removed, and the helper refuses outright if any of it reaches owner space.
-# ---------------------------------------------------------------------------
-
-# A migration that has to reach the remote (031 converges engine paths the
-# clone's previous script could not fetch) follows the pair THIS sync was
-# invoked with, not a name it guessed.
-export ENGINE_SYNC_REMOTE="$REMOTE"
-export ENGINE_SYNC_BRANCH="$BRANCH"
-
-# Two refusals come out of `retire_paths.py` and they want opposite things from
-# the reader. Their codes are defined there (EXIT_GUARD_REFUSED=2,
-# EXIT_FLOOR_REFUSED=3); printing one trailer for both told a friend whose
-# manifest was perfectly fine to go and fix it.
-# `|| RETIRE_RC=$?` and not a bare call: `set -e` at the top of this script kills
-# the shell the instant a command exits non-zero, so a following `RETIRE_RC=$?`
-# line never runs. Written that way the whole dispatch below was dead code — the
-# guard refusal reached the caller with no trailer at all, and the floor refusal
-# left with 3 instead of the 2 this script means by «refused». A conditional is
-# the one form `set -e` exempts.
-RETIRE_RC=0
-python3 "$REPO_ROOT/scripts/retire_paths.py" || RETIRE_RC=$?
-if [ $RETIRE_RC -eq 3 ]; then
-  # The floor. The refusal itself printed the two-step path; adding anything
-  # about the manifest here would send them looking for a fault that is not
-  # theirs and does not exist.
-  exit 2
-elif [ $RETIRE_RC -ne 0 ]; then
-  echo >&2
-  echo "error: retirement refused — see the paths above." >&2
-  echo "  Nothing was deleted. Fix the manifest's retired: section and re-run." >&2
-  exit 2
-fi
-
-# ---------------------------------------------------------------------------
-# Post-conditions. A sync that resolves nothing is a broken sync, not an
-# up-to-date one, and the two are indistinguishable without these checks —
-# which is precisely how a Windows clone ran `/minder:mem:update` for weeks while
-# applying nothing and exiting 0 every time.
-# ---------------------------------------------------------------------------
-
-if [ "$RESOLVED" -eq 0 ]; then
-  echo >&2
-  echo "error: not one of the ${#ENGINE_PATHS[@]} engine paths was found in $REMOTE/$BRANCH." >&2
-  echo "  That is never the shape of an up-to-date clone — upstream would have to have" >&2
-  echo "  deleted the entire engine. Something mangled the paths before git saw them." >&2
-  echo "  Most likely: a stale copy of this script whose manifest reader emitted CRLF," >&2
-  echo "  or MSYS path conversion on Git Bash." >&2
-  echo "  Recover with:  /minder:mem:update                       (repairs this script first)" >&2
-  echo "             or:  bash scripts/sync_engine.sh --self-heal" >&2
-  exit 2
-fi
-
-version_after=""
-[ -f "$VERSION_FILE" ] && version_after="$(tr -d '\r\n' < "$VERSION_FILE")"
-version_upstream="$(git_ref_read_path "$REMOTE/$BRANCH" "$VERSION_FILE" | tr -d '\r\n' || true)"
-
-if [ -n "$version_upstream" ] && [ "$version_after" != "$version_upstream" ]; then
-  echo >&2
-  echo "error: $VERSION_FILE is '$version_after' after the sync but upstream ships" >&2
-  echo "  '$version_upstream'. The checkout did not land what it reported." >&2
-  echo "  Nothing has been rolled back; inspect with:  git status" >&2
-  exit 2
-fi
-
-echo
-if [ "$version_before" != "$version_after" ]; then
-  echo "[sync] $RESOLVED path(s) updated, $ABSENT absent upstream — engine ${version_before:-?} → ${version_after:-?}"
-else
-  echo "[sync] $RESOLVED path(s) updated, $ABSENT absent upstream — engine ${version_after:-?} (unchanged)"
-fi
-
-echo
-echo "[sync] applying migrations (if any) ..."
-# The runner owns the ledger and each migration's declared kind: a `structural`
-# failure aborts, a `heal` failure is recorded and the update continues. See
-# scripts/lib/migrations.py for why a repair of old data must never be able to
-# block a future update.
-python3 "$SCRIPT_DIR/run_migrations.py" || {
-  echo "error: a structural migration failed — see above." >&2
+  if [ $# -gt 0 ]; then printf '  %s\n' "$@" >&2; fi
   exit 2
 }
 
-echo
-echo "[sync] refreshing derived vault docs ..."
-# The four files under <vault>/5_meta/help/ are copies of engine docs. They are
-# DERIVED: an update that rewrote their sources has to rewrite them too, or the
-# vault keeps showing whatever was current when this clone was installed.
-#
-# It lives HERE rather than in the /minder:mem:update skill because this script is what
-# both update paths run — the skill is a wrapper around it, and a friend using
-# the CLI directly gets the same convergence. Putting it in the skill only would
-# have left the documented power-user path permanently frozen.
-#
-# Non-fatal: a stale help doc is no reason to fail an otherwise-good update.
-if [ -x "$REPO_ROOT/integrations/obsidian/seed.sh" ] || [ -f "$REPO_ROOT/integrations/obsidian/seed.sh" ]; then
-  bash "$REPO_ROOT/integrations/obsidian/seed.sh" --refresh-help || \
-    echo "[sync] warning: vault help docs not refreshed — re-run: bash integrations/obsidian/seed.sh --refresh-help" >&2
-fi
+base_is_free() {
+  # base_is_free WHAT — stops when a run of a skill holds the base. A clone without the
+  # program, or with one that cannot answer, goes on: the update is what mends it.
+  local rc=0 said
+  [ -f scripts/lib/locks.py ] && [ -f scripts/lib/interpreter.sh ] || return 0
+  said="$(bash scripts/lib/interpreter.sh scripts/lib/locks.py check --for update 2>&1)" || rc=$?
+  [ $rc -ne 1 ] || die "a run holds the base. $1" "$said" \
+    "Run this again when it has ended: it goes on from here."
+}
 
-# The commit is not optional housekeeping. Two of the update's own checks —
-# «was your credential store touched» and «what did an earlier release rename»
-# — are answered by comparing against a commit, so a clone that never commits
-# its update leaves them permanently unanswerable. The skill's Step 8 does this
-# for the owner; a friend running the script directly was never told, which is
-# why the caveat is here rather than in a doc they may not read.
-#
-# A migration that re-wires the harness runs the installer itself (031, 036),
-# so this does not ask for it again: a step suggested twice is a step somebody
-# performs twice and then wonders which one counted. The check below is what
-# says whether the harness needs it.
-cat <<EOF
+heals_over() {
+  # heals_over REF PATH — may the checkout of REF's scripts/ go over what stands at PATH?
+  # Yes where REF brings nothing there, and where the index and the file each hold a text
+  # that is safe elsewhere: the committed one, or REF's own (an earlier heal).
+  local ref="$1" path="$2" above theirs ours index disk=""
+  # Git Bash would read `ref:path` as a list of paths.
+  local -x MSYS_NO_PATHCONV=1
+  above="$path"
+  while above="${above%/*}" && [ "$above" != scripts ]; do
+    # A file of the release's where a folder of the owner's stands.
+    [ "$(git cat-file -t "$ref:$above" 2>/dev/null)" != blob ] || return 1
+  done
+  case "$(git cat-file -t "$ref:$path" 2>/dev/null)" in
+    blob) ;;
+    tree) return 1 ;;
+    *) return 0 ;;
+  esac
+  theirs="$(git rev-parse "$ref:$path")"
+  ours="$(git rev-parse --verify --quiet "HEAD:$path" || true)"
+  index="$(git ls-files -s -- ":(literal)$path" | awk '{ print $2; n++ } END { if (n > 1) print "conflict" }')"
+  if [ -L "$path" ]; then
+    disk=link
+  elif [ -f "$path" ]; then
+    disk="$(git hash-object -- "$path")"
+  elif [ -e "$path" ]; then
+    disk=folder
+  fi
+  [ -z "$index" ] || [ "$index" = "$theirs" ] || [ "$index" = "$ours" ] || return 1
+  [ -z "$disk" ] || [ "$disk" = "$theirs" ] || [ "$disk" = "$ours" ]
+}
 
-[sync] done. Migrations that re-wire Claude Code run its installer themselves —
-re-run bash integrations/claude-code/install.sh only if the check below fails
-a harness probe.
+self_heal() {
+  # No helper of `scripts/lib/` here: a clone old enough to need this has none, or has
+  # broken ones.
+  local ref="refs/remotes/$REMOTE/$BRANCH" path open=""
+  echo "[sync] self-heal: taking scripts/ from $REMOTE/$BRANCH ..."
+  git fetch --no-tags "$REMOTE" "+refs/heads/$BRANCH:$ref"
+  while IFS= read -r -d '' path; do
+    case "$open
+" in *"
+    $path
+"*) continue ;; esac
+    heals_over "$ref" "$path" || open="$open
+    $path"
+  done < <(
+    git diff --cached --name-only --no-renames -z HEAD -- scripts/
+    git diff-files --name-only -z -- scripts/
+    git ls-files --others -z -- scripts/ ':(exclude,glob)**/__pycache__/**'
+  )
+  [ -z "$open" ] || die "scripts/ has uncommitted changes, which this would overwrite:$open" \
+    "Commit them (git add scripts && git commit; your notes must not go into that commit)" \
+    "or put them back, then run it again. Nothing was written."
+  base_is_free "Nothing was written."
+  git checkout "$ref" -- scripts/
+  exec bash "$REPO_ROOT/scripts/sync_engine.sh" --remote "$REMOTE" --branch "$BRANCH"
+}
 
-Review the diff:    git status
-Run tests:          (your test suite — engine ships pytest under zettelkasten/_system/scripts/tests/)
-Check it:           python3 scripts/check_update.py
-                    Proves from your filesystem that the update landed — before you
-                    commit it, not after.
-Commit it:          git add -A && git commit -m "engine ${version_after:-updated}"
-                    Careful: that stages everything, including notes you have open and
-                    have not saved. Commit those separately first if you want them apart.
+undo_self_heal() {
+  # A refusal leaves the clone as it was found: a self-heal has just put the newer
+  # release's scripts/ here, and the floor release's own sync would refuse that tree as
+  # dirty. Only a file that holds exactly the remote's text is put back; an edit stays.
+  local path left=0
+  git rev-parse --verify --quiet "refs/remotes/$REMOTE/$BRANCH" >/dev/null || return 0
+  while IFS= read -r -d '' path; do
+    git diff --quiet "refs/remotes/$REMOTE/$BRANCH" -- "$path" 2>/dev/null || continue
+    if git ls-tree -r --name-only HEAD -- "$path" | grep -q .; then
+      # This very file is among them; Windows may refuse to replace it while it runs.
+      git checkout HEAD -- "$path" 2>/dev/null || left=1
+    else
+      git rm -q --cached -- "$path"
+      rm -f -- "$path"
+    fi
+  done < <(git diff --name-only -z HEAD -- scripts/)
+  if [ $left -ne 0 ]; then
+    echo "note: a file under scripts/ could not be put back while it is running." >&2
+    echo "      Run:  git checkout HEAD -- scripts/sync_engine.sh" >&2
+  fi
+}
 
-If something looks wrong, revert with:  git restore --staged --worktree .
-EOF
+landing() {
+  # shellcheck disable=SC2086
+  $MINDER_PY "$REPO_ROOT/scripts/lib/landing.py" "$@"
+}
+
+step() {
+  # step CMD … — runs one step of the update; what it writes joins the commit.
+  local rc=0
+  landing step -- "$@" || rc=$?
+  [ $rc -ne 70 ] || die "what this step wrote could not be noted; the reason is above." \
+    "The engine's files are here and not committed. Remove the cause and run this again."
+  return $rc
+}
+
+pick() {
+  # pick [--under DIR] — which files land, into $WORK/paths; stops the update when it must
+  local rc=0
+  landing pick --plan "$WORK/plan" --to "$WORK/paths" "$@" || rc=$?
+  [ $rc -eq 0 ] || die "the update stopped before it wrote anything${PINNED:+ but scripts/}."
+}
+
+main() {
+  REMOTE="upstream"
+  BRANCH="main"
+  PINNED=""
+  local dry_run=0 self_heal=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) dry_run=1 ;;
+      --self-heal) self_heal=1 ;;
+      --remote | --branch | --pinned)
+        [ $# -ge 2 ] || die "$1 needs a value"
+        case "$1" in
+          --remote) REMOTE="$2" ;;
+          --branch) BRANCH="$2" ;;
+          --pinned) PINNED="$2" ;;   # step 3 to itself: the commit it has fetched
+        esac
+        shift ;;
+      --remote=*) REMOTE="${1#--remote=}" ;;
+      --branch=*) BRANCH="${1#--branch=}" ;;
+      -h | --help)
+        awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"
+        exit 0 ;;
+      *) die "unknown argument: $1 (--help lists them)" ;;
+    esac
+    shift
+  done
+
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+  cd "$REPO_ROOT"
+  # Running the engine's scripts leaves no bytecode in the tree.
+  export PYTHONDONTWRITEBYTECODE=1
+
+  git remote get-url "$REMOTE" >/dev/null 2>&1 || die "remote '$REMOTE' not configured." \
+    "add it: git remote add $REMOTE <url-to-minder-memory-skeleton>"
+  [ -f .engine-manifest.yml ] || die ".engine-manifest.yml not found at the repository root"
+  if [ $self_heal -eq 1 ]; then
+    [ $dry_run -eq 0 ] || die "--self-heal writes scripts/ and updates, so there is no preview of it." \
+      "Nothing was written. Preview with --dry-run alone, or update with --self-heal alone."
+    self_heal
+  fi
+
+  local helper
+  for helper in interpreter.sh landing.py version_floor.py portable.py manifest.py; do
+    [ -f "scripts/lib/$helper" ] || die "scripts/lib/$helper is missing: this clone's own updater is incomplete." \
+      "Nothing was written. This repairs it and updates, which is no preview:" \
+      "    bash scripts/sync_engine.sh --self-heal --remote $REMOTE --branch $BRANCH"
+  done
+  # shellcheck source=scripts/lib/interpreter.sh
+  . "$REPO_ROOT/scripts/lib/interpreter.sh"
+
+  local version="" floor_branch
+  [ ! -f integrations/VERSION ] || version="$(tr -d '\r\n' < integrations/VERSION)"
+  # shellcheck disable=SC2086
+  floor_branch="$($MINDER_PY scripts/lib/version_floor.py --floor-branch)"
+  # shellcheck disable=SC2086
+  if [ "$BRANCH" != "$floor_branch" ] && ! $MINDER_PY scripts/lib/version_floor.py "$version"; then
+    undo_self_heal
+    exit 2
+  fi
+
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/minder-sync.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+
+  # 1. Fetch and compare.
+  local -a which=(--branch "$BRANCH")
+  [ -z "$PINNED" ] || which=(--commit "$PINNED")
+  [ $dry_run -eq 0 ] || which+=(--dry-run)
+  [ -n "$PINNED" ] || echo "[sync] fetching $REMOTE/$BRANCH and comparing ..."
+  landing plan --remote "$REMOTE" "${which[@]}" > "$WORK/plan" || {
+    [ "$BRANCH" != "$floor_branch" ] || echo "  The floor release is published on that branch by the engine maintainer. Ask them." >&2
+    die "the clone could not be compared with $REMOTE/$BRANCH. Nothing was written${PINNED:+ but scripts/}."
+  }
+  local commit here there
+  commit="$(awk -F '\t' '$1 == "commit" { print $2 }' "$WORK/plan")"
+  here="$(awk -F '\t' '$1 == "version" { print $2 }' "$WORK/plan")"
+  there="$(awk -F '\t' '$1 == "version" { print $3 }' "$WORK/plan")"
+
+  # 2. The gate, over every file, before the first write.
+  if [ $dry_run -eq 1 ]; then
+    echo "[sync] dry run: what $REMOTE/$BRANCH ($here → $there) would change:"
+    pick
+    [ -s "$WORK/paths" ] || echo "  nothing"
+    echo "[sync] dry run done; nothing was written."
+    exit 0
+  fi
+
+  # 3. The machinery first: what follows is the release's own.
+  if [ -z "$PINNED" ]; then
+    pick > /dev/null
+    base_is_free "Nothing was written."
+    landing begin --commit "$commit"
+    landing pick --plan "$WORK/plan" --to "$WORK/paths" --under scripts/ > /dev/null
+    if [ -s "$WORK/paths" ]; then
+      landing land --commit "$commit" --paths-file "$WORK/paths" > "$WORK/landed" ||
+        die "landing scripts/ stopped half way; run the same command again."
+      rm -rf "$WORK"
+      exec bash "$REPO_ROOT/scripts/sync_engine.sh" --remote "$REMOTE" --branch "$BRANCH" --pinned "$commit"
+    fi
+  fi
+
+  # 4. The rest.
+  echo "[sync] landing $REMOTE/$BRANCH ($commit):"
+  pick
+  base_is_free "Only scripts/ was written."
+  landing land --commit "$commit" --paths-file "$WORK/paths" > "$WORK/landed" ||
+    die "landing stopped half way; run the same command again and it goes on."
+  version="$(tr -d '\r\n' < integrations/VERSION)"
+  [ "$version" = "$there" ] || die "integrations/VERSION says '$version' after landing '$there'." \
+    "Inspect with: git status"
+
+  # 5. Retirement. What follows reads the remote this run was given, not a guess.
+  export ENGINE_SYNC_REMOTE="$REMOTE" ENGINE_SYNC_BRANCH="$BRANCH"
+  local rc=0
+  # shellcheck disable=SC2086
+  step $MINDER_PY scripts/retire_paths.py || rc=$?
+  # 3 is the version floor, whose message is complete; 2 is the manifest's fault.
+  [ $rc -ne 3 ] || exit 2
+  [ $rc -ne 2 ] || die "retirement refused; see the paths above. Nothing was retired." \
+    "Fix the manifest's retired: section and run this again."
+  [ $rc -eq 0 ] || die "retirement failed; see above. Run this again when it is fixed."
+
+  # 6. Copies, migrations, engine text inside the owner's registries.
+  local unfinished=""
+  if [ -f integrations/obsidian/seed.sh ]; then
+    step bash integrations/obsidian/seed.sh --refresh-help ||
+      unfinished="$unfinished
+  - the vault's help pages: bash integrations/obsidian/seed.sh --refresh-help"
+  fi
+  # A `structural` migration that fails stops the update; a `heal` is recorded and skipped.
+  # shellcheck disable=SC2086
+  step $MINDER_PY scripts/run_migrations.py ||
+    die "a structural migration failed; see above. Run this again when it is fixed."
+  rc=0
+  # shellcheck disable=SC2086
+  step $MINDER_PY scripts/lib/spec_sections.py --apply --template-ref "$commit" || rc=$?
+  [ $rc -eq 0 ] || unfinished="$unfinished
+  - the engine's sections in your registries: the files named above keep your text"
+
+  # 7. The home, where this clone is the one that is installed. The installer runs in every
+  # update of it: what it writes into the clone belongs to the update's commit.
+  local wired=0 waits=0 asks=0 installer=integrations/claude-code/install.sh
+  if [ -f "$installer" ] && [ -f scripts/install/run.sh ]; then
+    rc=0
+    bash "$installer" check --if-present > "$WORK/check" 2>&1 || rc=$?
+    if [ $rc -ne 3 ]; then      # one home may be refused and the other still has to follow
+      cp "$WORK/check" "$WORK/check-before"
+      step bash "$installer" --if-present || true
+      rc=0
+      bash "$installer" check --if-present > "$WORK/check" 2>&1 || rc=$?
+      # What only the owner can put right is said by both, and no run refreshes it.
+      cmp -s "$WORK/check-before" "$WORK/check" || wired=1
+    fi
+    ! grep -q '^\[install\] waiting:' "$WORK/check" || waits=1
+    ! grep -q '^\[install\] unanswered:' "$WORK/check" || asks=1
+    # 3: the home is another clone's, or nobody's; nothing of this update.
+    if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then
+      cat "$WORK/check" >&2
+      unfinished="$unfinished
+  - the wiring in your home: what the lines above name; to see it again: bash $installer check"
+    fi
+  fi
+
+  # 8. What the update wrote, a run that stopped before this one included.
+  landing changed > "$WORK/changed"
+  echo
+  if [ -s "$WORK/changed" ]; then
+    echo "[sync] engine $here → $there. Files changed, and not committed yet:"
+    sed 's/^/  /' "$WORK/changed"
+    cat <<EOT
+
+Check it:    $MINDER_PY scripts/check_update.py
+Commit it:   $MINDER_PY scripts/lib/landing.py commit --message "engine $there"
+             a \`git commit\` of exactly the files above; your open notes stay as they are.
+EOT
+  elif [ $wired -eq 1 ]; then
+    echo "[sync] engine $there: the files were up to date; the wiring in your home was refreshed."
+  else
+    echo "[sync] already current: engine $there; no file changed."
+  fi
+  if [ $waits -eq 1 ]; then
+    cat <<EOT
+After it:    bash $installer --if-present
+             the links of this machine then lead to the committed files.
+EOT
+  fi
+  if [ $asks -eq 1 ]; then
+    cat <<EOT
+
+Codex is not connected: it waits for your answer, and the update is complete without it.
+Connected, it sends your rules and core principles to OpenAI in every session (docs/privacy.md).
+An agent asks the person and waits for their answer; it does not choose for them.
+Yes:         bash $installer --with codex
+No:          bash $installer --without codex
+EOT
+  fi
+  [ -z "$unfinished" ] || printf '\nLeft for you:%s\n' "$unfinished" >&2
+}
+
+# One call, on the last line: bash has read the whole script before step 3 replaces it.
+main "$@"; exit

@@ -12,13 +12,21 @@ disable-model-invocation: false
 
 # /minder:mem:maintain — After-Batch Integrator
 
+> **Clone.** This skill works in one clone: a folder that holds `.engine-manifest.yml`, with the base
+> inside it. Take the clone of the base your caller or `MINDER_MEMORY_BASE` names; otherwise the
+> repository you are in, when its root holds that file; otherwise the parent of the folder in the
+> `**Minder Memory base:**` line of your instructions. With none of these, say that this machine is not
+> wired (`bash integrations/claude-code/install.sh apply` in the clone) and stop. When the session stands
+> outside that clone, begin every command with `cd "<clone>" || exit 1`; each path below then means that
+> clone, not the folder you are in.
+
 Consumes `_system/state/batches/{batch-id}-process.md` produced by `/minder:mem:process`. Integrates
 each unprocessed batch into live state.
 
 **Philosophy:**
 - Maintain = integrate, not extract. Never creates knowledge notes, records,
   tasks, or events — `/minder:mem:process` territory. Never writes the people
-  registry (`_system/docs/SYSTEM_CONFIG.md → ## People Lifecycle`).
+  registry (`_system/docs/people.md → Invariants`).
 - Maintain only modifies: `OPEN_THREADS.md`, hubs, `CURRENT_CONTEXT.md`,
   `CLARIFICATIONS.md`, `log_maintenance.md`, and frontmatter back-refs in
   existing records/notes (`threads:` field). Body of existing notes — never.
@@ -28,7 +36,7 @@ each unprocessed batch into live state.
 - LLM-first reasoning with rule-based floor.
 
 **Invocation:** owner-driven, and Step 4.5 of the scheduled process tick
-(`integrations/claude-code/scheduler-prompts/process-scheduled.md`) — which is
+(`integrations/scheduler/process-scheduled.md`) — which is
 its only autonomous trigger. It is never invoked from *inside* `/minder:mem:process`:
 the two hold mutually exclusive cross-skill locks, so integration can only
 start once the producer has returned and released `.processing.lock`.
@@ -37,20 +45,20 @@ start once the producer has returned and released `.processing.lock`.
 — load first; binding cross-skill rules: surface-don't-decide,
 inclusion-bias-on-capture / curation-on-promotion, idempotency,
 owner-LLM contract), `_system/docs/batch-format.md`,
-`_system/docs/SYSTEM_CONFIG.md` (Data & Processing Rules),
+`_system/docs/write-territory.md`, `_system/docs/formats.md → Threads`,
 `5_meta/PROCESSING_PRINCIPLES.md` (8 principles — calibrate hub
 linkage judgements against principle 3 Connection Awareness and
-principle 4 Cross-Domain Permeability).
+principle 4 Cross-Domain Permeability). A document of `_system/docs/` named in this skill that is not there: read the section of the same subject in
+`_system/docs/SYSTEM_CONFIG.md`.
 
 **Working directory:** the zettelkasten base. Every path and every `python3`
 command in this file is written relative to it.
 
-**Documentation convention:** при любых edits этого SKILL соблюдай `_system/docs/CONVENTIONS.md` — файл описывает current behavior без version/phase/rename-history narratives.
-
 ## Arguments
 
 `$ARGUMENTS` supports:
-- `--dry-run` — scan unprocessed batches, report planned actions without writes
+- `--dry-run` — name the batches that wait and what the run would do with them; writes
+  nothing (Early Exit Check)
 - `--batch <id>` — process only a specific batch-id. Must exist as
   `_system/state/batches/{id}-process.md` (validated in Early Exit). Raises a warning if the
   batch is already recorded in log_maintenance.md and requires `--force` to
@@ -58,6 +66,9 @@ command in this file is written relative to it.
   thread entries, back-refs are idempotent)
 - `--force` — used with `--batch <id>` only. Acknowledge duplicate risk and
   bypass log_maintenance.md idempotency check. No effect without `--batch`
+- `--post-loop` — Steps 7, 7.6–7.11 and 8 alone, for a run that integrated its
+  batches and stopped before the renders. It has work when no batch is waiting and
+  the newest entry of log_maintenance.md still says `pending`
 - `--verbose` — include full decision rationale in report
 - `--no-sync-check` — skip the data-freshness pre-flight (see below)
 
@@ -70,6 +81,11 @@ batch under `_system/state/batches/` may have been produced on another
 device and already integrated there. Courtesy check, not a gate.
 
 Skip with `--no-sync-check`.
+An unattended run, a scheduler tick above all, passes `--no-sync-check`, and goes that way
+also when its prompt forgot: nobody is there to answer.
+
+The question comes before the lock: an answer may take a day, and the base would be held
+for as long.
 
 ```bash
 remote_ahead=0
@@ -108,23 +124,51 @@ proceeds like any other unavailable-signal case.
 
 ---
 
+## Open the run
+
+**The first actions after the freshness question**, before every early exit:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py acquire maintain
+python3 "$(git rev-parse --show-toplevel)"/scripts/scheduler/run_steps.py begin maintain --token {token}
+```
+
+`acquire` prints the token of the lock it took: carry it through the run, for every
+`{token}` below is that word. Exit code 1 means that another run holds the base, and it
+says which: report that line and stop, with nothing opened. Exit code 3 of `begin` means
+the same, found a moment later: release the lock and stop, and verify nothing, for the
+ledger is the other run's.
+
+**Every way out of the run from here on releases the lock** — the normal end, an early
+exit, an error:
+
+```bash
+python3 "$(git rev-parse --show-toplevel)"/scripts/lib/locks.py release maintain --token {token}
+```
+
+The rules of the locks, a leftover one included: `_system/docs/locks.md`.
+
+`--dry-run`, `--batch <id>` and `--post-loop` go in as modes: `--mode dry-run`,
+`--mode batch=<id>`, `--mode post-loop`. `--force` does not: as a mode it would take
+the ledger of a run still going. The command decides which batches wait and
+whether the renders are due, and keeps both; `run_steps.py show maintain` prints them
+(`owed.batches.items`).
+
+Before a later phase the run says it is starting — `run_steps.py owe maintain
+<phase>`, at the step that names it — and before the lock is released
+`run_steps.py verify maintain` compares what was owed with what is on disk (Step 9).
+A phase nobody opened counts as not done. No command marks a step as done.
+
+---
+
 ## Early Exit Check
 
-**FIRST action — before lock, before context loading.**
+Before context loading.
 
-**0. Cross-skill lock check.** Read every pipeline lock under `_sources/` and
-abort on any that exists, with «`{holder}` running, try again later» — or, for
-this skill's own `.maintain.lock`, «another `/minder:mem:maintain` run in progress».
-The lock set is owned whole by `_system/docs/SYSTEM_CONFIG.md` → «Cross-skill
-exclusion»; read it there rather than keeping a second copy that drifts. Stale
-lock (>2 hours) → warn, offer manual removal, do NOT auto-delete.
-
-1. Read `_system/state/BATCH_LOG.md` — all rows.
-2. Read `_system/state/log_maintenance.md` — grep for entries matching
-   `## ... | maintain | by: minder:mem:maintain | batch: {id}` AND absence of
-   `### Errors / Warnings → Aborted` marker.
-3. Compute **unprocessed set** = BATCH_LOG batches \ log_maintenance.md maintain
-   batches. Sort oldest-first by `batch_id` (monotonic timestamp string sort).
+1. **Unprocessed set** = `owed.batches.items` of the opened run, oldest first: the
+   batches of BATCH_LOG.md that no maintain entry of log_maintenance.md has
+   integrated. An entry with an `Aborted` marker under `### Errors / Warnings`
+   integrated nothing.
 
    **`batch_id` is `YYYYMMDD-HHMMSS`** — the UTC instant the producing tick
    acquired its lock, nothing else. Maintain never mints one: it carries across
@@ -134,7 +178,7 @@ lock (>2 hours) → warn, offer manual removal, do NOT auto-delete.
    so does every downstream consumer that orders by filename prefix. If an
    inherited id does not match that shape, that is the process batch reporting a
    defect — surface it, do not copy it forward.
-4. If `--batch <id>` given:
+2. If `--batch <id>` given:
    - Validate `_system/state/batches/{id}-process.md` file exists — if not, abort with
      `"Error: batch {id} not found in _system/state/batches/"` and exit immediately.
    - Check if `{id}` appears in log_maintenance.md as already processed. If yes:
@@ -143,24 +187,14 @@ lock (>2 hours) → warn, offer manual removal, do NOT auto-delete.
      - With `--force`: proceed with unprocessed set = `{id}` and log the force
        flag in log_maintenance.md entry Errors/Warnings section.
    - If not in log_maintenance.md: unprocessed set = `{id}`.
-5. If unprocessed set is empty (and not `--batch`): report
-   `"No unprocessed batches — nothing to integrate."` and **exit immediately**.
-   No lock, no further reads.
-
----
-
-## Concurrency Lock
-
-Runs only when unprocessed set is non-empty.
-
-1. Check `_sources/.maintain.lock`. If exists → report to user and abort.
-   If stale (>2 hours old), warn user and offer manual deletion; do not
-   auto-delete.
-2. Create `_sources/.maintain.lock` with content:
-   `{ISO timestamp} — maintain run, PID {pid}, batches: {ids comma-separated}`.
-3. **Finally semantics:** lock MUST be deleted in ALL exit paths — normal
-   completion, skip, malformed abort, exception. Implementation: wrap Steps 1–9
-   in try/finally, delete in finally.
+3. `--dry-run`: say which batches wait and, from their reports, what each brought, close
+   the run with `run_steps.py verify maintain`, release the lock and **exit**. No question to
+   the owner. `thread_signals.py run` may be used to look; what is answered in a dry run
+   is not remembered.
+4. If unprocessed set is empty (and not `--batch`): with `--post-loop` and a `pending`
+   newest entry, go to Post-Loop. Otherwise report
+   `"No unprocessed batches — nothing to integrate."`, close the run with
+   `run_steps.py verify maintain`, release the lock and **exit**. No further reads.
 
 ---
 
@@ -183,7 +217,7 @@ underlying script error and abort the run.
 ## Per-Batch Loop — Steps 1–6 + per-batch log_maintenance.md write
 
 Iterate unprocessed batches **oldest-first**. Each iteration runs Steps 1–6
-for that single batch, then writes its log_maintenance.md entry **before**
+for that single batch (Step 5 once, in the last iteration), then writes its log_maintenance.md entry **before**
 moving to the next batch. This protects idempotency across crashes: if the
 run dies mid-loop, already-written entries mark their batches as processed
 and a retry skips them.
@@ -204,14 +238,14 @@ after Step 7 completes.
    `threads_opened`, `threads_resolved`, `clarifications_raised`,
    `people_occurrences_appended` (optional — a batch without this key is read
    as 0: no warning, no `batch-version-unknown` escalation).
-3. Parse body sections by `## Heading` markers (per `_system/docs/batch-format.md` §Sections).
+3. Parse body sections by `## Heading` markers (per `_system/docs/batch-format.md` → «Sections (in order)»).
 
 ### Malformed handling (best-effort, never hard-fail)
 
-For each anomaly: apply workaround, raise CLARIFICATION with the concrete
-reason code below, continue processing.
+For each anomaly: apply workaround, raise CLARIFICATION with the type
+named below, continue processing.
 
-| Anomaly | Workaround | Reason code |
+| Anomaly | Workaround | Type |
 |---|---|---|
 | Missing / invalid frontmatter | Extract what parses; use section bodies as fallback metadata (batch_id from filename) | `batch-malformed-frontmatter` |
 | Unknown `format_version` | Assume current spec semantics per `_system/docs/batch-format.md` | `batch-version-unknown` |
@@ -279,10 +313,10 @@ Signal 2 runs.
 
 Skip to next candidate.
 
-**2.3 Strategic grain filter.** Per SYSTEM_CONFIG Data & Processing Rules:
+**2.3 Strategic grain filter.** Per `_system/docs/formats.md → Threads`:
 - Thread ≥ 2 related tasks OR 1 waiting-for-response expectation that doesn't
   resolve in single-call action
-- Thread < 2 weeks to resolve expected (heuristic, not strict)
+- Expected to stay open for more than two weeks: a hint, not a gate
 - Reject single-task candidates: log in internal state for Step 8 report,
   no CLARIFICATION needed (operational-by-design is not ambiguous)
 
@@ -291,7 +325,7 @@ Skip to next candidate.
 - Candidate source record id + batch-id
 - Arguments for (strategic signals)
 - Arguments against (operational signals)
-- **Suggested action:** `open-thread` | `skip` | `merge-into-existing-thread-X`
+- **Suggested action:** `open-thread`, `dismiss`, or in words the open thread it belongs to
 
 Do NOT create the thread. Owner resolves.
 
@@ -403,7 +437,7 @@ For each thread created in Step 2:
 - **Primary:** people overlap — hub frontmatter `people:` ∩ thread.People.
   If hub has no `people:` frontmatter, skip primary criterion for this hub.
 - **Secondary:** keyword/topic overlap — LLM semantic match over hub title +
-  `## Ключевые выводы` top bullets (or `## Текущее понимание` if first is absent)
+  «Ключевые выводы» top bullets, at either heading level (or `## Текущее понимание` if first is absent)
   vs thread title + Context.
 
 Score each hub: `(people_overlap_count * 2) + topic_relevance_score`.
@@ -433,12 +467,12 @@ After topic filter applied:
 
 1. In `OPEN_THREADS.md`: set `hub: [[{hub-id}]]` field in thread entry.
 2. In `5_meta/mocs/{hub-id}.md`:
-   - Append bullet to `## Открытые вопросы` section:
+   - Append bullet to the section «Открытые вопросы», at whichever heading level the hub has it:
      `- [[{thread-id}]] — {thread title} (since {YYYY-MM-DD})`
-   - If section doesn't exist — create it using this placement priority:
-     1. **Before `## Ключевые выводы`** if that section exists
-     2. Else **before `## Changelog`** if that section exists
-     3. Else **at end of body** (append after last content line)
+   - If neither level exists — create it as `5_meta/templates/hub-template.md` has it,
+     `### Открытые вопросы` under `## Текущее понимание`: after `### Ключевые выводы`, else
+     at the end of that section. A hub without `## Текущее понимание` gets it before
+     `## Changelog`, else at the end of the body.
    - Update frontmatter: `modified: {today}`. Do NOT touch `last_mention` —
      that's updated by `/minder:mem:process` when notes are added. Maintain only
      adds structural metadata (thread linkage), not new mentions.
@@ -452,15 +486,15 @@ manifest-only. Privacy trio derivation invokes
 `_system/scripts/_common.py::recompute_hub_trio()` — the SAME helper
 called by `/minder:mem:process` hub C/D, single source of truth.
 
-The helper fills MISSING trio fields from member-note trios:
-- `origin` (when missing) ← dominant member origin; tie → `personal`.
-- `audience_tags` (when missing) ← intersection of member-note
+The helper derives, from the trios of the member notes, every field that is missing or
+named in the hub's `_engine_derived`, at every touch:
+- `origin` ← dominant member origin; tie → `personal`.
+- `audience_tags` ← intersection of member-note
   audiences; fail-closed default `[]`.
-- `is_sensitive` (when missing) ← any-member contagion.
+- `is_sensitive` ← any-member contagion.
 
-**Owner-edit preservation contract.** Trio fields already present
-on the hub frontmatter are NEVER overwritten. Owner manual edits
-survive across every maintain touch. No CLARIFICATIONS, no clobbering.
+**A field that is present and not named in `_engine_derived` is the owner's** and is never
+overwritten. No question is asked about either.
 
 **Never hand-edit the frontmatter to apply it.** Read, recompute and write
 are one call:
@@ -553,73 +587,72 @@ freshest entries).
 
 ## Step 5: Thread Closure Suggestion (suggest-only)
 
-**Applies to ALL active threads** — existing + freshly created in Step 2.
+**Once per run, in the iteration of the last batch**, after its Steps 2–4: all
+batches of the run are read together, and threads opened in this run are included.
 
-For each thread, evaluate 4 signals. **Graceful field handling:** older
-bootstrap-generated threads may not have `Related Tasks` or `hub:` fields.
-A missing field means the corresponding signal cannot fire (neither positive
-nor negative) — it's excluded from scoring, not counted as a failed signal.
-Note this in CLARIFICATION if the thread scores closure from only 2–3
-available signals.
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe maintain threads
+python3 _system/scripts/thread_signals.py run --only threads
+```
 
-### Signal 1 — Tasks
+A thread is worth suggesting for closure when two of four signals speak for it. The
+program settles the two that are arithmetic; you read for the other two:
 
-**Prerequisite:** thread has `Related Tasks` field. If absent → **signal
-excluded from scoring** (not fired, not counted). Log as «signal-1-unavailable»
-in CLARIFICATION evidence if this thread reaches closure threshold.
+| Signal | Who | Fires when |
+|---|---|---|
+| 1 — tasks | program | every id of `Related Tasks` is done, cancelled or stale in TASKS.md. An id that is nowhere in TASKS.md counts as open |
+| 2 — explicit closure | you | a record or note of the run's batches closes the thread, see below |
+| 3 — staleness | program | open for more than 4 weeks, and none of its people in the batches' records and notes |
+| 4 — hub resolution | you | the section «Ключевые выводы» of the thread's hub, at either heading level, holds a bullet that resolves it (semantic match on title/topic) |
 
-If `Related Tasks` present, check each task id against `TASKS.md`:
-- task in `## Done` (or marked `cancelled` / `stale`) → task counts as done
-- task in `## Waiting` or `## Actions` → not-done
-- task id not found in TASKS.md → unknown; raise `thread-dangling-task-ref`;
-  count as not-done for scoring (conservative)
+A thread without the field a signal reads leaves that signal out: neither for nor
+against. The program prints, with the signals that fired and the ones left to read,
+the threads that can still reach two:
 
-**Signal fires** if ALL related tasks are done/cancelled/stale AND
-`Related Tasks` list is non-empty.
+- every thread the batches **touch** — one of their records or notes names its id, or
+  names one of its people and links its hub. Only here can signal 2 fire;
+- then a portion of the threads never judged as they stand now, the oldest first. A
+  judged thread comes back when its entry, its tasks or the conclusions of its hub
+  have changed, or when the program finds a signal fired that no answer was given on.
+  A signal that goes out asks nothing. The last line says how many are left for the
+  next runs.
 
-### Signal 2 — Explicit closure
+It prints every dangling task reference too. The list is what you must answer, not all
+you may see: closing words about another thread, met while integrating, go to the owner
+as a `thread-closure-suggested` as well.
 
-Scan batch records + notes for closure references to this thread:
+**Signal 2.** Read the batches' records and notes once, then go down the list:
 
-- **Structural match (priority):** open each record/note body-or-frontmatter.
-  If frontmatter `threads:` list contains this thread-id AND record/note
-  contains closure-marker language → fire signal. Closure markers (LLM
-  semantic match, not regex):
-  - «закрыли», «решили», «решение принято», «получили ответ», «больше не ждём»
-  - «выкатили», «задача закрыта», «done», «resolved», «вопрос снят»
-- **Fuzzy fallback:** no `threads:` in batch records — LLM judgment over
-  people+topic overlap + closure-marker presence. Must have ≥2 of: person
-  overlap, topic overlap, closure-marker. Lower confidence than structural.
+- **Structural match (priority):** the record's or note's frontmatter `threads:`
+  contains this thread-id AND its text contains closure language (semantic match,
+  not regex): «закрыли», «решили», «решение принято», «получили ответ», «больше не
+  ждём», «выкатили», «задача закрыта», «done», «resolved», «вопрос снят».
+- **Fuzzy fallback:** no such `threads:` — at least two of: person overlap, topic
+  overlap, closure language; confidence ≥ 70 %.
 
-**Signal fires** if structural match found, or fuzzy fallback confidence
-≥ 70%.
+Where nothing fired yet, both 2 and 4 are needed: a thread the batches do not close
+is `clear` without opening its hub. Where signal 2 is not among those to be read, only
+the hub is.
 
-### Signal 3 — Staleness
+**Answer every question** in one JSON file — `[{"id", "verdict", "evidence"}, …]`,
+`evidence` one sentence about what you read:
 
-- Thread `Since` > 4 weeks from batch timestamp
-- AND no mentions of thread.People in batch's records/notes
+```bash
+python3 _system/scripts/thread_signals.py judge --file <answers.json>
+```
 
-**Signal fires** if both conditions hold.
-
-### Signal 4 — Hub resolution
-
-**Prerequisite:** thread has `hub: [[{hub-id}]]` field. If absent or empty →
-**signal excluded from scoring** (same semantics as Signal 1).
-
-If present:
-- Read hub's `## Ключевые выводы` section
-- Check for bullet referencing this thread's title/topic (LLM semantic match)
-
-**Signal fires** if hub already captured a resolution for this thread.
+`raise` — two signals speak for closing; `clear` — they do not; `unknown` — you
+cannot tell, and the owner is asked as with `raise`. One bad answer refuses the
+whole file. The command prints how many questions are still open, and remembers each
+verdict in `_system/state/maintain-judgements.jsonl`, which nothing else writes.
 
 ### Scoring & CLARIFICATION
 
-- **≥ 2 signals fire** → CLARIFICATION `thread-closure-suggested`
-- **< 2 signals** → keep open, no action
-
-Excluded signals (missing field) are neither positive nor negative for
-scoring. Example: thread with no `Related Tasks` and no `hub:` (Signals 1
-and 4 unavailable) closes only via Signals 2+3 together.
+- `raise` and `unknown` → CLARIFICATION `thread-closure-suggested`, unless the list
+  says the owner has an open question about this thread already
+- each `thread-dangling-task-ref` of the list → CLARIFICATION of that type, unless
+  one about this thread is open
+- `clear` → keep open, no action
 
 CLARIFICATION content — parsable fields + rich free-form:
 
@@ -631,7 +664,7 @@ CLARIFICATION content — parsable fields + rich free-form:
 **Source:** batch-{batch_id}
 **Suggested action:** close-thread | close-partial | keep-thread-open
 **Confidence tier:** surfaced (HARD RULE — closure never auto-applied)
-**Signals fired:** {N}/4
+**Signals fired:** {N}/4          # an absent field: «unavailable»
   - Signal 1 (tasks): {fired | not-fired} — {evidence: task-ids + статусы}
   - Signal 2 (explicit closure): {fired | not-fired} — {evidence: record-id + Quote если fuzzy}
   - Signal 3 (staleness): {fired | not-fired} — {evidence: since {date}, age {N} weeks}
@@ -693,7 +726,7 @@ manifest of this maintain batch's state changes. Schema:
 `manifest-schema/README.md`) with `processor: "minder:mem:maintain"`. Top-level: `batch_id` (matches the
 upstream /minder:mem:process batch_id this maintain run integrated),
 `timestamp` (this maintain iteration's UTC start),
-`format_version: "2.5"`, `processor: "minder:mem:maintain"`, plus the
+`format_version: "2.6"`, `processor: "minder:mem:maintain"`, plus the
 per-skill sections relevant to maintain output:
 `hubs.updated[]` (with `member_concepts[]` derived via
 `_common.py::normalize_concept_list`, plus the post-recompute
@@ -737,7 +770,8 @@ trusting the procedure closes that gap whatever its cause.
 
 ## Post-Loop — Steps 7–9
 
-Run **once** after the per-batch loop completes.
+Run **once** after the per-batch loop completes. Under `--post-loop`: Steps 7,
+7.6–7.11, 8 and 9 only.
 
 ---
 
@@ -835,7 +869,7 @@ Each emitted correlations-week file + weekly-view file (across all
 sources) contributes a row under `derived_views.biometric` section of
 the maintain batch manifest, carrying privacy trio (`is_sensitive: true`,
 `audience_tags: []`, `origin: personal`). Tier II derived files are
-NOT new content (per Skill Write Territory rules) — they are
+NOT new content (`_system/docs/write-territory.md → Files`) — they are
 recomputable from `_records/biometric/<source>/`.
 
 ---
@@ -920,6 +954,10 @@ derived files are NOT new content — they are recomputable from
 
 ## Step 7: CURRENT_CONTEXT Full Regen
 
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe maintain post-loop
+```
+
 Overwrite `_system/views/CURRENT_CONTEXT.md` entirely. Regenerate from source-of-truth:
 
 ### Input sources
@@ -999,7 +1037,12 @@ eliminate ambiguity when user reads file later.
 
 ## Step 7.5: Pattern → Candidate Detection (once per run, post-loop)
 
-Scan recent decision records for recurring rationale that looks like an
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" owe maintain patterns
+python3 _system/scripts/thread_signals.py run --only patterns
+```
+
+Scan recent decision notes for recurring rationale that looks like an
 unstated principle. Runs once per `/minder:mem:maintain` run, after all batches
 are integrated and after Step 7 has refreshed the live context. Output is
 append-only into `_system/state/principle-candidates.jsonl`; no constitution
@@ -1007,9 +1050,11 @@ files are modified.
 
 ### Input
 
-- All files under `_records/meetings/` and `_records/observations/` with
-  `types:` including `decision`, created within the last 30 days (use
-  the record's `created:` frontmatter or file mtime fallback).
+- The decision notes the program lists: knowledge notes with `decision` among their
+  `types:`, created within the last 30 days. The **questions** are a portion of those
+  never judged as they read now, the newest first; below them stands every decision of
+  these days, judged before or not. Decisions live in the knowledge layer; records
+  carry `kind:` and no `types:`.
 - The active constitution tree, via
   `python3 _system/scripts/query_constitution.py --compact`
   (visible active principles; `--consumer` defaults to `claude-code`,
@@ -1019,14 +1064,15 @@ files are modified.
 
 ### Pipeline
 
-1. **Group by rationale.** Extract `rationale` (from the decision
-   record's prose or the `## Rationale` section). Use LLM clustering
-   to group records whose rationale expresses the same operating
-   logic (semantic match; stylistic differences do not split groups).
+1. **Group by rationale.** Extract `rationale` of each note asked about (from its
+   prose or its `## Rationale` section) and look for notes among all the listed
+   decisions whose rationale expresses the same operating logic (semantic match;
+   stylistic differences do not split groups). A group holds at least one note asked
+   about: the others were compared with each other before.
 
 2. **Filter.** Keep only groups where:
-   - `|group| ≥ 2` records (two or more independent occurrences in the
-     last 30 days)
+   - `|group| ≥ 2` notes from two or more different sources: notes
+     extracted from one recording are one occurrence
    - No active principle statement semantically covers the group's
      rationale. Use the principle `statement` + first paragraph of
      body from `query_constitution.py` output for the comparison.
@@ -1036,11 +1082,12 @@ files are modified.
    days has an `observation` or `hypothesis` that already covers the
    same operating logic. Comparison is LLM semantic, not string match.
 
-4. **Append candidates.** For each non-duplicate group, invoke:
+4. **Append candidates.** For each non-duplicate group, invoke the script on
+   this repository's `zettelkasten/`, by its absolute path:
 
    ```bash
-   python3 _system/scripts/append_candidate.py \
-       --situation "Recurring decision rationale across N records" \
+   MINDER_MEMORY_BASE="<repository root>/zettelkasten" python3 _system/scripts/append_candidate.py \
+       --situation "Recurring decision rationale across N decisions" \
        --observation "<short verbatim fragment if one is representative, else empty>" \
        --hypothesis "<one-line inferred principle from the group>" \
        --suggested-type principle \
@@ -1048,7 +1095,7 @@ files are modified.
        --origin personal \
        --captured-by minder:mem:maintain \
        --session-id "maintain-$(date -u +%Y-%m-%d)" \
-       --record-ref "[[<most-recent-record-id-of-group>]]"  # any record kind: meeting or observation
+       --record-ref "[[<most-recent-note-id-of-group>]]"
    ```
 
    `--captured-by minder:mem:maintain` is not decoration: `captured_by` is read at
@@ -1060,6 +1107,12 @@ files are modified.
    `suggested_type: principle` is the default — recurring rationale
    rarely qualifies as `axiom` (too fundamental) or `rule` (too
    binary). Pick `unknown` over guessing wrong.
+
+5. **Answer every question** with `thread_signals.py judge --file`, as in
+   Step 5: `grouped` — it is in a group of step 2, whether or not the buffer had it
+   already; `covered` — an active principle already says it; `alone` — no other
+   decision shares its rationale; `unknown` — it cannot be told. Only `grouped`
+   leads to a candidate.
 
 ### Invariants for this step
 
@@ -1450,7 +1503,7 @@ Step 7.5, Step 7.6, Step 7.7, Step 7.8, Step 7.9, Step 7.10, and Step 7.11
 complete successfully:
 
 1. Locate the log_maintenance.md entry for the **last batch** of this run
-   (highest batch_id processed).
+   (highest batch_id processed); under `--post-loop`, the newest entry.
 2. Replace `CURRENT_CONTEXT.md: pending (regenerated post-loop; see last-batch entry for confirmation)`
    with `CURRENT_CONTEXT.md: regenerated (generated: {timestamp}, covers batches {first_id}..{last_id})`.
 3. Replace `INDEX.md: pending (regenerated post-loop; see last-batch entry for confirmation)`
@@ -1459,6 +1512,7 @@ complete successfully:
    result: `principle-candidates.jsonl: +{candidate_count} new candidates
    (session_id: {session_id})`. If Step 7.5 produced zero new candidates,
    write `+0 (no recurring rationale patterns)` to keep the trace explicit.
+   Under `--post-loop` the line is left out.
 5. Append the Step 7.9 hub render result:
    `hub-cognitive-model.md: {changed|no-change} ({P} promoted, {E} evidenced,
    {B} blank)`. If `dropped_unknown_slugs` is non-empty, append
@@ -1477,14 +1531,24 @@ Earlier batches in the run retain their `pending` notes — readable as
 «covered by the last batch's regen», consistent with invariant that regen
 runs once per run, not once per batch.
 
-If Step 7 / 7.6 were skipped (e.g. `--dry-run`), leave `pending` in
+If Step 7 / 7.6 were skipped, leave `pending` in
 place and also skip the pattern-detect confirmation — no patch needed.
 
 ---
 
-## Step 9: Release Lock
+## Step 9: Verify, then release the lock
 
-Delete `_sources/.maintain.lock`. Must execute on every path — use finally
+```bash
+python3 "$(git rev-parse --show-toplevel)/scripts/scheduler/run_steps.py" verify maintain
+```
+
+Exit 0: complete. Exit 1: one line per missing step, with the reason and where it is
+described — **do it**, then call `verify maintain` once more. A second call that still
+finds something records the run as incomplete, raises `routine-step-skipped` and lets
+it go on: name what is missing in the report. Exit 2: the verification itself broke;
+say so in the report and go on.
+
+Release the lock (Open the run). Must execute on every path — use finally
 semantics.
 
 ---
@@ -1515,7 +1579,7 @@ All items use the structured body from the step that raised them
 - `**Type:**` — one of reason codes below
 - `**Subject:**` — the primary entity id
 - `**Source:**` — `batch-{id}` always (maintain never cites raw `_sources/*`)
-- `**Suggested action:**` — parsable verb from the Resolution-action canonical vocabulary (close-thread / keep-thread-open / pursue-or-close / fix-process / dismiss / etc. — see `_system/docs/SYSTEM_CONFIG.md`)
+- `**Suggested action:**` — parsable verb from the Resolution-action canonical vocabulary (close-thread / keep-thread-open / pursue-or-close / fix-process / dismiss / etc. — see `_system/docs/clarifications.md → Resolution-action vocabulary`)
 - `**Confidence tier:**` — surfaced (maintain never auto-applies thread closure; HARD RULE)
 - `**To resolve:**` — imperative instruction for the owner
 - `**Quote:**` — verbatim fragment when applicable (closure fuzzy match,
@@ -1526,15 +1590,12 @@ All items use the structured body from the step that raised them
 - `Quote` = verbatim fragment из batch artifact or source (deterministic, grounded)
 - `Context` = LLM-synthesized surrounding understanding (what item is *about*, not what was said verbatim)
 
-### Reason codes
+### Question types
 
-- `thread-detection-ambiguous` — new-thread candidate with LLM confidence < 90%
-- `thread-closure-suggested` — ≥2/4 closure signals, manual apply needed
-- `thread-hub-ambiguous` — 2+ hub candidates for linkage
-- `thread-dangling-task-ref` — thread.Related Tasks references missing task
-- `batch-malformed-frontmatter`, `batch-version-unknown`,
-  `batch-missing-section`, `batch-counts-inconsistent`, `batch-counts-anomaly`,
-  `batch-dangling-reference` — batch anomalies
+What each type means, and what the owner can answer: `_system/docs/clarifications.md → Types`.
+Maintain raises `thread-detection-ambiguous`, `thread-closure-suggested`, `thread-hub-ambiguous`,
+`thread-dangling-task-ref`, the `batch-*` types of «Malformed handling», and the two `biometric-*`
+types of its Tier II workers.
 
 Parsable fields are stable across codes to enable automated reader (`/minder:mem:resolve-clarifications`).
 Do not reorder or rename — append-only evolution.
@@ -1569,11 +1630,8 @@ Write to user (stdout) at end of run:
 - log_maintenance.md: +{N} entries
 
 ### Completion Gate
-- [x] All unprocessed batches iterated (N processed)
+- [x] `run_steps.py verify maintain` — complete, or: incomplete, missing {ids with reasons}
 - [x] Lock released
-- [x] CURRENT_CONTEXT regenerated
-- [x] INDEX regenerated
-- [x] log_maintenance.md entries written (one per batch)
 - [x] No silent closures — maintain never moves threads to Resolved, suggest-only
 - [x] Back-refs only modified frontmatter of records/notes (body untouched)
 - [x] No writes to TASKS.md / CALENDAR.md / _records/ body / PARA body / PEOPLE.md
@@ -1593,6 +1651,7 @@ Run `/minder:mem:resolve-clarifications` to review the queue interactively. Spec
 /minder:mem:maintain
 /minder:mem:maintain --dry-run
 /minder:mem:maintain --batch 20260417-211522
+/minder:mem:maintain --post-loop
 /minder:mem:maintain --verbose
 ```
 
@@ -1619,9 +1678,9 @@ These are structural invariants maintain guarantees:
 5. **Lock always released** — finally semantics mandatory.
 6. **CURRENT_CONTEXT + INDEX regenerated when batches were processed** —
    if at least one batch reached Step 6.5, Step 7 (CURRENT_CONTEXT) and
-   Step 7.6 (INDEX) each run once post-loop. Exceptions: `--dry-run` (no
-   regen), empty unprocessed set (never reaches post-loop — Early Exit
-   handles it). INDEX regen failure does NOT abort the run — surface in
+   Step 7.6 (INDEX) each run once post-loop. Exceptions: `--dry-run` (ends
+   at the Early Exit Check), empty unprocessed set (Early Exit ends the run, unless
+   `--post-loop` has renders to finish). INDEX regen failure does NOT abort the run — surface in
    report, continue to Step 8 with `INDEX.md: regen-failed ({error})` in
    the log patch.
 7. **Best-effort on malformed batch** — hard fail is forbidden. Every anomaly

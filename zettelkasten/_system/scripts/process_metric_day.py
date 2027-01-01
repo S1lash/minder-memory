@@ -654,6 +654,7 @@ def _append_clarification(path: Path, clar: dict[str, Any]) -> None:
         f"\n### {clar['type']}: {clar['subject']}\n"
         f"**Type:** {clar['type']}\n"
         f"**Subject:** {clar['subject']}\n"
+        "**Source:** /minder:mem:process, a metric day\n"
         f"**Context:** {clar['context']}\n"
     )
     if clar.get("default"):

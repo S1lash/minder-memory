@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# One installer or uninstaller at a time per Claude Code home.
+# One installer or uninstaller at a time per home, Claude Code's or Codex's.
 #
 # mkdir reserves a directory; the lock belongs to whoever then creates its owner
 # file. mkdir alone does not name one winner: the uutils `mkdir` (Ubuntu 26.04)

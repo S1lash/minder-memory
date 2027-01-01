@@ -58,7 +58,7 @@ From SRE Four Golden Signals (Google) + USE method (Brendan Gregg) + Tufte / Few
 1. **Stuck / failing** — anything blocking or attention-required. Sub-buckets:
    - **Lenses overdue** against their cadence (formula below)
    - **Active lens never ran** (`last_run` absent in runs.jsonl) — render as «active but never ran»
-   - **Lenses at 2 consecutive rejections** (one position from auto-pause)
+   - **Lenses at 2 consecutive rejections** (one short of the pause) and **lenses their runs have paused**
    - **Lenses with error-streak ≥3** (three consecutive `status: error` — a lens that failed its day and both retry nights)
    - **Lint stale** — last `/minder:mem:lint` run >14 days ago (lint cadence is weekly-to-biweekly; surface only when clearly stale)
    - **Process backlog** — `_sources/inbox/` non-empty AND last `/minder:mem:process` run >7 days ago (count files, do not list)
@@ -146,9 +146,9 @@ Grace covers scheduler drift and offline days. Less grace → noise; more → re
 
 For active lenses with **zero prior runs** (`last_run` absent): do NOT compute overdue — surface in the «active but never ran» bucket of «Stuck / failing» until the first successful run lands.
 
-## Auto-pause proximity and error streaks
+## Rejection and error streaks
 
-Per `_frame.md` Stage 3 validator: 3 consecutive rejections → runner flips status to `paused`. **Surface lenses at 2 consecutive rejections** — leading indicator (one position from auto-pause). Computed from runs.jsonl: the last 2 runs in a row with `status: rejected`, with no `status: ok` between them.
+Three `rejected` verdicts in a row pause a lens: its registry status stays `active`, and the schedule passes it over (`AGENT_LENSES.md` → Cadence semantics). **Surface lenses at 2 consecutive rejections** — the leading indicator — and lenses at 3 or more as «paused by its runs», not as overdue. Computed from runs.jsonl over the verdicts alone (`ok`, `empty`, `rejected`; `error` and `skipped` are none).
 
 The same applies to `status: error`, with a streak of ≥3 — a lens whose thinker failed is retried on the next two nights, so two errors in a row are a retry still pending, not yet a problem. Surface it as «runs requiring attention».
 
@@ -228,7 +228,7 @@ Reorder note: read the constraints above before the tone example below. The exam
 >
 > **Stuck / failing:**
 > - `stalled-thread` overdue: last_run 2026-04-09 (21 days), expected weekly. Possible cause: scheduler missed fires.
-> - `stated-vs-lived` 2 consecutive rejections (one position from auto-pause). Last rejection 2026-04-26.
+> - `stated-vs-lived` 2 consecutive rejections (one short of the pause). Last rejection 2026-04-26.
 > - `/minder:mem:lint` last ran 2026-04-08 (22 days, weekly cadence) — stale.
 > - CLARIFICATIONS open: 34 (threshold 30 breached).
 >

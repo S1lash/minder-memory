@@ -20,8 +20,7 @@ Pointer card. The full flow lives in the installed skill, not here.
   `## Model specification` is the one home of the people judgments that
   [[minder-mem-process]], `/minder:mem:lint` and
   `/minder:mem:resolve-clarifications` apply.
-- **The lifecycle it enters:** `_system/docs/SYSTEM_CONFIG.md` →
-  `## People Lifecycle`.
+- **The lifecycle it enters:** `_system/docs/people.md → Invariants`.
 - **What writes:** `_system/scripts/people_core.py` (`create`, `attach`), under
   `.resolve.lock`.
 - **Full orientation card:** [[CLAUDE_MINDER_MEMORY]].

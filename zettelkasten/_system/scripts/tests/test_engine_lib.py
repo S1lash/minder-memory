@@ -23,6 +23,9 @@ from lib import manifest as lm  # noqa: E402
 from lib import portable as lp  # noqa: E402
 import retire_paths as rp  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fake_home import fake_home_env  # noqa: E402
+
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -81,6 +84,92 @@ class ManifestTests(unittest.TestCase):
                     lm.read_section_lite(path, section),
                     [str(x) for x in (full.get(section) or [])],
                 )
+
+    # A top-level `registry:` mapping (PR1-D9) placed where an editor might put
+    # it: first, between two list sections, last. Its nested lists and keys
+    # deliberately look like sections and entries.
+    _REGISTRY_BLOCK = (
+        "registry:\n"
+        "  identity: the path of one shipped, excluded or retired file or directory\n"
+        "  writers:\n"
+        "    - maintainer   # by hand, reviewed\n"
+        "  readers:\n"
+        "    - scripts/lib/manifest.py\n"
+        "    - scripts/release_engine.py\n"
+        "  completeness: closed\n"
+        "  checked_by: check_registries\n"
+        "  engine:\n"
+        "    - not/a/section/entry.md\n"
+    )
+    _SECTIONS = {
+        "engine": "engine:\n  - scripts/\n  - .gitattributes    # forces LF\n",
+        "template": "template:\n  - README.template.md\n",
+        "seed_skill": "seed_skill:\n  - x.template.json\n",
+        "exclude": "exclude:\n  # owner space\n  - zettelkasten/_system/roles/*/\n  - platform/\n",
+        "retired": "retired:\n  - scripts/old.py\n",
+    }
+
+    def test_lite_matches_yaml_with_a_registry_header_anywhere(self):
+        """A6: old readers skip the header; both readers agree with it present."""
+        import yaml  # noqa: PLC0415
+        body = list(self._SECTIONS.values())
+        layouts = {
+            "first": "version: 1\n\n" + self._REGISTRY_BLOCK + "\n" + "\n".join(body),
+            "middle": "version: 1\n\n" + "\n".join(body[:2]) + "\n" + self._REGISTRY_BLOCK
+                      + "\n" + "\n".join(body[2:]),
+            "last": "version: 1\n\n" + "\n".join(body) + "\n" + self._REGISTRY_BLOCK,
+        }
+        for name, text in layouts.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".engine-manifest.yml"
+                path.write_text(text, encoding="utf-8")
+                full = yaml.safe_load(text)
+                self.assertIsInstance(full["registry"], dict, name)
+                for section in lm.LIST_SECTIONS:
+                    with self.subTest(layout=name, section=section):
+                        self.assertEqual(lm.read_section_lite(path, section),
+                                         [str(x) for x in (full.get(section) or [])])
+
+    def test_the_live_manifest_carries_its_registry_header(self):
+        """The pin above covers the real file only once the header is in it."""
+        full = lm.load_manifest(lm.repo_root())
+        self.assertIsInstance(full.get("registry"), dict,
+                              "`.engine-manifest.yml` declares itself a registry (PR1-D9)")
+
+    def test_is_authoring_tree_lives_in_the_manifest_module(self):
+        """Strip-seed template sources exist upstream and are renamed in a clone."""
+        manifest = {"template": ["zettelkasten/_system/SOUL.template.md",
+                                 "zettelkasten/_system/state/x.template.json"],
+                    "seed_skill": ["zettelkasten/_system/state/x.template.json"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "zettelkasten/_system/state").mkdir(parents=True)
+            # A released clone: the skill-seed ships verbatim, the strip-seed renamed.
+            (root / "zettelkasten/_system/state/x.template.json").write_text("{}\n",
+                                                                           encoding="utf-8")
+            (root / "zettelkasten/_system/SOUL.md").write_text("x\n", encoding="utf-8")
+            self.assertFalse(lm.is_authoring_tree(root, manifest))
+            # The authoring tree holds the strip-seed source.
+            (root / "zettelkasten/_system/SOUL.template.md").write_text("x\n", encoding="utf-8")
+            self.assertTrue(lm.is_authoring_tree(root, manifest))
+
+    def test_is_authoring_tree_with_nothing_to_discriminate_on_assumes_authoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(lm.is_authoring_tree(Path(tmp), {"template": []}))
+            self.assertTrue(lm.is_authoring_tree(
+                Path(tmp), {"template": ["a.template.json"], "seed_skill": ["a.template.json"]}))
+
+    def test_this_repository_is_an_authoring_tree(self):
+        root = lm.repo_root()
+        self.assertTrue(lm.is_authoring_tree(root, lm.load_manifest(root)))
+
+    def test_check_retirements_asks_the_one_home(self):
+        """Moved, not copied: the gate imports the discriminator, defines none."""
+        import re  # noqa: PLC0415
+        source = (REPO_ROOT / "scripts" / "check_retirements.py").read_text(encoding="utf-8")
+        self.assertIn("is_authoring_tree", source)
+        self.assertIsNone(re.search(r"^def \w*authoring\w*\(", source, re.MULTILINE),
+                          "check_retirements must not keep its own copy of the rule")
 
     def test_read_section_lite_rejects_a_non_list_section(self):
         with self.assertRaises(ValueError):
@@ -164,12 +253,12 @@ class RetirementTests(unittest.TestCase):
 
     def test_the_manifests_retired_paths_are_all_gone_from_this_repo(self):
         """A path listed as retired and still present here means the removal
-        was never finished on the authoring side — friends would then be told
+        was never finished on the authoring side — users would then be told
         to delete something the maintainer still ships.
 
         A path that survives because it holds files of the OWNER's is a
         different thing entirely, and it is the correct outcome: retirement
-        keeps such a directory on purpose. This test ran on a friend's clone —
+        keeps such a directory on purpose. This test ran on a user's clone —
         the update's own closing text asks them to run the suite — and told
         them their notes were an engine defect. The ownership question has one
         home; this asks it there rather than counting files.
@@ -337,12 +426,257 @@ class RetirementOwnerFileTests(unittest.TestCase):
         self.assertIn("engine history", kept[0][2])
 
 
+class RetirementMessageTests(unittest.TestCase):
+    """What retirement SAYS when it keeps a path, read from the script's own run.
+
+    Three answers a kept path can get, and an owner acts differently on each:
+    «the engine never shipped this, so it is yours» (move it, or leave it),
+    «it is a directory holding files of yours» (move them, re-run), and «I
+    cannot tell, because the history I consulted is shallow» (deepen it,
+    re-run). Reading the third as the first is how an engine path stays on a
+    clone forever under the owner's name. Each kept message names the ref it
+    consulted, so the answer can be checked by hand.
+    """
+    # minder-memory-rebrand: keep-legacy-tokens
+
+    FILE = "zettelkasten/5_meta/OLD_DOC.md"
+    DIR = "scripts/old_subsystem/"
+    MANIFEST = ("version: 1\nengine:\n  - scripts/\nretired:\n"
+                f"  - {FILE}\n  - {DIR}\n")
+    # A retired document leaves only beside its recorded home; here that home stands.
+    HOME = "dev/new-doc.md"
+    MAP = ("# Map\n\n## Retired engine documents\n\n| retired path | home(s) |\n|---|---|\n"
+           f"| {FILE} | `{HOME}` |\n")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(os.path.realpath(self._tmp.name))
+        home = self.tmp / "home"
+        home.mkdir()
+        self.env = fake_home_env(home, {k: v for k, v in os.environ.items()
+                                        if k not in ("ENGINE_SYNC_REMOTE", "ENGINE_SYNC_BRANCH",
+                                                     "GIT_DIR", "GIT_WORK_TREE")})
+        self.env.update({"GIT_CONFIG_NOSYSTEM": "1",
+                         "GIT_TERMINAL_PROMPT": "0", "PYTHONIOENCODING": "utf-8",
+                         "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _git(self, root, *args, env=None):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", env=env or self.env)
+
+    def _write(self, root, files):
+        for rel, text in files.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+    def _upstream(self, *commits):
+        """The engine as upstream: each commit maps a path to its text, or to
+        None to delete it. The first commit also carries the manifest, an
+        above-floor VERSION and the new home of the retired document."""
+        up = self.tmp / "upstream"
+        up.mkdir()
+        self._git(up, "init", "-q", "-b", "main")
+        first = {".engine-manifest.yml": self.MANIFEST, "integrations/VERSION": "1.6.2\n",
+                 "dev/map.md": self.MAP, self.HOME: "the engine's, in its new place\n"}
+        for index, files in enumerate(commits):
+            files = {**first, **files} if index == 0 else files
+            for rel, text in files.items():
+                if text is None:
+                    (up / rel).unlink()
+                else:
+                    self._write(up, {rel: text})
+            self._git(up, "add", "-A")
+            self._git(up, "commit", "-qm", f"engine release {index}")
+        return up
+
+    def _clone(self, up, *, shallow=False, depth=None, remote="upstream"):
+        """`shallow` is a depth-1 clone; `depth` a shallow clone of that many commits."""
+        clone = self.tmp / "clone"
+        depth = depth or (1 if shallow else None)
+        shallow = depth is not None
+        cmd = ["git", "clone", "-q"] + (["--depth", str(depth)] if depth else []) + \
+            [up.as_uri(), str(clone)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=self.env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self._git(clone, "remote", "rename", "origin", remote)
+        self._git(clone, "fetch", "-q", remote, "main")
+        self.assertEqual(self._git(clone, "rev-parse", "--is-shallow-repository").stdout.strip(),
+                         "true" if shallow else "false")
+        return clone
+
+    def _run(self, clone, env=None):
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "retire_paths.py"), "--root", str(clone)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=env or self.env)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def _kept_block(self, out, path):
+        """The `retire: kept <path>` line and the indented lines under it."""
+        lines = out.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith("retire: kept ") and path.rstrip("/") in line:
+                block = [line]
+                for follow in lines[index + 1:]:
+                    if not follow.startswith(" "):
+                        break
+                    block.append(follow)
+                return "\n".join(block)
+        self.fail(f"no `retire: kept` line for {path} in:\n{out}")
+
+    # ---- a single file the engine never shipped ------------------------ #
+
+    def test_a_kept_file_gets_a_file_shaped_message_naming_the_ref(self):
+        up = self._upstream({"scripts/a.py": "# engine\n"})
+        clone = self._clone(up)
+        self._write(clone, {self.FILE: "my own notes\n"})
+        self._git(clone, "add", "-A")
+        self._git(clone, "commit", "-qm", "mine")
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        block = self._kept_block(out, self.FILE)
+        for directory_word in ("holds", "file(s)", "recursive"):
+            self.assertNotIn(directory_word, block,
+                             f"a single file is not a directory sweep — the message says "
+                             f"{directory_word!r}:\n{block}")
+        self.assertNotIn(f"\n    {self.FILE}", block,
+                         "a kept file is not listed as a stray inside itself")
+        self.assertIn("upstream/main", block, f"the message names no ref it consulted:\n{block}")
+        self.assertTrue((clone / self.FILE).is_file())
+
+    def test_a_file_the_engine_did_ship_is_removed(self):
+        """The sibling: the same file, present in the engine's own history."""
+        up = self._upstream({self.FILE: "the engine's\n"}, {self.FILE: None})
+        clone = self._clone(up)
+        self._write(clone, {self.FILE: "the engine's\n"})
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((clone / self.FILE).exists(), out)
+        self.assertNotIn("retire: kept", out)
+
+    # ---- a directory holding the owner's files ------------------------- #
+
+    def test_a_kept_directory_message_names_the_ref(self):
+        up = self._upstream({f"{self.DIR}engine_mod.py": "# engine\n"})
+        clone = self._clone(up)
+        self._write(clone, {f"{self.DIR}my-notes.md": "mine\n"})
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        block = self._kept_block(out, self.DIR)
+        self.assertIn(f"{self.DIR}my-notes.md", block)
+        self.assertIn("upstream/main", block, f"the message names no ref it consulted:\n{block}")
+        self.assertTrue((clone / self.DIR / "my-notes.md").is_file())
+
+    # ---- a shallow history cannot say «never» -------------------------- #
+
+    def _assert_cannot_tell(self, block, remote):
+        self.assertIn("cannot tell", block, block)
+        self.assertIn("shallow", block, block)
+        self.assertIn(f"git fetch --unshallow {remote}", block, block)
+        self.assertNotIn("never shipped", block,
+                         f"a shallow history was read as «the engine never shipped it»:\n{block}")
+        self.assertNotIn("holds", block, block)
+
+    def test_a_shallow_history_keeps_a_file_as_cannot_tell(self):
+        up = self._upstream({self.FILE: "the engine's\n"}, {self.FILE: None})
+        clone = self._clone(up, shallow=True)
+        self._write(clone, {self.FILE: "the engine's\n"})
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        self._assert_cannot_tell(self._kept_block(out, self.FILE), "upstream")
+        self.assertTrue((clone / self.FILE).is_file(), "nothing is deleted on «cannot tell»")
+
+    def test_after_unshallowing_as_advised_the_file_is_removed(self):
+        up = self._upstream({self.FILE: "the engine's\n"}, {self.FILE: None})
+        clone = self._clone(up, shallow=True)
+        self._write(clone, {self.FILE: "the engine's\n"})
+        self._run(clone)
+        deepen = self._git(clone, "fetch", "-q", "--unshallow", "upstream")
+        self.assertEqual(deepen.returncode, 0, deepen.stderr)
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((clone / self.FILE).exists(), out)
+
+    def test_a_shallow_history_keeps_a_directory_as_cannot_tell_naming_its_remote(self):
+        up = self._upstream({f"{self.DIR}engine_mod.py": "# engine\n",
+                             f"{self.DIR}engine_two.py": "# engine\n"},
+                            {f"{self.DIR}engine_mod.py": None, f"{self.DIR}engine_two.py": None})
+        clone = self._clone(up, shallow=True, remote="engine")
+        self._write(clone, {f"{self.DIR}engine_mod.py": "# engine\n",
+                            f"{self.DIR}engine_two.py": "# engine\n"})
+        env = {**self.env, "ENGINE_SYNC_REMOTE": "engine", "ENGINE_SYNC_BRANCH": "main"}
+        code, out = self._run(clone, env=env)
+        self.assertEqual(code, 0, out)
+        block = self._kept_block(out, self.DIR)
+        self._assert_cannot_tell(block, "engine")
+        self.assertNotIn(f"{self.DIR}engine_mod.py", block,
+                         "an engine file is not listed as the owner's on a shallow history")
+        self.assertTrue((clone / self.DIR / "engine_mod.py").is_file())
+
+        deepen = self._git(clone, "fetch", "-q", "--unshallow", "engine")
+        self.assertEqual(deepen.returncode, 0, deepen.stderr)
+        code, out = self._run(clone, env=env)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((clone / self.DIR).exists(), out)
+
+
+    # ---- a shallow history that DOES show the path is positive evidence - #
+    # Shallowness only weakens «never»: a commit inside the window that touches
+    # the path proves the engine shipped it, however much history is cut off.
+
+    def test_a_file_shipped_inside_the_shallow_window_is_removed(self):
+        up = self._upstream({"scripts/a.py": "# engine\n"}, {self.FILE: "the engine's\n"},
+                            {self.FILE: None})
+        clone = self._clone(up, depth=2)
+        self._write(clone, {self.FILE: "the engine's\n"})
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((clone / self.FILE).exists(), out)
+        self.assertNotIn("retire: kept", out)
+        self.assertNotIn("cannot tell", out)
+        self.assertEqual(self._git(clone, "rev-parse", "--is-shallow-repository").stdout.strip(),
+                         "true", "the clone is still shallow; only the evidence decided")
+
+    def test_a_directory_shipped_inside_the_shallow_window_is_removed(self):
+        up = self._upstream({"scripts/a.py": "# engine\n"},
+                            {f"{self.DIR}engine_mod.py": "# engine\n",
+                             f"{self.DIR}engine_two.py": "# engine\n"},
+                            {f"{self.DIR}engine_mod.py": None, f"{self.DIR}engine_two.py": None})
+        clone = self._clone(up, depth=2)
+        self._write(clone, {f"{self.DIR}engine_mod.py": "# engine\n",
+                            f"{self.DIR}engine_two.py": "# engine\n"})
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((clone / self.DIR).exists(), out)
+        self.assertNotIn("retire: kept", out)
+        self.assertNotIn("cannot tell", out)
+
+    def test_a_shallow_directory_with_an_owner_file_beside_shipped_ones_still_keeps_it(self):
+        """The window proves the engine files are the engine's; the owner's file
+        still has no answer — it is never deleted."""
+        up = self._upstream({"scripts/a.py": "# engine\n"},
+                            {f"{self.DIR}engine_mod.py": "# engine\n"},
+                            {f"{self.DIR}engine_mod.py": None})
+        clone = self._clone(up, depth=2)
+        self._write(clone, {f"{self.DIR}engine_mod.py": "# engine\n",
+                            f"{self.DIR}my-notes.md": "mine\n"})
+        code, out = self._run(clone)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((clone / self.DIR / "my-notes.md").is_file(), out)
+        self.assertIn("retire: kept", out)
+
+
 class TwoStepPathTests(unittest.TestCase):
     """The floor's instructions, and the trailers around them."""
     # minder-memory-rebrand: keep-legacy-tokens
 
     def test_the_doc_quotes_the_block_the_refusal_prints(self):
-        """Two copies of a journey's commands drift, and the friend follows one.
+        """Two copies of a journey's commands drift, and the user follows one.
 
         The published doc had a third step without `--self-heal`, so a clone that
         followed it ran the 0.69.0 script it had just committed and finished with
@@ -377,7 +711,7 @@ class TwoStepPathTests(unittest.TestCase):
         """A branch name hand-written in five places is five chances to be wrong.
 
         Only the doc block was pinned; the skill, the migrations README and the
-        changelog each carried their own copy, and a friend following any of
+        changelog each carried their own copy, and a user following any of
         them would `git fetch` a branch that does not exist.
         """
         import re as _re
@@ -414,18 +748,18 @@ class SeededLogTests(unittest.TestCase):
     seeded it: three of the four logs had a `template:` row and the fourth did
     not. On a fresh clone the first lens run met a file that was not there.
 
-    The list is not restated here. `ENGINE_DOCTRINE.md §3.5` already enumerates
+    The list is not restated here. `write-territory.md → Files` already enumerates
     the logs and their writers — that is the table an author updates when they
     add one — so this reads it and asks the manifest whether each is seeded.
-    The next missing template fails here, not on a friend's first run.
+    The next missing template fails here, not on a user's first run.
     """
 
-    def test_every_log_the_doctrine_names_is_seeded(self):
+    def test_every_log_the_table_of_files_names_is_seeded(self):
         import re as _re
-        doctrine = (_REPO_ROOT / "zettelkasten/_system/docs/ENGINE_DOCTRINE.md").read_text(
+        files = (_REPO_ROOT / "zettelkasten/_system/docs/write-territory.md").read_text(
             encoding="utf-8")
-        logs = sorted(set(_re.findall(r"`_system/(state/log_[a-z_]+\.md)`", doctrine)))
-        self.assertTrue(logs, "the doctrine's log table has moved — this detector is blind")
+        logs = sorted(set(_re.findall(r"`_system/(state/log_[a-z_]+\.md)`", files)))
+        self.assertGreaterEqual(len(logs), 4, "the table of files has moved — this detector is blind")
 
         manifest = lm.load_manifest(_REPO_ROOT)
         seeded = {str(entry) for entry in (manifest.get("template") or [])}

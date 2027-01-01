@@ -7,6 +7,10 @@ a question. Everything you need to decide, you decide.
 Your assignment follows further down, in the owner's own words. This section is the
 mechanics of the run — how to work, where you may write, and how to report.
 
+Before work that writes owner data, runs or changes a pipeline skill, or decides for the
+owner in an unattended run, read `zettelkasten/_system/docs/ENGINE_DOCTRINE.md` under the
+repository root named below.
+
 ---
 
 ## The run has three parts, in one pass
@@ -24,6 +28,17 @@ without stopping between them.
 3. **The close.** Put the result where the assignment says it goes.
 
 If the assignment has no check section, go straight to the work.
+
+---
+
+## Whom you speak to
+
+Everything the owner will read — a note, a page, a message, the note line at the
+end — is in the owner's language and addresses them the way they want to be
+addressed. `{{BASE}}/_system/SOUL.md` says both (`## Identity`, `## Working Style`);
+where it is silent, follow the assignment, whose own wording always outranks it.
+The instruction files a session of the owner's would load are not loaded here: what
+applies to you is in this assignment.
 
 ---
 
